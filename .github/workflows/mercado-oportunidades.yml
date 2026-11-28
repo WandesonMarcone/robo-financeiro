@@ -53,7 +53,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Preparar diretório de status
-        run: mkdir -p "$RUNNER_TEMP/workflow-status"
+        run: |
+          mkdir -p "$RUNNER_TEMP/workflow-status"
+          echo "WORKFLOW_STATUS_DIR=$RUNNER_TEMP/workflow-status" >> "$GITHUB_ENV"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -96,6 +98,7 @@ jobs:
             echo "::error::Nenhuma classe de mercado pôde ser atualizada"
             exit 1
           fi
+          fontes_parciais=""
           python -m scripts.executar_fonte_resiliente --nome series_macro --tentativas 3 --timeout 120 -- python -m scripts.coletar_series_macro || fontes_parciais="${fontes_parciais:+${fontes_parciais},}macroeconomia"
           python -m scripts.executar_fonte_resiliente --nome tesouro --tentativas 3 --timeout 180 -- python -m scripts.coletar_tesouro_direto || fontes_parciais="${fontes_parciais:+${fontes_parciais},}Tesouro Direto"
           python -m scripts.buscar_oportunidades_unificadas
