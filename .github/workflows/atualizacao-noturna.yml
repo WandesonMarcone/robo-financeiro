@@ -36,7 +36,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Preparar diretório de status
-        run: mkdir -p "$RUNNER_TEMP/workflow-status"
+        run: |
+          mkdir -p "$RUNNER_TEMP/workflow-status"
+          echo "WORKFLOW_STATUS_DIR=$RUNNER_TEMP/workflow-status" >> "$GITHUB_ENV"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
