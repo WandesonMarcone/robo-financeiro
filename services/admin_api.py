@@ -12,7 +12,6 @@ import re
 import threading
 import uuid
 import logging
-import time
 from urllib.parse import urlencode
 from datetime import datetime
 from functools import wraps
