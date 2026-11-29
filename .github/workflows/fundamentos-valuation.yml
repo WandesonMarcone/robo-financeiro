@@ -2,11 +2,8 @@ name: Fundamentos para valuation
 
 on:
   schedule:
-    - cron: '37 */2 * * *'
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/fundamentos-valuation.yml'
+    # Revisão trimestral; ações novas podem ser executadas pelo botão manual com ticker.
+    - cron: '37 22 1 1,4,7,10 *'
   workflow_dispatch:
     inputs:
       ticker:
