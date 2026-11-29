@@ -24,13 +24,13 @@ def mensagem(resultado):
         else:
             rotulo = "✅ Atualizados" if estado == "OK" else "🟡 Parciais"
         grupos.setdefault(rotulo,[]).append(item["ticker"])
-    linhas = ["📊 Fundamentos"]
+    linhas = ["📊 *Fundamentos — resumo da rodada*"]
     for rotulo,tickers in grupos.items():
-        linhas.append(rotulo + ": " + ", ".join(tickers))
+        linhas.append(f"• {rotulo}: " + ", ".join(tickers))
     if not itens:
-        linhas.append("Nenhum ativo pendente nesta rodada.")
+        linhas.append("• Nenhum ativo pendente nesta rodada.")
     if progresso:
-        linhas.append(f"Base: {progresso.get('concluidos',0)}/{progresso.get('total',resultado.get('universo',0))} com dados")
+        linhas.append(f"\nBase processada: {progresso.get('concluidos',0)}/{progresso.get('total',resultado.get('universo',0))} ativos")
     return "\n".join(linhas)
 
 
