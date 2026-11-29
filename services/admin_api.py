@@ -417,6 +417,7 @@ def _ativos_para_painel(limite: int = 300, busca: str | None = None,
             "criptos": sum(item["tipo"] == "CRIPTO" for item in ativos),
             "moedas": sum(item["tipo"] == "MOEDA" for item in ativos),
             "documentos": sum(item["documentos"] for item in ativos),
+            "pendentes": sum(item["pendentes"] for item in ativos),
         }
         return ativos, totais
     finally:
@@ -819,7 +820,7 @@ def status():
     return jsonify({
         "robot": "Online",
         "updated_at": datetime.now().strftime("Consulta %d/%m/%Y %H:%M"),
-        "metrics": {"queue": pendentes, "pending_documents": base["documentos"], "last_update": "Agora", **base},
+        "metrics": {"queue": pendentes, "pending_documents": base["pendentes"], "last_update": "Agora", **base},
         "services": {
             "render": "ok",
             "neon": "ok" if neon_ok else "error",
