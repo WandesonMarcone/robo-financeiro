@@ -298,6 +298,10 @@ def _monitorar_atualizacao_isolada(evento_id: int | None, ticker: str, iniciado_
     token = (os.environ.get("GITHUB_ACTIONS_TOKEN") or os.environ.get("GITHUB_TOKEN") or "").strip()
     repo = (os.environ.get("GITHUB_REPOSITORY") or "WandesonMarcone/robo-financeiro").strip()
     if not token:
+        registrar_progresso(evento_id, "Monitoramento indisponível: GITHUB_ACTIONS_TOKEN não configurado.")
+        concluir_evento(evento_id, sucesso=False,
+                        mensagem="Workflow enviado, mas o acompanhamento não foi configurado.",
+                        erro="GITHUB_ACTIONS_TOKEN_MISSING")
         return
     url = f"https://api.github.com/repos/{repo}/actions/workflows/{workflow}/runs?event=workflow_dispatch&per_page=5"
     headers = {"Accept": "application/vnd.github+json", "Authorization": f"Bearer {token}"}
@@ -333,7 +337,10 @@ def _monitorar_atualizacao_isolada(evento_id: int | None, ticker: str, iniciado_
                     return
         except Exception:
             continue
-    registrar_progresso(evento_id, "O workflow ainda não finalizou dentro da janela de acompanhamento; consulte a execução no GitHub Actions.")
+    registrar_progresso(evento_id, "O workflow não finalizou dentro da janela de acompanhamento.")
+    concluir_evento(evento_id, sucesso=False,
+                    mensagem="Workflow não finalizou dentro da janela de acompanhamento.",
+                    erro="GITHUB_ACTION_TIMEOUT")
 
 
 def _varrer_fnet_pelo_painel(dias: int):
