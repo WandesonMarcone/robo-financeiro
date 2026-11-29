@@ -1,5 +1,5 @@
 const commands=[
- {id:'buscar_oportunidades',icon:'◎',title:'Varredura completa de oportunidades',desc:'Atualiza ações, FIIs, ETFs, BDRs, cripto, moedas, macro e Tesouro em uma única execução.'},
+ {id:'buscar_oportunidades',icon:'◎',title:'Varredura de ações e FIIs',desc:'Atualiza cotações, indicadores e oportunidades somente de ações e fundos imobiliários.'},
  {id:'atualizar_ativo',icon:'↻',title:'Atualizar ativo',desc:'Enfileira cotação e indicadores de uma ação ou FII específico.',ticker:true},
  {id:'coletar_fundamentos_valuation',icon:'∑',title:'Fundamentos para valuation',desc:'Busca de 3 a 5 anos de DFP, ITR, lucros, caixa, dívida, LPA, DPA, payout e cobertura dos métodos. Roda isoladamente no GitHub Actions.',ticker:true,period:true},
  {id:'forcar_documentos',icon:'▤',title:'Buscar documentos',desc:'Busca documentos oficiais de apenas um ativo.',ticker:true,period:true},
