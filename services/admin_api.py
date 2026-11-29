@@ -12,6 +12,7 @@ import re
 import threading
 import uuid
 import logging
+import time
 from urllib.parse import urlencode
 from datetime import datetime
 from functools import wraps
@@ -1182,9 +1183,18 @@ def executar_comando():
         if not ok:
             concluir_evento(evento_id, sucesso=False, mensagem=mensagem, erro="GITHUB_ACTIONS_DISPATCH_FAILED")
             return jsonify({"message": mensagem}), 502
-        registrar_progresso(evento_id, "Workflow aceito pelo GitHub. Ações, FIIs e demais classes serão processados no mesmo ciclo.")
+        registrar_progresso(evento_id, "Workflow aceito pelo GitHub. Ações e FIIs serão processados no mesmo ciclo.")
+        threading.Thread(
+            target=_monitorar_atualizacao_isolada,
+            args=(evento_id, "", datetime.now().timestamp()),
+            kwargs={
+                "workflow": "mercado-oportunidades.yml",
+                "mensagem_sucesso": "Varredura de oportunidades concluída no GitHub Actions. Ações e FIIs atualizados.",
+            },
+            daemon=True,
+        ).start()
         return jsonify({
-            "message": "Varredura completa enviada ao GitHub Actions. O histórico mostrará o andamento.",
+            "message": "Varredura de ações e FIIs enviada ao GitHub Actions. O histórico acompanhará a conclusão.",
             "task_id": evento_id,
         }), 202
     if action == "status":
