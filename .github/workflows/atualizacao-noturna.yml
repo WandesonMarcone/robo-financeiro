@@ -55,14 +55,36 @@ jobs:
         shell: bash
         run: |
           ciclos="${{ steps.planejar.outputs.ciclos }}"
+          resultados="$(mktemp)"
           for ciclo in $(seq 1 "${ciclos}"); do
-            python atualizador_ciclico.py --limite-total "${{ inputs.limite_total || '30' }}" --orcamento-segundos 180 --pausa-segundos 2
+            python atualizador_ciclico.py --limite-total "${{ inputs.limite_total || '30' }}" --orcamento-segundos 180 --pausa-segundos 2 --arquivo-resultado "$resultados"
           done
           python -m scripts.persistir_fechamento_eod
           python -m scripts.coletar_proventos_eventos --limite-por-classe 20 --janela-dias 75
           python -m scripts.auditar_cobertura_noturna --max-atraso-dias 1
           python -m scripts.corrigir_taxonomia_fiis --usar-contingencia
-          echo "status=ok" >> "$GITHUB_OUTPUT"
+          if grep -q '^status=PARCIAL
+      - name: Notificar conclusão parcial
+        if: success() && steps.atualizacao.outputs.status == 'parcial'
+        continue-on-error: true
+        env:
+          FALHA_PARCIAL: 'true'
+          ETAPA_FALHA: ${{ steps.atualizacao.outputs.falhas }}
+        run: python -m scripts.notificar_falha_workflow
+      - name: Espelhar quantidades de ações
+        if: always() && !cancelled()
+        continue-on-error: true
+        run: python -m scripts.espelhar_capital_emissor
+      - name: Notificar falha integral
+        if: failure() && !cancelled()
+        continue-on-error: true
+        run: python -m scripts.notificar_falha_workflow
+ "$resultados"; then
+            echo "status=parcial" >> "$GITHUB_OUTPUT"
+            echo "falhas=há lotes com cobertura parcial" >> "$GITHUB_OUTPUT"
+          else
+            echo "status=ok" >> "$GITHUB_OUTPUT"
+          fi
       - name: Notificar conclusão parcial
         if: success() && steps.atualizacao.outputs.status == 'parcial'
         continue-on-error: true
