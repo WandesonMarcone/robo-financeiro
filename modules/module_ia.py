@@ -434,14 +434,26 @@ def gerar_resumo_fii_para_imagem(ticker: str, texto_pdf: str):
     TEXTO:
     {texto_pdf}
 
-    ESTRUTURA OBRIGATÓRIA:
+    ESTRUTURA OBRIGATÓRIA (use null quando o relatório não informar; nunca estime):
     {{
         "manchete": "Resumo principal em até 6 palavras",
         "dividendos": "Resumo do DY ou centavos por cota",
-        "vacancia": "Vacância física atual",
+        "vacancia": "Vacância física atual ou null",
+        "inadimplencia": "Inadimplência atual ou null",
+        "numero_imoveis": 0,
+        "segmentos": [],
         "imoveis": ["Imóvel 1", "Imóvel 2"],
+        "evidencias": [
+            {{"campo": "numero_imoveis", "trecho": "trecho literal curto do relatório"}}
+        ],
+        "campos_nao_informados": [],
         "vies": "POSITIVO" // POSITIVO, NEGATIVO ou NEUTRO
     }}
+    Regras: conte somente imóveis explicitamente informados como pertencentes ao fundo. 
+    Não conte imóveis apenas citados como exemplo ou como garantia. Os segmentos devem
+    refletir a carteira/objetivo do fundo. Para cada número preenchido, inclua um trecho
+    literal curto em evidencias. Se não houver prova, use null ou lista vazia e inclua o
+    campo em campos_nao_informados.
     """
     
     # Obrigamos a IA a agir como uma API
