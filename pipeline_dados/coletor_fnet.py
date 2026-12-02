@@ -21,10 +21,14 @@ STATUS_ERRO = "erro"
 DIAS_PADRAO = 30
 
 
-def _data_na_janela(data_documento, dias=DIAS_PADRAO, hoje=None):
+def _data_na_janela(data_documento, dias=DIAS_PADRAO, hoje=None, data_minima=None):
     hoje = hoje or datetime.now().date()
-    from services.configuracoes_sistema import DATA_MINIMA_DOCUMENTAL
-    limite = max(hoje - timedelta(days=max(1, int(dias))), DATA_MINIMA_DOCUMENTAL)
+    if data_minima is None:
+        from services.configuracoes_sistema import DATA_MINIMA_DOCUMENTAL
+        data_minima = DATA_MINIMA_DOCUMENTAL
+    limite = hoje - timedelta(days=max(1, int(dias)))
+    if data_minima is not False:
+        limite = max(limite, data_minima)
     return limite <= data_documento <= hoje
 
 
@@ -178,7 +182,7 @@ class ColetorFnet:
         self.session = session
         self.capturar_tudo = capturar_tudo
 
-    def coletar(self, dias=None, ticker=None):
+    def coletar(self, dias=None, ticker=None, permitir_backfill=False):
         ticker_filtro = str(ticker or "").strip().upper() or None
         session_propria = self.session is None
         session = self.session
@@ -189,11 +193,13 @@ class ColetorFnet:
 
         from services.configuracoes_sistema import obter_janela_documentos_dias
         janela_configurada = obter_janela_documentos_dias(session, "FII")
-        dias = janela_configurada if dias is None else min(max(1, int(dias)), janela_configurada)
+        limite_dias = 30 if permitir_backfill else janela_configurada
+        dias = limite_dias if dias is None else min(max(1, int(dias)), limite_dias)
         resultado = ResultadoVarreduraFnet(dias)
 
         from services.configuracoes_sistema import DATA_MINIMA_DOCUMENTAL
-        data_busca = max(datetime.now().date() - timedelta(days=dias), DATA_MINIMA_DOCUMENTAL).strftime("%d/%m/%Y")
+        inicio_busca = datetime.now().date() - timedelta(days=dias)
+        data_busca = (inicio_busca if permitir_backfill else max(inicio_busca, DATA_MINIMA_DOCUMENTAL)).strftime("%d/%m/%Y")
         try:
             if self.capturar_tudo is not None:
                 documentos = self.capturar_tudo(data_busca)
@@ -214,6 +220,9 @@ class ColetorFnet:
                 nome_fundo = doc.get("nome_fundo")
                 tipo_bruto = str(doc.get("tipo_doc") or "").strip() or "Documento"
                 tipo_doc = normalizar_tipo_documento(tipo_bruto, "FII") or tipo_bruto
+                if permitir_backfill and tipo_doc != "Relatorio Gerencial":
+                    resultado.ignorados_validacao += 1
+                    continue
                 from services.configuracoes_sistema import tipo_documento_permitido
                 if not tipo_documento_permitido(tipo_doc, "FII", session):
                     resultado.ignorados_validacao += 1
@@ -223,7 +232,7 @@ class ColetorFnet:
                 if not id_doc or data_referencia is None:
                     resultado.ignorados_validacao += 1
                     continue
-                if not _data_na_janela(data_referencia, dias):
+                if not _data_na_janela(data_referencia, dias, data_minima=False if permitir_backfill else None):
                     resultado.ignorados_validacao += 1
                     continue
                 if id_doc in vistos:
