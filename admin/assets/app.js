@@ -4,6 +4,7 @@ const commands=[
  {id:'coletar_fundamentos_valuation',icon:'∑',title:'Fundamentos para valuation',desc:'Busca de 3 a 5 anos de DFP, ITR, lucros, caixa, dívida, LPA, DPA, payout e cobertura dos métodos. Roda isoladamente no GitHub Actions.',ticker:true,period:true},
  {id:'forcar_documentos',icon:'▤',title:'Buscar documentos',desc:'Busca documentos oficiais de apenas um ativo.',ticker:true,period:true},
  {id:'forcar_varredura',icon:'⌁',title:'Varredura FNET',desc:'Coleta documentos de FIIs por período.',period:true},
+ {id:'buscar_gerencial_historico_fii',icon:'◌',title:'Buscar relatórios gerenciais históricos',desc:'Exceção controlada de até 30 dias para FIIs. Captura somente Relatório Gerencial e não altera a trava oficial de dezembro.',period:true},
  {id:'forcar_docs_acoes',icon:'◫',title:'Documentos de ações',desc:'Varre PDFs da CVM pelo ano selecionado.',period:true},
  {id:'forcar_cvm',icon:'◈',title:'Atualizar ITR/CVM',desc:'Atualiza dados estruturados de ações na CVM.',period:true},
  {id:'forcar_fiis',icon:'▧',title:'Informes de FIIs',desc:'Atualiza informes mensais de fundos imobiliários.',period:true},
