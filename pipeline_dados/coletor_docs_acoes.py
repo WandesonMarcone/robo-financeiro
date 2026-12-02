@@ -40,6 +40,8 @@ TIPOS_DESEJADOS = frozenset(
         "Relatório da Administração",
         "Assembleia",
         "Formulário de Referência",
+        "Edital de Convocação",
+        "Boletim de Voto a Distância",
     }
 )
 
