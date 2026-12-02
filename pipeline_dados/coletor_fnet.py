@@ -130,11 +130,34 @@ def _iscas_do_ticker(ticker):
 def _pares_fiis(session):
     pares = []
     consulta = session.query(Ativo).filter(Ativo.tipo == TipoAtivo.FII)
+    por_id = {}
     for ativo in consulta:
         ticker = str(ativo.ticker or "").strip().upper()
         if not ticker:
             continue
-        pares.append((ativo, _iscas_do_ticker(ticker)))
+        iscas = _iscas_do_ticker(ticker)
+        pares.append((ativo, iscas))
+        por_id[ativo.id] = iscas
+    # O mapa manual cobre apenas parte dos FIIs. Quando o catálogo oficial já
+    # relacionou o ativo a uma empresa, seus nomes também são chaves válidas
+    # para a resposta da B3/FNET.
+    try:
+        from pipeline_dados.modelos_catalogo import Empresa, EmpresaAtivo
+        linhas = (
+            session.query(EmpresaAtivo.ativo_id, Empresa.nome, Empresa.nome_comercial, Empresa.razao_social)
+            .join(Empresa, Empresa.id == EmpresaAtivo.empresa_id)
+            .filter(EmpresaAtivo.ativo_id.in_(list(por_id)))
+            .all()
+        )
+        for ativo_id, *nomes in linhas:
+            iscas = por_id.get(ativo_id, [])
+            for nome in nomes:
+                chave = normalizar_texto(nome)
+                if chave and chave not in iscas:
+                    iscas.append(chave)
+    except Exception:
+        # O coletor continua funcional em bases antigas sem o catálogo novo.
+        pass
     return pares
 
 
