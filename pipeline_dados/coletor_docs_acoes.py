@@ -49,7 +49,8 @@ def janela_documental(referencia=None, dias=JANELA_DOCUMENTAL_DIAS):
     referencia = referencia or date.today()
     if isinstance(referencia, datetime):
         referencia = referencia.date()
-    return referencia - timedelta(days=max(1, int(dias))), referencia
+    from services.configuracoes_sistema import DATA_MINIMA_DOCUMENTAL
+    return max(referencia - timedelta(days=max(1, int(dias))), DATA_MINIMA_DOCUMENTAL), referencia
 
 
 def janela_documental_30_dias(referencia=None):
@@ -227,6 +228,9 @@ class RelatoriosAcoesCVM:
         else:
             limite_inicio, data_fim = janela_documental(data_fim, dias_configurados)
             data_inicio = max(data_inicio or limite_inicio, limite_inicio)
+        from services.configuracoes_sistema import DATA_MINIMA_DOCUMENTAL
+        if data_inicio:
+            data_inicio = max(data_inicio, DATA_MINIMA_DOCUMENTAL)
         if data_inicio and data_fim and data_inicio > data_fim:
             raise ValueError("data_inicio deve ser anterior ou igual a data_fim")
         anos = (
