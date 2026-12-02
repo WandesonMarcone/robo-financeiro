@@ -272,6 +272,10 @@ class RelatoriosAcoesCVM:
                 categoria = str(linha.get("categoria") or "").strip()
                 if categoria not in TIPOS_DESEJADOS:
                     continue
+                from services.configuracoes_sistema import tipo_documento_permitido
+                if not tipo_documento_permitido(categoria, "ACAO", session):
+                    resultado.ignorados_validacao += 1
+                    continue
 
                 cnpj_limpo = normalizar_cnpj(linha.get("cnpj"))
                 link_pdf = str(linha.get("link") or "").strip()
