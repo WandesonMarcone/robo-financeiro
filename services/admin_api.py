@@ -298,6 +298,10 @@ def _monitorar_atualizacao_isolada(evento_id: int | None, ticker: str, iniciado_
     token = (os.environ.get("GITHUB_ACTIONS_TOKEN") or os.environ.get("GITHUB_TOKEN") or "").strip()
     repo = (os.environ.get("GITHUB_REPOSITORY") or "WandesonMarcone/robo-financeiro").strip()
     if not token:
+        registrar_progresso(evento_id, "Monitoramento indisponível: GITHUB_ACTIONS_TOKEN não configurado.")
+        concluir_evento(evento_id, sucesso=False,
+                        mensagem="Workflow enviado, mas o acompanhamento não foi configurado.",
+                        erro="GITHUB_ACTIONS_TOKEN_MISSING")
         return
     url = f"https://api.github.com/repos/{repo}/actions/workflows/{workflow}/runs?event=workflow_dispatch&per_page=5"
     headers = {"Accept": "application/vnd.github+json", "Authorization": f"Bearer {token}"}
@@ -333,7 +337,10 @@ def _monitorar_atualizacao_isolada(evento_id: int | None, ticker: str, iniciado_
                     return
         except Exception:
             continue
-    registrar_progresso(evento_id, "O workflow ainda não finalizou dentro da janela de acompanhamento; consulte a execução no GitHub Actions.")
+    registrar_progresso(evento_id, "O workflow não finalizou dentro da janela de acompanhamento.")
+    concluir_evento(evento_id, sucesso=False,
+                    mensagem="Workflow não finalizou dentro da janela de acompanhamento.",
+                    erro="GITHUB_ACTION_TIMEOUT")
 
 
 def _varrer_fnet_pelo_painel(dias: int):
@@ -417,6 +424,7 @@ def _ativos_para_painel(limite: int = 300, busca: str | None = None,
             "criptos": sum(item["tipo"] == "CRIPTO" for item in ativos),
             "moedas": sum(item["tipo"] == "MOEDA" for item in ativos),
             "documentos": sum(item["documentos"] for item in ativos),
+            "pendentes": sum(item["pendentes"] for item in ativos),
         }
         return ativos, totais
     finally:
@@ -819,7 +827,7 @@ def status():
     return jsonify({
         "robot": "Online",
         "updated_at": datetime.now().strftime("Consulta %d/%m/%Y %H:%M"),
-        "metrics": {"queue": pendentes, "pending_documents": base["documentos"], "last_update": "Agora", **base},
+        "metrics": {"queue": pendentes, "pending_documents": base["pendentes"], "last_update": "Agora", **base},
         "services": {
             "render": "ok",
             "neon": "ok" if neon_ok else "error",
@@ -1182,9 +1190,18 @@ def executar_comando():
         if not ok:
             concluir_evento(evento_id, sucesso=False, mensagem=mensagem, erro="GITHUB_ACTIONS_DISPATCH_FAILED")
             return jsonify({"message": mensagem}), 502
-        registrar_progresso(evento_id, "Workflow aceito pelo GitHub. Ações, FIIs e demais classes serão processados no mesmo ciclo.")
+        registrar_progresso(evento_id, "Workflow aceito pelo GitHub. Ações e FIIs serão processados no mesmo ciclo.")
+        threading.Thread(
+            target=_monitorar_atualizacao_isolada,
+            args=(evento_id, "", datetime.now().timestamp()),
+            kwargs={
+                "workflow": "mercado-oportunidades.yml",
+                "mensagem_sucesso": "Varredura de oportunidades concluída no GitHub Actions. Ações e FIIs atualizados.",
+            },
+            daemon=True,
+        ).start()
         return jsonify({
-            "message": "Varredura completa enviada ao GitHub Actions. O histórico mostrará o andamento.",
+            "message": "Varredura de ações e FIIs enviada ao GitHub Actions. O histórico acompanhará a conclusão.",
             "task_id": evento_id,
         }), 202
     if action == "status":

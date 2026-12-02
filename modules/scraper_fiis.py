@@ -283,7 +283,7 @@ def rodar_garimpo_fiis(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, p
             itens_individuais.append(
                 {
                     "ticker": ticker,
-                    "texto": f"📌 *{ticker}*\nEsta e a situacao atual:\n{texto_ind}",
+                    "texto": f"📌 *{ticker} — situação atual*\n{texto_ind}",
                 }
             )
             if ticker in novatos_garimpados:
@@ -318,12 +318,12 @@ def rodar_garimpo_fiis(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, p
         if pausa_entre_ativos:
             sleep(pausa_entre_ativos)
 
-    msg_blocos = ["🏢 *MOVIMENTAÇÃO DE FIIs* 🏢"]
+    msg_blocos = ["🏢 *FIIs — atualização de mercado*"]
     if relatorio_fixas_opps: msg_blocos.append("🏆 *ALERTA VIP:*\n" + "\n\n".join(relatorio_fixas_opps))
     if relatorio_fixas: msg_blocos.append("📌 *CARTEIRA POPULAR:*\n" + "\n\n".join(relatorio_fixas))
     if relatorio_opps: msg_blocos.append("🎯 *TOP OPORTUNIDADES:*\n" + "\n\n".join(relatorio_opps))
     tickers_digest = tickers_do_digest(fila_total)
-    msg_out = "\n\n➖➖➖➖➖➖➖➖➖➖\n\n".join(msg_blocos) if batch_updates else ""
+    msg_out = "\n\n".join(msg_blocos) if batch_updates else ""
 
     digest = montar_digest(msg_out, tickers_digest, "fii", itens_individuais)
     digest["tentados"] = tentados

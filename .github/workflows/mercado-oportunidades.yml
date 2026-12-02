@@ -1,9 +1,8 @@
-name: Mercado — oportunidades
+name: Mercado — oportunidades (ações e FIIs)
 
 on:
   schedule:
     - cron: '0 13,15,17,19,21 * * 1-5'
-    - cron: '0 13,17,22 * * 0,6'
   workflow_dispatch:
     inputs:
       modo:
@@ -12,20 +11,6 @@ on:
         type: choice
         default: oportunidades
         options: [oportunidades, corrigir_taxonomia_fiis]
-      novo_ticker:
-        description: Novo ETF, BDR, cripto ou moeda para cadastrar
-        required: false
-        default: ''
-      nova_classe:
-        description: Classe do novo instrumento
-        required: false
-        type: choice
-        default: ETF
-        options: [ETF, BDR, CRIPTO, MOEDA]
-      simbolo_yahoo:
-        description: Símbolo Yahoo, se diferente do ticker
-        required: false
-        default: ''
 
 permissions:
   contents: read
@@ -47,15 +32,8 @@ jobs:
       LOGO_DEV_TOKEN: ${{ secrets.LOGO_DEV_TOKEN }}
       SEC_EDGAR_USER_AGENT: ${{ secrets.SEC_EDGAR_USER_AGENT }}
       EOD_SNAPSHOTS: 'true'
-      ALERTA_CRIPTO_VARIACAO_PCT: ${{ vars.ALERTA_CRIPTO_VARIACAO_PCT || '4.0' }}
-      ALERTA_MOEDA_VARIACAO_PCT: ${{ vars.ALERTA_MOEDA_VARIACAO_PCT || '0.75' }}
-      COINGECKO_API_KEY: ${{ secrets.COINGECKO_API_KEY }}
     steps:
       - uses: actions/checkout@v4
-      - name: Preparar diretório de status
-        run: |
-          mkdir -p "$RUNNER_TEMP/workflow-status"
-          echo "WORKFLOW_STATUS_DIR=$RUNNER_TEMP/workflow-status" >> "$GITHUB_ENV"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -68,66 +46,17 @@ jobs:
           with open('credenciais.json', 'w', encoding='utf-8') as arquivo:
               arquivo.write(os.environ['GOOGLE_CREDS'])
       - name: Sincronizar CNPJs oficiais das ações
-        timeout-minutes: 8
+        timeout-minutes: 4
         continue-on-error: true
-        run: |
-          python -m scripts.executar_fonte_resiliente --nome sincronizar_cnpj --tentativas 2 --timeout 180 -- python -m scripts.sincronizar_cnpj_acoes || echo "::warning::Sincronização de CNPJs parcial"
-      - name: Buscar oportunidades de ações, FIIs e instrumentos
+        run: python -m scripts.sincronizar_cnpj_acoes
+      - name: Buscar oportunidades de ações e FIIs
         if: github.event.schedule == '0 13,15,17,19,21 * * 1-5' || (github.event_name == 'workflow_dispatch' && inputs.modo == 'oportunidades')
         shell: bash
         run: |
-          if [ -n "${{ inputs.novo_ticker || '' }}" ]; then
-            python -m scripts.adicionar_instrumento_mercado \
-              --ticker "${{ inputs.novo_ticker }}" \
-              --tipo "${{ inputs.nova_classe }}" \
-              --simbolo-yahoo "${{ inputs.simbolo_yahoo }}"
-          fi
-          for classe in ETF BDR CRIPTO; do
-            python -m scripts.descobrir_instrumentos --tipo "${classe}" --limite 3 \
-              || echo "::warning::Descoberta ${classe} temporariamente indisponível"
-          done
-          classes_atualizadas=0
-          for classe in ETF BDR CRIPTO MOEDA; do
-            if python -m scripts.coletar_etfs_bdrs --tipo "${classe}" --limite 60 --sem-notificacoes; then
-              classes_atualizadas=$((classes_atualizadas + 1))
-            else
-              echo "::warning::Atualização ${classe} temporariamente indisponível"
-            fi
-          done
-          if [ "${classes_atualizadas}" -eq 0 ]; then
-            echo "::error::Nenhuma classe de mercado pôde ser atualizada"
-            exit 1
-          fi
-          fontes_parciais=""
-          python -m scripts.executar_fonte_resiliente --nome series_macro --tentativas 3 --timeout 120 -- python -m scripts.coletar_series_macro || fontes_parciais="${fontes_parciais:+${fontes_parciais},}macroeconomia"
-          python -m scripts.executar_fonte_resiliente --nome tesouro --tentativas 3 --timeout 180 -- python -m scripts.coletar_tesouro_direto || fontes_parciais="${fontes_parciais:+${fontes_parciais},}Tesouro Direto"
           python -m scripts.buscar_oportunidades_unificadas
       - name: Corrigir setores e segmentos de FIIs
         if: github.event_name == 'workflow_dispatch' && inputs.modo == 'corrigir_taxonomia_fiis'
         run: python -m scripts.corrigir_taxonomia_fiis --usar-contingencia
-      - name: Atualizar criptomoedas no fim de semana
-        if: github.event.schedule == '0 13,17,22 * * 0,6'
-        run: |
-          python -m scripts.coletar_etfs_bdrs --tipo CRIPTO --limite 30 --sem-notificacoes
-          python -m scripts.buscar_sinais_multiclasse
-      - name: Publicar resumo das fontes
-        if: always()
-        run: |
-          status_dir="$RUNNER_TEMP/workflow-status"
-          echo "## Diagnóstico das fontes externas" >> "$GITHUB_STEP_SUMMARY"
-          echo "| Resultado | Fonte | Estado | Tentativas | Erro |" >> "$GITHUB_STEP_SUMMARY"
-          echo "|---|---|---|---:|---|" >> "$GITHUB_STEP_SUMMARY"
-          if compgen -G "$status_dir/*.json" > /dev/null; then
-            STATUS_DIR="$status_dir" python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
-          import json, os
-          from pathlib import Path
-          for caminho in sorted(Path(os.environ["STATUS_DIR"]).glob("*.json")):
-              item = json.loads(caminho.read_text(encoding="utf-8"))
-              print(f"| {'✅' if item['status'] == 'ok' else '⚠️'} | {item['nome']} | {item['status'].upper()} | {item['tentativas']} | {item['erro'] or '—'} |")
-          PY
-          else
-            echo "| ⚠️ | nenhuma fonte registrada | FALHA | — | executor não foi acionado |" >> "$GITHUB_STEP_SUMMARY"
-          fi
       - name: Notificar falha
         if: failure() && !cancelled()
         continue-on-error: true
