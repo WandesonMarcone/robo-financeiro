@@ -8,6 +8,7 @@ from pipeline_dados.banco_dados import ConfiguracaoSistema
 
 CHAVE_JANELA_DOCUMENTOS = "janela_documentos_dias"
 CHAVE_TIPOS_DOCUMENTOS = "tipos_documentos_coleta"
+CHAVE_REGRAS_DOCUMENTOS = "regras_documentos_coleta"
 JANELA_DOCUMENTOS_PADRAO = 30
 JANELA_DOCUMENTOS_MINIMA = 1
 JANELA_DOCUMENTOS_MAXIMA = 365
@@ -17,6 +18,11 @@ DATA_MINIMA_DOCUMENTAL = date(2026, 12, 1)
 TIPOS_DOCUMENTOS_PADRAO = {
     "FII": ["Relatorio Gerencial", "Fato Relevante", "Informe Mensal", "Aviso aos Cotistas", "Demonstracoes Financeiras", "Rendimentos", "Apresentação Trimestral De Resultados", "Informe Trimestral", "Edital de Convocacao", "Boletim de Voto a Distancia"],
     "ACAO": ["Fato Relevante", "Aviso aos Acionistas", "Comunicado ao Mercado", "Demonstracoes Financeiras", "Apresentação de Resultados", "Edital de Convocacao", "Boletim de Voto a Distancia"],
+}
+
+REGRAS_DOCUMENTOS_PADRAO = {
+    classe: {"days": 30, "types": list(tipos)}
+    for classe, tipos in TIPOS_DOCUMENTOS_PADRAO.items()
 }
 
 def _sem_acentos(valor):
@@ -63,9 +69,68 @@ def definir_tipos_documentos(tipos, session=None):
         if propria:
             session.close()
 
+
+def obter_regras_documentos(session=None):
+    """Retorna janela e tipos separadamente para FII e ações."""
+    propria = session is None
+    if propria:
+        from atualizador_documentos import SessionDB
+        session = SessionDB()
+    try:
+        item = session.get(ConfiguracaoSistema, CHAVE_REGRAS_DOCUMENTOS)
+        if item is None:
+            tipos = obter_tipos_documentos(session)
+            return {k: {"days": 30, "types": tipos[k]} for k in TIPOS_DOCUMENTOS_PADRAO}
+        dados = json.loads(item.valor or "{}")
+        regras = {}
+        for classe, padrao in REGRAS_DOCUMENTOS_PADRAO.items():
+            bruto = dados.get(classe, padrao)
+            try:
+                dias = normalizar_janela_documentos_dias(bruto.get("days", 30))
+            except (AttributeError, ValueError):
+                dias = 30
+            tipos = bruto.get("types", padrao["types"]) if isinstance(bruto, dict) else padrao["types"]
+            regras[classe] = {"days": dias, "types": [str(x).strip() for x in tipos if str(x).strip()]}
+        return regras
+    except Exception:
+        return {k: {"days": 30, "types": list(v["types"])} for k, v in REGRAS_DOCUMENTOS_PADRAO.items()}
+    finally:
+        if propria:
+            session.close()
+
+
+def definir_regras_documentos(regras, session=None):
+    normalizadas = {}
+    for classe, padrao in REGRAS_DOCUMENTOS_PADRAO.items():
+        bruto = (regras or {}).get(classe, {})
+        dias = normalizar_janela_documentos_dias(bruto.get("days", padrao["days"]))
+        tipos = list(dict.fromkeys(str(x).strip() for x in bruto.get("types", padrao["types"]) if str(x).strip()))
+        normalizadas[classe] = {"days": dias, "types": tipos}
+    propria = session is None
+    if propria:
+        from atualizador_documentos import SessionDB
+        session = SessionDB()
+    try:
+        item = session.get(ConfiguracaoSistema, CHAVE_REGRAS_DOCUMENTOS)
+        valor = json.dumps(normalizadas, ensure_ascii=False)
+        if item is None:
+            session.add(ConfiguracaoSistema(chave=CHAVE_REGRAS_DOCUMENTOS, valor=valor, descricao="Janela e tipos documentais por classe de ativo."))
+        else:
+            item.valor = valor
+            item.atualizado_em = datetime.now()
+        session.commit()
+        return normalizadas
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        if propria:
+            session.close()
+
 def tipo_documento_permitido(tipo, classe, session=None):
     alvo = _sem_acentos(tipo)
-    return any(_sem_acentos(item) == alvo for item in obter_tipos_documentos(session).get(str(classe or "").upper(), []))
+    regras = obter_regras_documentos(session).get(str(classe or "").upper(), {})
+    return any(_sem_acentos(item) == alvo for item in regras.get("types", []))
 
 
 def normalizar_janela_documentos_dias(valor):
@@ -81,7 +146,9 @@ def normalizar_janela_documentos_dias(valor):
     return dias
 
 
-def obter_janela_documentos_dias(session=None):
+def obter_janela_documentos_dias(session=None, classe=None):
+    if classe:
+        return obter_regras_documentos(session).get(str(classe).upper(), {}).get("days", JANELA_DOCUMENTOS_PADRAO)
     propria = session is None
     if propria:
         from atualizador_documentos import SessionDB
