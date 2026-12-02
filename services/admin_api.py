@@ -1051,6 +1051,27 @@ def configuracao_tipos_documentais():
     return jsonify({"types": tipos, "message": "Tipos documentais atualizados."})
 
 
+@admin_api.route("/api/admin/settings/document-rules", methods=["GET", "POST"])
+@exige_admin
+def configuracao_regras_documentais():
+    from services.configuracoes_sistema import (
+        JANELA_DOCUMENTOS_MAXIMA, JANELA_DOCUMENTOS_MINIMA,
+        definir_regras_documentos, obter_regras_documentos,
+        TIPOS_DOCUMENTOS_PADRAO,
+    )
+    if request.method == "GET":
+        return jsonify({"rules": obter_regras_documentos(), "available": TIPOS_DOCUMENTOS_PADRAO,
+                        "min_days": JANELA_DOCUMENTOS_MINIMA, "max_days": JANELA_DOCUMENTOS_MAXIMA})
+    try:
+        regras = definir_regras_documentos((request.get_json(silent=True) or {}).get("rules"))
+    except (TypeError, ValueError) as exc:
+        return jsonify({"message": str(exc)}), 400
+    except Exception:
+        logger.exception("Falha ao salvar regras documentais")
+        return jsonify({"message": "Não foi possível salvar as regras documentais no Neon."}), 503
+    return jsonify({"rules": regras, "message": "Regras documentais atualizadas."})
+
+
 @admin_api.route("/api/admin/instruments", methods=["GET"])
 @exige_admin
 def instrumentos_internacionais():
