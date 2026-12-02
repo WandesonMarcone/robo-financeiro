@@ -63,23 +63,7 @@ jobs:
           python -m scripts.coletar_proventos_eventos --limite-por-classe 20 --janela-dias 75
           python -m scripts.auditar_cobertura_noturna --max-atraso-dias 1
           python -m scripts.corrigir_taxonomia_fiis --usar-contingencia
-          if grep -q '^status=PARCIAL
-      - name: Notificar conclusão parcial
-        if: success() && steps.atualizacao.outputs.status == 'parcial'
-        continue-on-error: true
-        env:
-          FALHA_PARCIAL: 'true'
-          ETAPA_FALHA: ${{ steps.atualizacao.outputs.falhas }}
-        run: python -m scripts.notificar_falha_workflow
-      - name: Espelhar quantidades de ações
-        if: always() && !cancelled()
-        continue-on-error: true
-        run: python -m scripts.espelhar_capital_emissor
-      - name: Notificar falha integral
-        if: failure() && !cancelled()
-        continue-on-error: true
-        run: python -m scripts.notificar_falha_workflow
- "$resultados"; then
+          if grep -qx 'status=PARCIAL' "$resultados"; then
             echo "status=parcial" >> "$GITHUB_OUTPUT"
             echo "falhas=há lotes com cobertura parcial" >> "$GITHUB_OUTPUT"
           else
