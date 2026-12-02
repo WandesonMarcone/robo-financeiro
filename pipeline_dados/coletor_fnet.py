@@ -188,7 +188,7 @@ class ColetorFnet:
             session = SessionDB()
 
         from services.configuracoes_sistema import obter_janela_documentos_dias
-        janela_configurada = obter_janela_documentos_dias(session)
+        janela_configurada = obter_janela_documentos_dias(session, "FII")
         dias = janela_configurada if dias is None else min(max(1, int(dias)), janela_configurada)
         resultado = ResultadoVarreduraFnet(dias)
 
