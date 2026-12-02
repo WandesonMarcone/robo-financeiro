@@ -1,4 +1,4 @@
-name: Mercado — atualização noturna
+name: Mercado — atualização noturna (ações e FIIs)
 
 on:
   schedule:
@@ -30,9 +30,6 @@ jobs:
       LOGO_DEV_TOKEN: ${{ secrets.LOGO_DEV_TOKEN }}
       SEC_EDGAR_USER_AGENT: ${{ secrets.SEC_EDGAR_USER_AGENT }}
       EOD_SNAPSHOTS: 'true'
-      ALERTA_CRIPTO_VARIACAO_PCT: ${{ vars.ALERTA_CRIPTO_VARIACAO_PCT || '4.0' }}
-      ALERTA_MOEDA_VARIACAO_PCT: ${{ vars.ALERTA_MOEDA_VARIACAO_PCT || '0.75' }}
-      COINGECKO_API_KEY: ${{ secrets.COINGECKO_API_KEY }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -53,47 +50,22 @@ jobs:
       - name: Planejar cobertura integral
         id: planejar
         run: python -m scripts.planejar_ciclo_noturno --limite-total "${{ inputs.limite_total || '30' }}" --github-output "$GITHUB_OUTPUT"
-      - name: Atualizar ações, FIIs e instrumentos
+      - name: Atualizar ações e FIIs
         id: atualizacao
         shell: bash
         run: |
           ciclos="${{ steps.planejar.outputs.ciclos }}"
+          resultados="$(mktemp)"
           for ciclo in $(seq 1 "${ciclos}"); do
-            python atualizador_ciclico.py --limite-total "${{ inputs.limite_total || '30' }}" --orcamento-segundos 180 --pausa-segundos 2
+            python atualizador_ciclico.py --limite-total "${{ inputs.limite_total || '30' }}" --orcamento-segundos 180 --pausa-segundos 2 --arquivo-resultado "$resultados"
           done
-          for classe in ETF BDR CRIPTO; do
-            python -m scripts.descobrir_instrumentos --tipo "${classe}" --limite 3 \
-              || echo "::warning::Descoberta ${classe} temporariamente indisponível"
-          done
-          classes_atualizadas=0
-          fontes_parciais=""
-          arquivo_falhas_parciais="${RUNNER_TEMP}/classes-parciais.txt"
-          : > "${arquivo_falhas_parciais}"
-          for classe in ETF BDR CRIPTO MOEDA; do
-            if python -m scripts.coletar_etfs_bdrs --tipo "${classe}" --limite 60 --sem-notificacoes --arquivo-falhas-parciais "${arquivo_falhas_parciais}"; then
-              classes_atualizadas=$((classes_atualizadas + 1))
-            else
-              fontes_parciais="${fontes_parciais:+${fontes_parciais},}${classe}"
-            fi
-          done
-          if [ "${classes_atualizadas}" -eq 0 ]; then
-            echo "::error::Nenhuma classe de mercado pôde ser atualizada"
-            exit 1
-          fi
-          if [ -s "${arquivo_falhas_parciais}" ]; then
-            classes_parciais=$(sort -u "${arquivo_falhas_parciais}" | paste -sd, -)
-            fontes_parciais="${fontes_parciais:+${fontes_parciais},}${classes_parciais}"
-          fi
-          python -m scripts.coletar_series_macro || fontes_parciais="${fontes_parciais:+${fontes_parciais},}macroeconomia"
-          python -m scripts.coletar_tesouro_direto || fontes_parciais="${fontes_parciais:+${fontes_parciais},}Tesouro Direto"
           python -m scripts.persistir_fechamento_eod
           python -m scripts.coletar_proventos_eventos --limite-por-classe 20 --janela-dias 75
           python -m scripts.auditar_cobertura_noturna --max-atraso-dias 1
-          python -m scripts.auditar_mercado_multiclasse || fontes_parciais="${fontes_parciais:+${fontes_parciais},}cobertura de mercado"
           python -m scripts.corrigir_taxonomia_fiis --usar-contingencia
-          if [ -n "${fontes_parciais}" ]; then
+          if grep -qx 'status=PARCIAL' "$resultados"; then
             echo "status=parcial" >> "$GITHUB_OUTPUT"
-            echo "falhas=${fontes_parciais}" >> "$GITHUB_OUTPUT"
+            echo "falhas=há lotes com cobertura parcial" >> "$GITHUB_OUTPUT"
           else
             echo "status=ok" >> "$GITHUB_OUTPUT"
           fi

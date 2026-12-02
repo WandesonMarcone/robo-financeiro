@@ -1,4 +1,4 @@
-"""Executa numa única entrada a triagem de todas as classes do mercado."""
+"""Executa a triagem operacional somente de ações e FIIs."""
 from app import executar_auditoria_carteira
 
 

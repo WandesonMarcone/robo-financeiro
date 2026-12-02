@@ -391,7 +391,7 @@ def rodar_garimpo_acoes(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, 
             itens_individuais.append(
                 {
                     "ticker": ticker,
-                    "texto": f"📌 *{ticker}*\nEsta e a situacao atual:\n{corpo}",
+                    "texto": f"📌 *{ticker} — situação atual*\n{corpo}",
                 }
             )
             if ticker in carteira_popular:
@@ -445,7 +445,7 @@ def rodar_garimpo_acoes(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, 
             agrupado = [f"🏭 {linha}" if not linha.startswith("🏭") else linha for linha in agrupado]
         return f"{titulo}\n" + "\n\n".join(agrupado)
 
-    msg_blocos = ["🤖 *MOVIMENTAÇÃO DE AÇÕES* 🤖"]
+    msg_blocos = ["🤖 *AÇÕES — atualização de mercado*"]
     vip = _bloco("🏆 *ALERTA VIP:*", relatorio_fixas_opps, alerta=True)
     if vip:
         msg_blocos.append(vip)
@@ -459,7 +459,7 @@ def rodar_garimpo_acoes(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, 
     if nov:
         msg_blocos.append(nov)
 
-    msg_out = "\n\n➖➖➖➖➖➖➖➖➖➖\n\n".join(msg_blocos) if batch_updates else ""
+    msg_out = "\n\n".join(msg_blocos) if batch_updates else ""
     tickers_digest = tickers_do_digest(fila)
 
     digest = montar_digest(msg_out, tickers_digest, "acao", itens_individuais)
