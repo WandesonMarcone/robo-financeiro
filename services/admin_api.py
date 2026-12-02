@@ -349,6 +349,12 @@ def _varrer_fnet_pelo_painel(dias: int):
     return ColetorFnet().coletar(dias=dias)
 
 
+def _buscar_relatorio_gerencial_historico_fii(dias: int):
+    """Backfill controlado: ignora a trava de dezembro somente nesta operação."""
+    from pipeline_dados.coletor_fnet import ColetorFnet
+    return ColetorFnet().coletar(dias=dias, permitir_backfill=True)
+
+
 def _diagnostico_fontes():
     """Executa uma amostra curta; o diagnóstico completo continua no Actions."""
     from scripts.diagnostico_fontes import diagnosticar
@@ -1434,6 +1440,14 @@ def executar_comando():
         tarefa = _registrar_tarefa(action, f"Varredura de documentos FNET — últimos {dias} dias")
         _executar_em_background(tarefa, _varrer_fnet_pelo_painel, dias)
         return jsonify({"message": f"Varredura FNET dos últimos {dias} dias iniciada.", "task_id": tarefa}), 202
+    if action == "buscar_gerencial_historico_fii":
+        try:
+            dias = max(1, min(int(periodo or 30), 30))
+        except (TypeError, ValueError):
+            return jsonify({"message": "Informe um período entre 1 e 30 dias."}), 400
+        tarefa = _registrar_tarefa(action, f"Relatórios gerenciais históricos de FIIs — últimos {dias} dias")
+        _executar_em_background(tarefa, _buscar_relatorio_gerencial_historico_fii, dias)
+        return jsonify({"message": f"Busca histórica de relatórios gerenciais de FIIs dos últimos {dias} dias iniciada.", "task_id": tarefa}), 202
     if action == "processar_pendentes_acao":
         if not ticker:
             return jsonify({"message": "Informe o ticker da ação para processar somente seus pendentes."}), 400
