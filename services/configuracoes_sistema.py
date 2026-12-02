@@ -1,6 +1,6 @@
 """Leitura e gravação das configurações operacionais persistidas no Neon."""
 
-from datetime import datetime
+from datetime import date, datetime
 
 from pipeline_dados.banco_dados import ConfiguracaoSistema
 
@@ -8,6 +8,8 @@ CHAVE_JANELA_DOCUMENTOS = "janela_documentos_dias"
 JANELA_DOCUMENTOS_PADRAO = 30
 JANELA_DOCUMENTOS_MINIMA = 1
 JANELA_DOCUMENTOS_MAXIMA = 365
+# O acervo documental foi reiniciado em dezembro de 2026.
+DATA_MINIMA_DOCUMENTAL = date(2026, 12, 1)
 
 
 def normalizar_janela_documentos_dias(valor):
