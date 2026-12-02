@@ -16,7 +16,7 @@ DATA_MINIMA_DOCUMENTAL = date(2026, 12, 1)
 
 TIPOS_DOCUMENTOS_PADRAO = {
     "FII": ["Relatorio Gerencial", "Fato Relevante", "Informe Mensal", "Aviso aos Cotistas", "Demonstracoes Financeiras", "Rendimentos", "Apresentação Trimestral De Resultados", "Informe Trimestral", "Edital de Convocacao", "Boletim de Voto a Distancia"],
-    "ACAO": ["Fato Relevante", "Aviso aos Acionistas", "Comunicado ao Mercado", "Demonstracoes Financeiras", "Apresentação de Resultados"],
+    "ACAO": ["Fato Relevante", "Aviso aos Acionistas", "Comunicado ao Mercado", "Demonstracoes Financeiras", "Apresentação de Resultados", "Edital de Convocacao", "Boletim de Voto a Distancia"],
 }
 
 def _sem_acentos(valor):
