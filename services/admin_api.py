@@ -1035,6 +1035,22 @@ def configuracao_janela_documental():
     })
 
 
+@admin_api.route("/api/admin/settings/document-types", methods=["GET", "POST"])
+@exige_admin
+def configuracao_tipos_documentais():
+    from services.configuracoes_sistema import (
+        TIPOS_DOCUMENTOS_PADRAO, definir_tipos_documentos, obter_tipos_documentos,
+    )
+    if request.method == "GET":
+        return jsonify({"types": obter_tipos_documentos(), "available": TIPOS_DOCUMENTOS_PADRAO})
+    try:
+        tipos = definir_tipos_documentos((request.get_json(silent=True) or {}).get("types"))
+    except Exception:
+        logger.exception("Falha ao salvar tipos documentais")
+        return jsonify({"message": "Não foi possível salvar os tipos documentais no Neon."}), 503
+    return jsonify({"types": tipos, "message": "Tipos documentais atualizados."})
+
+
 @admin_api.route("/api/admin/instruments", methods=["GET"])
 @exige_admin
 def instrumentos_internacionais():
