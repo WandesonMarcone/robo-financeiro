@@ -224,7 +224,7 @@ class RelatoriosAcoesCVM:
             session = SessionDB()
 
         from services.configuracoes_sistema import obter_janela_documentos_dias
-        dias_configurados = obter_janela_documentos_dias(session)
+        dias_configurados = obter_janela_documentos_dias(session, "ACAO")
         if data_fim is None:
             data_inicio, data_fim = janela_documental(dias=dias_configurados)
         else:
