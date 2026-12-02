@@ -1,5 +1,6 @@
 """Regressão da contagem de documentos numa busca FNET isolada."""
 import unittest
+from datetime import date, timedelta
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -19,13 +20,14 @@ class TesteFnetIsolado(unittest.TestCase):
                 Ativo(ticker="MXRF11", cnpj="00.000.000/0001-02", tipo=TipoAtivo.FII),
             ])
             sessao.commit()
+            data_referencia = (date.today() - timedelta(days=1)).strftime("%d-%m-%Y")
             documentos = [
                 {"id": "fnet-gare", "nome_fundo": "GUARDIAN REAL ESTATE",
-                 "tipo_doc": "Relatório gerencial", "data_referencia": "01-11-2026"},
+                 "tipo_doc": "Relatório gerencial", "data_referencia": data_referencia},
                 {"id": "fnet-mxrf", "nome_fundo": "MAXI RENDA",
-                 "tipo_doc": "Relatório gerencial", "data_referencia": "01-11-2026"},
+                 "tipo_doc": "Relatório gerencial", "data_referencia": data_referencia},
                 {"id": "fnet-desconhecido", "nome_fundo": "FUNDO DESCONHECIDO",
-                 "tipo_doc": "Relatório gerencial", "data_referencia": "01-11-2026"},
+                 "tipo_doc": "Relatório gerencial", "data_referencia": data_referencia},
             ]
             resultado = ColetorFnet(
                 session=sessao, capturar_tudo=lambda _data: documentos
