@@ -26,6 +26,7 @@ from modules.module_ia import (
     IAIndisponivelError,
     analisar_fatos_com_ia,
     analisar_fatos_com_dupla_ia,
+    gerar_resumo_fii_para_imagem,
 )
 
 logger = logging.getLogger("robo.documentos")
@@ -753,6 +754,26 @@ def rotina_processar_pendentes(documento_id: int | None = None, ticker: str | No
                                 doc_db.texto_extraido = extrair_texto_rag(arquivo_pdf.read())
                             if not doc_db.texto_extraido:
                                 doc_db.texto_extraido = _compactar_texto_rag(texto_pdf)
+                            try:
+                                extracao = gerar_resumo_fii_para_imagem(ticker, doc_db.texto_extraido or texto_pdf)
+                                if extracao:
+                                    doc_db.resumo_ia = json.dumps({"extracao_gerencial": extracao}, ensure_ascii=False)
+                                    from services.auditoria_completude_ativos import registrar_auditoria
+                                    registrar_auditoria(
+                                        session, ticker, "FII",
+                                        {
+                                            "nome_fundo": ticker,
+                                            "segmentos": extracao.get("segmentos"),
+                                            "vacancia": extracao.get("vacancia"),
+                                            "inadimplencia": extracao.get("inadimplencia"),
+                                            "numero_imoveis": extracao.get("numero_imoveis"),
+                                        },
+                                        {item.get("campo"): item.get("trecho") for item in (extracao.get("evidencias") or []) if item.get("campo")},
+                                        observacoes="Extração assistida por IA a partir de relatório gerencial; campos sem prova permanecem pendentes.",
+                                        ia_status="CONCLUIDA",
+                                    )
+                            except Exception:
+                                logger.warning("Auditoria de completude do FII %s indisponível", ticker, exc_info=True)
                         except Exception as e:
                             print(f"⚠️ Erro ao extrair RAG ({type(e).__name__}). Plano B (PyPDF2)...")
                             doc_db.texto_extraido = _compactar_texto_rag(texto_pdf)
