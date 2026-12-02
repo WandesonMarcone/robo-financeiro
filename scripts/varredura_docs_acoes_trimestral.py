@@ -1,6 +1,9 @@
-"""Descobre documentos IPE/CVM dentro da janela móvel de 30 dias."""
+"""Descobre documentos IPE/CVM somente desde o reinício documental."""
+
+from datetime import date
 
 from pipeline_dados.coletor_docs_acoes import RelatoriosAcoesCVM
+from services.configuracoes_sistema import DATA_MINIMA_DOCUMENTAL
 from services.historico_operacional import concluir_evento, iniciar_evento, registrar_resultado
 
 
@@ -12,7 +15,10 @@ def executar(coletor=None):
     )
     concluido = False
     try:
-        resultado = (coletor or RelatoriosAcoesCVM()).vasculhar_documentos()
+        resultado = (coletor or RelatoriosAcoesCVM()).vasculhar_documentos(
+            data_inicio=DATA_MINIMA_DOCUMENTAL,
+            data_fim=date.today(),
+        )
         detalhes = resultado.detalhes_painel()
         registrar_resultado(evento, detalhes)
         mensagem = resultado.mensagem_telegram()
