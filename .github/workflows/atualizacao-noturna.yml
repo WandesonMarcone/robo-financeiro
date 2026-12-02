@@ -65,7 +65,6 @@ jobs:
             python atualizador_ciclico.py --limite-total "${{ inputs.limite_total || '30' }}" --orcamento-segundos 180 --pausa-segundos 2 --arquivo-resultado "$resultados"
           done
           python -m scripts.persistir_fechamento_eod
-          python -m scripts.coletar_proventos_eventos --limite-por-classe 20 --janela-dias 75
           python -m scripts.auditar_cobertura_noturna --max-atraso-dias 1
           python -m scripts.corrigir_taxonomia_fiis --usar-contingencia
           if grep -qx 'status=PARCIAL' "$resultados"; then
