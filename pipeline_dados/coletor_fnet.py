@@ -23,7 +23,8 @@ DIAS_PADRAO = 30
 
 def _data_na_janela(data_documento, dias=DIAS_PADRAO, hoje=None):
     hoje = hoje or datetime.now().date()
-    limite = hoje - timedelta(days=max(1, int(dias)))
+    from services.configuracoes_sistema import DATA_MINIMA_DOCUMENTAL
+    limite = max(hoje - timedelta(days=max(1, int(dias))), DATA_MINIMA_DOCUMENTAL)
     return limite <= data_documento <= hoje
 
 
@@ -191,7 +192,8 @@ class ColetorFnet:
         dias = janela_configurada if dias is None else min(max(1, int(dias)), janela_configurada)
         resultado = ResultadoVarreduraFnet(dias)
 
-        data_busca = (datetime.now() - timedelta(days=dias)).strftime("%d/%m/%Y")
+        from services.configuracoes_sistema import DATA_MINIMA_DOCUMENTAL
+        data_busca = max(datetime.now().date() - timedelta(days=dias), DATA_MINIMA_DOCUMENTAL).strftime("%d/%m/%Y")
         try:
             if self.capturar_tudo is not None:
                 documentos = self.capturar_tudo(data_busca)
