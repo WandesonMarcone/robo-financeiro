@@ -1,13 +1,21 @@
 name: Fundamentos para valuation
 
 on:
+  # Fundamentos mudam com divulgações oficiais, não a cada duas horas.
+  # 02h37 de Brasília nos meses de divulgação trimestral.
   schedule:
-    # Revisão trimestral; ações novas podem ser executadas pelo botão manual com ticker.
-    - cron: '37 22 1 1,4,7,10 *'
+    - cron: '37 5 15 1,4,7,10 *'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/fundamentos-valuation.yml'
+      - 'scripts/coletar_fundamentos_valuation.py'
+      - 'services/fila_fundamentos_acoes.py'
+      - 'services/fundamentos_valuation.py'
   workflow_dispatch:
     inputs:
       ticker:
-        description: "Ticker individual; vazio executa fila automática de ações"
+        description: "Ticker individual; vazio executa a fila trimestral"
         required: false
         type: string
       limite:
@@ -40,7 +48,7 @@ concurrency:
 jobs:
   coletar:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 180
     env:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
       GOOGLE_CREDS: ${{ secrets.GOOGLE_CREDENTIALS }}
@@ -60,11 +68,7 @@ jobs:
           with open('credenciais.json', 'w', encoding='utf-8') as arquivo:
               arquivo.write(os.environ['GOOGLE_CREDS'])
       - name: Validar CNPJs oficiais das ações — CVM
-        # A fila não usa mapas manuais; a FCA atual e os arquivos oficiais
-        # recentes são conciliados antes de escolher o lote.
         run: python -m scripts.sincronizar_cnpj_acoes
-        # A indisponibilidade momentânea da FCA não pode bloquear uma fila que
-        # já possui identidades oficialmente validadas no Neon.
         continue-on-error: true
       - name: Migrar fundamentos para armazenamento por período
         run: python -m scripts.migrar_fundamentos_consolidados
@@ -77,7 +81,9 @@ jobs:
           if [ -n "$TICKER" ]; then
             python -m scripts.coletar_fundamentos_valuation --ticker "$TICKER" --anos "$ANOS"
           else
-            python -m scripts.coletar_fundamentos_valuation --automatico --limite "$LIMITE"
+            # Até 12 lotes de 10: esvazia a fila trimestral sem reprocessar
+            # imediatamente os ativos já concluídos.
+            python -m scripts.coletar_fundamentos_valuation --automatico --limite "$LIMITE" --lotes 12
           fi
       - name: Espelhar composição oficial do capital na planilha
         if: always() && !cancelled()
