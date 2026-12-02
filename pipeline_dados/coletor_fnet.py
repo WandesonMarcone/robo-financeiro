@@ -214,6 +214,10 @@ class ColetorFnet:
                 nome_fundo = doc.get("nome_fundo")
                 tipo_bruto = str(doc.get("tipo_doc") or "").strip() or "Documento"
                 tipo_doc = normalizar_tipo_documento(tipo_bruto, "FII") or tipo_bruto
+                from services.configuracoes_sistema import tipo_documento_permitido
+                if not tipo_documento_permitido(tipo_doc, "FII", session):
+                    resultado.ignorados_validacao += 1
+                    continue
                 data_referencia = _data_referencia_documento(doc)
 
                 if not id_doc or data_referencia is None:
