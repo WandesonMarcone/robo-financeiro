@@ -16,7 +16,7 @@ CONFIGURACAO_PADRAO = {
     "BDR": {"daily_up": 4.0, "daily_down": 4.0, "weekly": 10.0, "enabled": True},
     "global": {
         "extraordinary_multiplier": 2.0,
-        "weekly_top_n": 5,
+        "weekly_top_n": 2,
         "admin_all_market": True,
         "users_holdings_only": True,
         "users_extraordinary": True,
@@ -58,7 +58,7 @@ def normalizar_configuracao(configuracao):
     global_bruto = entrada.get("global", {}) or {}
     resultado["global"] = {
         "extraordinary_multiplier": _numero(global_bruto.get("extraordinary_multiplier", 2.0), "global.extraordinary_multiplier", 1.0, 5.0),
-        "weekly_top_n": _inteiro(global_bruto.get("weekly_top_n", 5), "global.weekly_top_n", 1, 20),
+        "weekly_top_n": _inteiro(global_bruto.get("weekly_top_n", 2), "global.weekly_top_n", 1, 20),
         "admin_all_market": bool(global_bruto.get("admin_all_market", True)),
         "users_holdings_only": bool(global_bruto.get("users_holdings_only", True)),
         "users_extraordinary": bool(global_bruto.get("users_extraordinary", True)),
