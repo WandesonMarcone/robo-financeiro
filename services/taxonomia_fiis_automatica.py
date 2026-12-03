@@ -159,6 +159,36 @@ def _registrar_evidencias(evidencias):
         sessao.close()
 
 
+def _sincronizar_catalogo_fiis(classificacoes):
+    """Publica segmentos confirmados para a API da Carteira, sem sobrescrever ajustes válidos."""
+    if not classificacoes:
+        return 0
+    from sqlalchemy import text
+    from atualizador_documentos import SessionDB
+
+    sessao = SessionDB()
+    try:
+        atualizados = 0
+        for ticker, segmento in classificacoes.items():
+            resultado = sessao.execute(text("""
+                UPDATE ativos_catalogo
+                   SET setor = :segmento, data_atualizacao = CURRENT_TIMESTAMP
+                 WHERE ticker = :ticker AND tipo = 'FII'
+                   AND (setor IS NULL OR upper(trim(setor)) IN
+                        ('', 'N/D', 'N/A', 'NA', '-', 'NAN', 'NONE', 'NULL', 'PENDENTE DE IA'))
+            """), {"ticker": ticker, "segmento": segmento})
+            atualizados += resultado.rowcount
+        sessao.commit()
+        from services.portfolio_catalogo import limpar_cache
+        limpar_cache()
+        return atualizados
+    except Exception:
+        sessao.rollback()
+        raise
+    finally:
+        sessao.close()
+
+
 def corrigir_taxonomia_fiis(planilha=None, segmentos=None, usar_contingencia=False) -> dict:
     """Corrige N/D com documento oficial; Fundamentus é contingência opt-in."""
     if planilha is None:
@@ -183,6 +213,7 @@ def corrigir_taxonomia_fiis(planilha=None, segmentos=None, usar_contingencia=Fal
     aba = planilha.worksheet("BD_FIIs")
     linhas = aba.get_all_values()
     atualizacoes, resolvidos, sem_evidencia, auditoria = [], [], [], []
+    classificacoes_catalogo = {}
     for indice, linha in enumerate(linhas[1:], start=2):
         ticker = str(linha[0] if linha else "").strip().upper()
         if not ticker:
@@ -207,10 +238,13 @@ def corrigir_taxonomia_fiis(planilha=None, segmentos=None, usar_contingencia=Fal
                     else "CATALOGO_FII_VERIFICADO"
                 )
         if resolucao is None:
+            if tipo_atual in MACROS_FII and not _desconhecido(segmento_atual):
+                classificacoes_catalogo[ticker] = str(segmento_atual).strip()
             if _desconhecido(tipo_atual) or _desconhecido(segmento_atual):
                 sem_evidencia.append(ticker)
             continue
         tipo, segmento = resolucao
+        classificacoes_catalogo[ticker] = segmento
         atualizacoes.extend((
             {"range": f"B{indice}", "values": [[tipo]]},
             {"range": f"C{indice}", "values": [[segmento]]},
@@ -223,6 +257,7 @@ def corrigir_taxonomia_fiis(planilha=None, segmentos=None, usar_contingencia=Fal
                               "confianca": "ALTA", "aplicado": True})
     if atualizacoes:
         aba.batch_update(atualizacoes, value_input_option="USER_ENTERED")
+    catalogo_atualizado = _sincronizar_catalogo_fiis(classificacoes_catalogo)
     _registrar_evidencias([item for item in auditoria if item["ativo_id"]])
     return {
         "executado_em": datetime.now().isoformat(timespec="seconds"),
@@ -230,5 +265,6 @@ def corrigir_taxonomia_fiis(planilha=None, segmentos=None, usar_contingencia=Fal
         "corrigidos": resolvidos,
         "sem_evidencia": sem_evidencia,
         "quantidade_corrigida": len(resolvidos),
+        "quantidade_catalogo_atualizada": catalogo_atualizado,
         "quantidade_sem_evidencia": len(sem_evidencia),
     }
