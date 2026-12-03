@@ -22,13 +22,17 @@ def selecionar_resumo_semanal(eventos, por_direcao=2):
     return selecionados
 
 
+def _moeda(valor):
+    return f"{float(valor):,.2f}".replace(",", "#").replace(".", ",").replace("#", ".")
+
+
 def mensagem_diaria(evento):
     simbolo = "📉" if evento["direcao"] == "queda" else "📈"
     titulo = "Queda" if evento["direcao"] == "queda" else "Alta"
     return (f"{simbolo} {titulo} relevante — {evento['classe']}\n\n"
             f"{evento['ticker']}  {evento['variacao']:+.2f}%\n"
             f"Pregão: {evento['referencia']}\n"
-            f"De R$ {float(evento['preco_anterior']):.2f} para R$ {float(evento['preco_atual']):.2f}\n\n"
+            f"De R$ {_moeda(evento['preco_anterior'])} para R$ {_moeda(evento['preco_atual'])}\n\n"
             "Nem tudo que cai é ouro. Confira os dados e os fatos recentes antes de decidir.")
 
 
