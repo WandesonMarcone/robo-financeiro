@@ -15,3 +15,18 @@ class EntregaMovimentosTest(unittest.TestCase):
         self.assertIn("De R$ 10,00 para R$ 9,40",msg)
 
 if __name__=='__main__': unittest.main()
+
+class TelegramHttpTest(unittest.TestCase):
+    def test_envia_post_com_destino_e_texto(self):
+        from unittest.mock import patch
+        from services.entrega_movimentos import enviar_telegram
+        from urllib.parse import parse_qs
+        class Resposta:
+            status=200
+            def __enter__(self): return self
+            def __exit__(self, *_): return False
+        with patch.dict('os.environ', {'TELEGRAM_BOT_TOKEN':'token_falso'}), patch('urllib.request.urlopen', return_value=Resposta()) as chamada:
+            enviar_telegram('123', 'Resumo semanal')
+        req=chamada.call_args.args[0]
+        self.assertEqual(req.get_method(),'POST')
+        self.assertEqual(parse_qs(req.data.decode()),{'chat_id':['123'],'text':['Resumo semanal']})
