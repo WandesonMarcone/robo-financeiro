@@ -115,7 +115,7 @@ def executar(periodo="diario", sessao=None, destino=None, enviar=enviar_telegram
         config = obter_configuracao_alertas(sessao)
         eventos = calcular_alertas(sessao, config, periodo)
         if periodo == "semanal":
-            eventos = selecionar_resumo_semanal(eventos, min(2, config["global"]["weekly_top_n"]))
+            eventos = selecionar_resumo_semanal(eventos, config["global"]["weekly_top_n"])
         registrar_eventos(sessao, eventos)
         destino = destino or os.environ.get("TELEGRAM_ADMIN_ID")
         if not destino or not config["global"]["admin_all_market"]:
