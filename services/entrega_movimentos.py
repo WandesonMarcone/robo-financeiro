@@ -47,6 +47,21 @@ def mensagem_semanal(eventos):
     return "\n".join(linhas)
 
 
+def mensagem_mercado_amplo(eventos, periodo, referencia):
+    titulo = "resumo semanal" if periodo == "semanal" else "pregão"
+    linhas = [f"📊 Mercado em foco — {titulo}", f"Referência: {referencia:%d/%m/%Y}",
+              "", "Maiores movimentos que passaram pelos filtros:"]
+    for classe, nome in (("ACAO", "Ações"), ("FII", "Fundos imobiliários"),
+                         ("ETF", "ETFs"), ("BDR", "BDRs")):
+        itens = [e for e in eventos if e["classe"] == classe]
+        if itens:
+            linhas.extend(["", nome])
+            linhas.extend(f"{'📉' if e['direcao'] == 'queda' else '📈'} {e['ticker']}  {e['variacao']:+.2f}%"
+                         for e in itens)
+    linhas += ["", "Nem tudo que cai é ouro. Confira os fatos antes de decidir."]
+    return "\n".join(linhas)
+
+
 def enviar_telegram(destino, mensagem):
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     if not token or not destino:
@@ -67,7 +82,7 @@ def registrar_eventos(sessao, eventos):
           VALUES (:chave,:ticker,:classe,:periodo,:direcao,:referencia,:data_anterior,
                   :preco_anterior,:preco_atual,:variacao,:extraordinario,:fonte)
           ON CONFLICT (chave) DO NOTHING
-        """), {**e, "fonte": "YAHOO_FINANCE" if e["classe"] in {"ETF","BDR"} else "EOD_SHEETS"})
+        """), {**e, "fonte": e.get("fonte") or ("YAHOO_FINANCE" if e["classe"] in {"ETF","BDR"} else "EOD_SHEETS")})
     sessao.commit()
 
 

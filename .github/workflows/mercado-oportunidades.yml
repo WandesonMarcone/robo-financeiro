@@ -61,7 +61,7 @@ jobs:
         run: |
           python -m scripts.buscar_oportunidades_unificadas
       - name: Resumo semanal de movimentos para o administrador
-        if: github.event.schedule == '0 12 * * 6'
+        if: github.event.schedule == '0 12 * * 6' && vars.MARKET_EOD_LICENSE_CONFIRMED != 'true'
         run: python -m scripts.alertas_movimento --periodo semanal
       - name: Corrigir setores e segmentos de FIIs
         if: github.event_name == 'workflow_dispatch' && inputs.modo == 'corrigir_taxonomia_fiis'
