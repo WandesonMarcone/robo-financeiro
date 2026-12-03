@@ -43,7 +43,7 @@ def ler_movimentos(sessao, classe, periodo, referencia=None):
     resultados = []
     for ticker, pontos in grupos.items():
         atual = pontos[0]
-        if atual[0] < referencia - timedelta(days=4):
+        if (periodo == "diario" and atual[0] != referencia) or (periodo == "semanal" and atual[0] < referencia - timedelta(days=4)):
             continue
         if periodo == "diario":
             anteriores = [p for p in pontos[1:] if p[0] < atual[0]]
