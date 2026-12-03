@@ -284,7 +284,14 @@ class ColetorFnet:
                 if not id_doc or data_referencia is None:
                     resultado.ignorados_validacao += 1
                     continue
-                if not _data_na_janela(data_referencia, dias, data_minima=False if permitir_backfill else None):
+                # No backfill, o relatório mensal pode ser entregue agora com
+                # competência do mês anterior. A janela mede a entrega; a
+                # competência continua preservada em data_publicacao.
+                data_janela = (
+                    _parse_data_ref(doc.get("data_entrega")) or data_referencia
+                    if permitir_backfill else data_referencia
+                )
+                if not _data_na_janela(data_janela, dias, data_minima=False if permitir_backfill else None):
                     resultado.ignorados_validacao += 1
                     continue
                 if id_doc in vistos:
