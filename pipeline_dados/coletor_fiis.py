@@ -161,6 +161,20 @@ def _cnpj_cadastro_fii(ativo, session):
     chave = normalizar_cnpj(getattr(ativo, "cnpj", None))
     if chave:
         return chave
+    # O cadastro CVM por ticker é a fonte persistida para FIIs cujo ticker
+    # histórico não cabe na restrição de unicidade de ``ativos.cnpj`` (por
+    # exemplo, quando houve troca de ticker). Isso também permite que o
+    # coletor funcione antes de uma atualização manual do registro legado.
+    try:
+        from sqlalchemy import text
+        linha = session.execute(text(
+            "SELECT cnpj FROM cadastro_cnpj_fiis WHERE ticker=:ticker"
+        ), {"ticker": str(getattr(ativo, "ticker", "") or "").upper()}).first()
+        chave = normalizar_cnpj(linha[0]) if linha else None
+        if chave:
+            return chave
+    except Exception:
+        pass
     try:
         from pipeline_dados.modelos_catalogo import Empresa, EmpresaAtivo
 
