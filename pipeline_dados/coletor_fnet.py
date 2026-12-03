@@ -332,10 +332,14 @@ class ColetorFnet:
                             # correta para o agrupamento mensal.
                             data_publicacao=data_referencia,
                             tipo_documento=tipo_doc,
-                            assunto=str(
-                                doc.get("data_referencia")
-                                or doc.get("data_ref")
-                                or ""
+                            assunto=(
+                                f"{data_referencia.isoformat()} "
+                                f"BACKFILL_GERENCIAL_ENTREGA:{data_janela.isoformat()}"
+                                if permitir_backfill else str(
+                                    doc.get("data_referencia")
+                                    or doc.get("data_ref")
+                                    or ""
+                                )
                             ),
                             status_processamento="PENDENTE",
                         )
