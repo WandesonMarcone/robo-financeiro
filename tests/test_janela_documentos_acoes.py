@@ -120,15 +120,15 @@ class TesteJanelaDocumentosAcoes(unittest.TestCase):
                     status_processamento="PENDENTE",
                 ),
                 DocumentosQualitativos(
-                    ativo_id=fii.id, data_publicacao=date(2026, 10, 30),
+                    ativo_id=fii.id, data_publicacao=date(2026, 9, 30),
                     tipo_documento="Relatorio Gerencial",
-                    assunto="2026-10-30 BACKFILL_GERENCIAL_ENTREGA:2026-11-30",
+                    assunto="2026-09-30 BACKFILL_GERENCIAL_ENTREGA:2026-11-20",
                     status_processamento="PENDENTE",
                 ),
                 DocumentosQualitativos(
-                    ativo_id=fii.id, data_publicacao=date(2026, 10, 30),
+                    ativo_id=fii.id, data_publicacao=date(2026, 9, 30),
                     tipo_documento="Relatorio Gerencial",
-                    assunto="2026-10-30",
+                    assunto="2026-09-30",
                     status_processamento="PENDENTE",
                 ),
                 DocumentosQualitativos(
