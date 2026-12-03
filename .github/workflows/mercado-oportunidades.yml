@@ -49,10 +49,6 @@ jobs:
         timeout-minutes: 4
         continue-on-error: true
         run: python -m scripts.sincronizar_cnpj_acoes
-      - name: Sincronizar CNPJs oficiais dos FIIs — CVM
-        timeout-minutes: 5
-        continue-on-error: true
-        run: python -m scripts.sincronizar_cnpj_fiis
       - name: Buscar oportunidades de ações e FIIs
         if: github.event.schedule == '0 13,15,17,19,21 * * 1-5' || (github.event_name == 'workflow_dispatch' && inputs.modo == 'oportunidades')
         shell: bash
