@@ -57,7 +57,30 @@ class TaxonomiaFiisAutomaticaTests(unittest.TestCase):
             resultado = corrigir_taxonomia_fiis(
                 planilha=planilha, segmentos={"ALZR11": "Misto"}
             )
-        sincronizar.assert_called_once_with({"BTLG11": "Logística", "ALZR11": "Misto"})
+        sincronizar.assert_called_once_with({"BTLG11": "Logística", "ALZR11": "Misto"}, set())
         self.assertEqual(resultado["sem_evidencia"], ["GARE11"])
         self.assertEqual(resultado["quantidade_catalogo_atualizada"], 2)
         self.assertEqual(resultado["quantidade_corrigida"], 1)
+
+    def test_titulo_oficial_corrige_classificacao_antiga_divergente(self):
+        from services.taxonomia_controlada import classificar_texto_fii
+        trecho = ("FII BTG Pactual Logística BTLG 11 Relatório Mensal Novembro 2026. "
+                  "O fundo conta com 35 imóveis logísticos. Carteira de CRI de outro fundo.")
+        evidencia = classificar_texto_fii(trecho, "Relatorio Gerencial")
+        self.assertEqual(evidencia.segmento, "Logística")
+        self.assertEqual(evidencia.fonte, "TITULO_RELATORIO_GERENCIAL")
+        doc = Mock(id=10, ativo_id=20, tipo_documento="Relatorio Gerencial",
+                   texto_extraido=trecho, resumo_ia="", assunto="", data_publicacao="2026-11-30")
+        aba = Mock()
+        aba.get_all_values.return_value = [["Ticker", "Tipo", "Segmento"],
+                                           ["BTLG11", "Híbrido", "Multicategoria"]]
+        planilha = Mock()
+        planilha.worksheet.return_value = aba
+        with patch("services.taxonomia_fiis_automatica._documentos_por_ticker", return_value={"BTLG11": [doc]}), \
+             patch("services.taxonomia_fiis_automatica._tickers_manualmente_bloqueados", return_value=set()), \
+             patch("services.taxonomia_fiis_automatica._sincronizar_catalogo_fiis", return_value=1) as sincronizar, \
+             patch("services.taxonomia_fiis_automatica._registrar_evidencias"):
+            resultado = corrigir_taxonomia_fiis(planilha=planilha)
+        sincronizar.assert_called_once_with({"BTLG11": "Logística"}, {"BTLG11"})
+        self.assertEqual(resultado["quantidade_corrigida"], 1)
+        self.assertEqual(aba.batch_update.call_args.args[0][1]["values"], [["Logística"]])

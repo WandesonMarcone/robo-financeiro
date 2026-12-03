@@ -159,10 +159,11 @@ def _registrar_evidencias(evidencias):
         sessao.close()
 
 
-def _sincronizar_catalogo_fiis(classificacoes):
+def _sincronizar_catalogo_fiis(classificacoes, confirmados_por_titulo=None):
     """Publica segmentos confirmados para a API da Carteira, sem sobrescrever ajustes válidos."""
     if not classificacoes:
         return 0
+    confirmados_por_titulo = confirmados_por_titulo or set()
     from sqlalchemy import text
     from atualizador_documentos import SessionDB
 
@@ -174,9 +175,10 @@ def _sincronizar_catalogo_fiis(classificacoes):
                 UPDATE ativos_catalogo
                    SET setor = :segmento, data_atualizacao = CURRENT_TIMESTAMP
                  WHERE ticker = :ticker AND tipo = 'FII'
-                   AND (setor IS NULL OR upper(trim(setor)) IN
+                   AND (:confirmado = TRUE OR setor IS NULL OR upper(trim(setor)) IN
                         ('', 'N/D', 'N/A', 'NA', '-', 'NAN', 'NONE', 'NULL', 'PENDENTE DE IA'))
-            """), {"ticker": ticker, "segmento": segmento})
+            """), {"ticker": ticker, "segmento": segmento,
+                   "confirmado": ticker in confirmados_por_titulo})
             atualizados += resultado.rowcount
         sessao.commit()
         from services.portfolio_catalogo import limpar_cache
@@ -214,6 +216,7 @@ def corrigir_taxonomia_fiis(planilha=None, segmentos=None, usar_contingencia=Fal
     linhas = aba.get_all_values()
     atualizacoes, resolvidos, sem_evidencia, auditoria = [], [], [], []
     classificacoes_catalogo = {}
+    confirmados_por_titulo = set()
     for indice, linha in enumerate(linhas[1:], start=2):
         ticker = str(linha[0] if linha else "").strip().upper()
         if not ticker:
@@ -226,8 +229,15 @@ def corrigir_taxonomia_fiis(planilha=None, segmentos=None, usar_contingencia=Fal
         fonte, documento_id, trecho = None, None, None
         if evidencia_doc:
             evidencia, documento = evidencia_doc
-            resolucao = resolver_classificacao(ticker, tipo_atual, segmento_atual, evidencia.segmento)
+            if evidencia.fonte == "TITULO_RELATORIO_GERENCIAL" and (
+                tipo_atual != evidencia.classe or segmento_atual != evidencia.segmento
+            ):
+                resolucao = evidencia.classe, evidencia.segmento
+            else:
+                resolucao = resolver_classificacao(ticker, tipo_atual, segmento_atual, evidencia.segmento)
             fonte, documento_id, trecho = evidencia.fonte, documento.id, evidencia.trecho
+            if evidencia.fonte == "TITULO_RELATORIO_GERENCIAL":
+                confirmados_por_titulo.add(ticker)
         else:
             resolucao = resolver_classificacao(ticker, tipo_atual, segmento_atual, segmentos.get(ticker))
             if resolucao:
@@ -257,7 +267,7 @@ def corrigir_taxonomia_fiis(planilha=None, segmentos=None, usar_contingencia=Fal
                               "confianca": "ALTA", "aplicado": True})
     if atualizacoes:
         aba.batch_update(atualizacoes, value_input_option="USER_ENTERED")
-    catalogo_atualizado = _sincronizar_catalogo_fiis(classificacoes_catalogo)
+    catalogo_atualizado = _sincronizar_catalogo_fiis(classificacoes_catalogo, confirmados_por_titulo)
     _registrar_evidencias([item for item in auditoria if item["ativo_id"]])
     return {
         "executado_em": datetime.now().isoformat(timespec="seconds"),
