@@ -9,6 +9,7 @@ class ConfiguracaoAlertasTest(unittest.TestCase):
         self.assertEqual(config["ACAO"]["daily_down"], 4.0)
         self.assertEqual(config["FII"]["weekly"], 6.0)
         self.assertTrue(config["global"]["admin_all_market"])
+        self.assertEqual(config["global"]["min_volume"], 100000.0)
 
     def test_normaliza_valores_e_preserva_desativacao(self):
         config = normalizar_configuracao({
@@ -22,6 +23,8 @@ class ConfiguracaoAlertasTest(unittest.TestCase):
     def test_rejeita_limite_invalido(self):
         with self.assertRaises(ValueError):
             normalizar_configuracao({"BDR": {"weekly": 0}})
+        with self.assertRaises(ValueError):
+            normalizar_configuracao({"global": {"min_volume": -1}})
 
 
 if __name__ == "__main__":

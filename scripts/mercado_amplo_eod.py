@@ -73,8 +73,9 @@ def executar_ranking(sessao, periodo, referencia, *, enviar=None, destino=None):
     config = obter_configuracao_alertas(sessao)
     top_n = config["global"]["weekly_top_n"]
     eventos = calcular_ranking(atual, historico, config, periodo, referencia,
-        volume_minimo=Decimal(os.environ.get("MARKET_MIN_VOLUME", "100000")),
-        negocios_minimos=int(os.environ.get("MARKET_MIN_TRADES", "10")),
+        volume_minimo=Decimal(str(config["global"]["min_volume"])),
+        negocios_minimos=config["global"]["min_trades"],
+        preco_minimo=Decimal(str(config["global"]["min_price"])),
         top_n=top_n)
     registrar_eventos(sessao, eventos)
     if eventos and enviar and destino and config["global"]["admin_all_market"]:

@@ -55,9 +55,8 @@ para páginas do Hub público da B3, que vedam coleta automatizada.
 O workflow roda às 02h de Brasília após o pregão e sábado às 09h para o
 resumo semanal. O resumo é limitado a duas altas e duas quedas por classe.
 Os filtros iniciais são R$ 1 de preço, R$ 100 mil de volume financeiro e 10
-negócios; os dois últimos aceitam `MARKET_MIN_VOLUME` e `MARKET_MIN_TRADES`.
-Os limites de variação e quantidade por direção vêm da configuração atual
-da Central de Controle. O fluxo anterior de alertas é suspenso quando a fonte
+negócios; os três são editáveis na Central de Controle, junto com os limites
+de variação e a quantidade por direção. O fluxo anterior é suspenso quando a fonte
 ampla é habilitada para não duplicar notificações.
 
 Critério de homologação: catálogo completo de cada classe, carga do dia

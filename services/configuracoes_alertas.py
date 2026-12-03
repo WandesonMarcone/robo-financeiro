@@ -17,6 +17,9 @@ CONFIGURACAO_PADRAO = {
     "global": {
         "extraordinary_multiplier": 2.0,
         "weekly_top_n": 2,
+        "min_price": 1.0,
+        "min_volume": 100000.0,
+        "min_trades": 10,
         "admin_all_market": True,
         "users_holdings_only": True,
         "users_extraordinary": True,
@@ -59,6 +62,9 @@ def normalizar_configuracao(configuracao):
     resultado["global"] = {
         "extraordinary_multiplier": _numero(global_bruto.get("extraordinary_multiplier", 2.0), "global.extraordinary_multiplier", 1.0, 5.0),
         "weekly_top_n": _inteiro(global_bruto.get("weekly_top_n", 2), "global.weekly_top_n", 1, 20),
+        "min_price": _numero(global_bruto.get("min_price", 1), "global.min_price", 0.01, 1000000),
+        "min_volume": _numero(global_bruto.get("min_volume", 100000), "global.min_volume", 0, 1000000000),
+        "min_trades": _inteiro(global_bruto.get("min_trades", 10), "global.min_trades", 0, 1000000),
         "admin_all_market": bool(global_bruto.get("admin_all_market", True)),
         "users_holdings_only": bool(global_bruto.get("users_holdings_only", True)),
         "users_extraordinary": bool(global_bruto.get("users_extraordinary", True)),
