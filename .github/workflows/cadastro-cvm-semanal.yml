@@ -33,5 +33,7 @@ jobs:
           import os
           with open('credenciais.json', 'w', encoding='utf-8') as arquivo:
               arquivo.write(os.environ['GOOGLE_CREDS'])
+      - name: Atualizar CNPJs oficiais dos FIIs no Neon
+        run: python -m scripts.sincronizar_cnpj_fiis
       - name: Atualizar cadastro oficial da CVM e espelhos
         run: python -m scripts.sincronizar_cadastro_cvm_semanal
