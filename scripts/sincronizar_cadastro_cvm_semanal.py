@@ -20,10 +20,15 @@ def _coluna(numero):
     return resultado
 
 
-def _baixar_registro_fundo(conteudo=None):
+def _baixar_zip(conteudo=None):
     if conteudo is None:
         with urllib.request.urlopen(URL, timeout=90) as resposta:
             conteudo = resposta.read()
+    return conteudo
+
+
+def _baixar_registro_fundo(conteudo=None):
+    conteudo = _baixar_zip(conteudo)
     with zipfile.ZipFile(io.BytesIO(conteudo)) as pacote:
         with pacote.open("registro_fundo.csv") as arquivo:
             leitor = csv.reader(io.TextIOWrapper(arquivo, encoding="latin1"), delimiter=";")
@@ -97,6 +102,9 @@ def executar(session_factory=None, planilha=None, conteudo=None):
         session_factory = obter_session_factory()
     if planilha is None:
         planilha = _abrir_planilha()
+    conteudo = _baixar_zip(conteudo)
+    from services.cadastro_cnpj_fiis import sincronizar as sincronizar_cnpjs
+    sincronizar_cnpjs(session_factory=session_factory, conteudo=conteudo)
     linhas = _baixar_registro_fundo(conteudo)
     espelhadas = _espelhar_aba_cvm(planilha, linhas)
     cnpjs = _cnpjs_neon(session_factory)
