@@ -75,6 +75,12 @@ def classificar_texto_fii(texto: object, tipo_documento: object = "") -> Evidenc
         return None
     origem = "RELATORIO_GERENCIAL" if "RELATORIO" in _normalizar(tipo_documento) else "DOCUMENTO_OFICIAL_FII"
 
+    # O título do próprio relatório é evidência mais forte que menções a CRIs
+    # ou a outros fundos no corpo do documento.
+    titulo_logistico = _trecho(chave[:500], r"\bFII\b.{0,90}\bLOGISTICA\b.{0,35}\b[A-Z]{4}\s?11\b")
+    if titulo_logistico and origem == "RELATORIO_GERENCIAL":
+        return EvidenciaTaxonomia("Tijolo", "Logística", "ALTA", "TITULO_RELATORIO_GERENCIAL", titulo_logistico)
+
     regras = (
         ("Papel", "CRI", r"(?:IMOBILIARIO\s+CRI|CERTIFICADOS?\s+DE\s+RECEBIVEIS\s+IMOBILIARIOS|CARTEIRA.{0,100}\bCRI\b|ALOCACAO.{0,100}\bCRI\b)"),
         ("FOF", "Cotas de FIIs", r"(?:FUNDO\s+DE\s+FUNDOS|OBJETIVO.{0,160}COTAS?\s+DE\s+FUNDOS?\s+IMOBILIARIOS|CARTEIRA.{0,100}COTAS?\s+DE\s+FII)"),
