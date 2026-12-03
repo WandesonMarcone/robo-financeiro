@@ -1,4 +1,4 @@
-"""Regressões da janela móvel de 30 dias dos documentos IPE/CVM."""
+"""Regressões da janela documental com início mínimo em dezembro de 2026."""
 
 import csv
 import io
@@ -36,7 +36,7 @@ def _zip_ipe(linhas):
 class TesteJanelaDocumentosAcoes(unittest.TestCase):
     def test_janela_inclui_somente_ultimos_30_dias(self):
         inicio, fim = janela_documental_30_dias(date(2026, 11, 23))
-        self.assertEqual(inicio, date(2026, 10, 24))
+        self.assertEqual(inicio, date(2026, 12, 1))
         self.assertEqual(fim, date(2026, 11, 23))
 
     def test_janela_de_30_dias_cruza_ano(self):
@@ -71,7 +71,7 @@ class TesteJanelaDocumentosAcoes(unittest.TestCase):
                 {
                     "CNPJ_Companhia": "00.000.000/0001-91",
                     "Link_Download": "https://cvm.example/atual.pdf",
-                    "Data_Referencia": "2026-11-10",
+                    "Data_Referencia": "2026-12-10",
                     "Categoria": "Apresentação de Resultados",
                     "Assunto": "Resultado do terceiro trimestre",
                 },
@@ -82,7 +82,7 @@ class TesteJanelaDocumentosAcoes(unittest.TestCase):
                 http_get=lambda *_args, **_kwargs: resposta,
             ).vasculhar_documentos(
                 data_inicio=date(2026, 7, 1),
-                data_fim=date(2026, 11, 23),
+                data_fim=date(2026, 12, 23),
             )
 
             documentos = sessao.query(DocumentosQualitativos).all()
