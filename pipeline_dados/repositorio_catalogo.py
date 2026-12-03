@@ -24,7 +24,7 @@ import time
 import unicodedata
 from datetime import datetime, timedelta
 
-from sqlalchemy import func, or_
+from sqlalchemy import func, or_, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from pipeline_dados.banco_dados import Ativo, TipoAtivo
@@ -667,9 +667,27 @@ class RepositorioCatalogo:
                 tipo_enum = TIPO_ATIVO_MAPA.get(str(tipo or "acao").lower())
                 if tipo_enum is None:
                     tipo_enum = TipoAtivo.ACAO
+                cnpj_oficial = None
+                # O cadastro oficial persistido é consultado no momento da
+                # inclusão. Assim novos ativos não entram sem identidade
+                # quando o ticker já foi conciliado com a CVM.
+                try:
+                    tabela = "cadastro_cnpj_fiis" if tipo_enum == TipoAtivo.FII else "cadastro_cnpj_acoes"
+                    linha = session.execute(
+                        text(f"SELECT cnpj FROM {tabela} WHERE ticker=:ticker"),
+                        {"ticker": chave},
+                    ).first()
+                    cnpj_oficial = normalizar_cnpj(linha[0]) if linha else None
+                except Exception:
+                    cnpj_oficial = None
+                if cnpj_oficial and session.query(Ativo).filter(Ativo.cnpj == cnpj_oficial).first():
+                    # A tabela legada exige CNPJ único; o cadastro oficial por
+                    # ticker continua preservando o vínculo sem duplicar a
+                    # identidade física no legado.
+                    cnpj_oficial = None
                 ativo = Ativo(
                     ticker=chave,
-                    cnpj=f"PENDENTE-{chave}",
+                    cnpj=cnpj_oficial or f"PENDENTE-{chave}",
                     tipo=tipo_enum,
                 )
                 session.add(ativo)
