@@ -1,6 +1,9 @@
 import unittest
+from unittest.mock import Mock, patch
 
-from services.taxonomia_fiis_automatica import SEGMENTOS_FII_VERIFICADOS, resolver_classificacao
+from services.taxonomia_fiis_automatica import (
+    SEGMENTOS_FII_VERIFICADOS, corrigir_taxonomia_fiis, resolver_classificacao,
+)
 
 
 class TaxonomiaFiisAutomaticaTests(unittest.TestCase):
@@ -37,3 +40,24 @@ class TaxonomiaFiisAutomaticaTests(unittest.TestCase):
 
     def test_nan_da_fonte_nao_e_segmento(self):
         self.assertIsNone(resolver_classificacao("TEST11", "N/D", "N/D", "nan"))
+
+    def test_classificacao_existente_e_nova_chegam_ao_catalogo_sem_inventar_setor(self):
+        aba = Mock()
+        aba.get_all_values.return_value = [
+            ["Ticker", "Tipo", "Segmento"],
+            ["BTLG11", "Tijolo", "Logística"],
+            ["ALZR11", "N/D", "N/D"],
+            ["GARE11", "N/D", "N/D"],
+        ]
+        planilha = Mock()
+        planilha.worksheet.return_value = aba
+        with patch("services.taxonomia_fiis_automatica._documentos_por_ticker", return_value={}), \
+             patch("services.taxonomia_fiis_automatica._tickers_manualmente_bloqueados", return_value=set()), \
+             patch("services.taxonomia_fiis_automatica._sincronizar_catalogo_fiis", return_value=2) as sincronizar:
+            resultado = corrigir_taxonomia_fiis(
+                planilha=planilha, segmentos={"ALZR11": "Misto"}
+            )
+        sincronizar.assert_called_once_with({"BTLG11": "Logística", "ALZR11": "Misto"})
+        self.assertEqual(resultado["sem_evidencia"], ["GARE11"])
+        self.assertEqual(resultado["quantidade_catalogo_atualizada"], 2)
+        self.assertEqual(resultado["quantidade_corrigida"], 1)
