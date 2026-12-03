@@ -3,6 +3,7 @@ name: Mercado — oportunidades (ações e FIIs)
 on:
   schedule:
     - cron: '0 13,15,17,19,21 * * 1-5'
+    - cron: '0 12 * * 6'
   workflow_dispatch:
     inputs:
       modo:
@@ -49,11 +50,19 @@ jobs:
         timeout-minutes: 4
         continue-on-error: true
         run: python -m scripts.sincronizar_cnpj_acoes
+      - name: Atualizar amostra rotativa de ETFs e BDRs
+        if: github.event.schedule == '0 13,15,17,19,21 * * 1-5' || (github.event_name == 'workflow_dispatch' && inputs.modo == 'oportunidades')
+        run: |
+          python -m scripts.coletar_etfs_bdrs --tipo ETF --limite 10 --sem-notificacoes
+          python -m scripts.coletar_etfs_bdrs --tipo BDR --limite 10 --sem-notificacoes
       - name: Buscar oportunidades de ações e FIIs
         if: github.event.schedule == '0 13,15,17,19,21 * * 1-5' || (github.event_name == 'workflow_dispatch' && inputs.modo == 'oportunidades')
         shell: bash
         run: |
           python -m scripts.buscar_oportunidades_unificadas
+      - name: Resumo semanal de movimentos para o administrador
+        if: github.event.schedule == '0 12 * * 6'
+        run: python -m scripts.alertas_movimento --periodo semanal
       - name: Corrigir setores e segmentos de FIIs
         if: github.event_name == 'workflow_dispatch' && inputs.modo == 'corrigir_taxonomia_fiis'
         run: python -m scripts.corrigir_taxonomia_fiis --usar-contingencia
