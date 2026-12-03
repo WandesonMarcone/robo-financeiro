@@ -20,7 +20,7 @@ concurrency:
 jobs:
   atualizacao:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
       GOOGLE_CREDS: ${{ secrets.GOOGLE_CREDENTIALS }}
@@ -73,6 +73,12 @@ jobs:
           else
             echo "status=ok" >> "$GITHUB_OUTPUT"
           fi
+      - name: Atualizar ETFs e BDRs
+        run: |
+          python -m scripts.coletar_etfs_bdrs --tipo ETF --limite 60 --sem-notificacoes
+          python -m scripts.coletar_etfs_bdrs --tipo BDR --limite 60 --sem-notificacoes
+      - name: Alertas diários de mercado
+        run: python -m scripts.alertas_movimento --periodo diario
       - name: Notificar conclusão parcial
         if: success() && steps.atualizacao.outputs.status == 'parcial'
         continue-on-error: true
