@@ -6,6 +6,7 @@ entrega CNPJ; o ticker nao substitui CNPJ em outras coletas.
 """
 
 import unicodedata
+import re
 from datetime import datetime, timedelta
 
 from config import MAPA_ISCAS_MASTER
@@ -15,6 +16,7 @@ from pipeline_dados.tipos_documento import normalizar_tipo_documento
 STATUS_SEM_INFORMES = "sem_informes"
 STATUS_SEM_ATIVOS = "sem_ativos"
 STATUS_SEM_NOVOS = "sem_novos"
+STATUS_PARCIAL = "parcial"
 STATUS_GRAVADO = "gravado"
 STATUS_ERRO = "erro"
 
@@ -60,6 +62,10 @@ class ResultadoVarreduraFnet:
         # impede que uma busca ampla transforme o histórico num depósito de dados.
         self.documentos_novos = []
         self.por_ativo = {}
+        # Nomes devolvidos pela FNET que não puderam ser relacionados a um
+        # ticker. Mantemos uma amostra para corrigir aliases sem transformar
+        # a notificação em uma lista interminável.
+        self.nomes_sem_ativo = []
 
     def registrar_documento_novo(self, ticker, tipo, data, id_origem):
         resumo = self.por_ativo.setdefault(str(ticker), {"ticker": str(ticker), "novos": 0, "documentos": []})
@@ -77,6 +83,7 @@ class ResultadoVarreduraFnet:
             "ja_existentes": self.ja_existentes, "sem_ativo": self.sem_ativo,
             "falhas_persistencia": self.falhas_persistencia,
             "ativos": list(self.por_ativo.values()), "documentos": self.documentos_novos,
+            "nomes_sem_ativo": self.nomes_sem_ativo,
         }
 
     def mensagem_telegram(self):
@@ -92,6 +99,16 @@ class ResultadoVarreduraFnet:
                 "documento(s) na B3; nenhum nome corresponde a um FII cadastrado. "
                 f"Sem ativo: {self.sem_ativo}. Ignorados: {self.ignorados_validacao}. "
                 "Nenhum documento gravado."
+            )
+        if self.status == STATUS_PARCIAL:
+            return (
+                f"Varredura FNET de FIIs ({janela}) parcial.\n"
+                f"Documentos novos gravados: {self.gravados}\n"
+                f"Documentos na B3: {self.informes_encontrados}\n"
+                f"Ja existentes: {self.ja_existentes}\n"
+                f"Sem ativo correspondente: {self.sem_ativo}\n"
+                f"Ignorados pelo filtro/validacao: {self.ignorados_validacao}\n"
+                f"Falhas de persistencia: {self.falhas_persistencia}"
             )
         if self.status == STATUS_SEM_NOVOS:
             return (
@@ -125,6 +142,13 @@ def _iscas_do_ticker(ticker):
         if texto and texto not in iscas:
             iscas.append(texto)
     return [i for i in iscas if i]
+
+
+def _ticker_embutido(nome):
+    """Extrai ticker quando a própria descrição FNET o informa."""
+    texto = normalizar_texto(nome)
+    encontrados = re.findall(r"(?<![A-Z0-9])[A-Z]{4,6}11(?![A-Z0-9])", texto)
+    return encontrados[0] if len(set(encontrados)) == 1 else None
 
 
 def _pares_fiis(session):
@@ -165,6 +189,11 @@ def _encontrar_ativo(nome_fundo, pares):
     nome = normalizar_texto(nome_fundo)
     if not nome:
         return None
+    ticker = _ticker_embutido(nome)
+    if ticker:
+        for ativo, iscas in pares:
+            if str(ativo.ticker or "").strip().upper() == ticker:
+                return ativo
     for ativo, iscas in pares:
         for isca in iscas:
             if isca in nome:
@@ -267,6 +296,9 @@ class ColetorFnet:
                     if not ticker_filtro:
                         resultado.sem_ativo += 1
                         resultado.informes_encontrados += 1
+                        nome_sem_ativo = normalizar_texto(nome_fundo)
+                        if nome_sem_ativo and nome_sem_ativo not in resultado.nomes_sem_ativo and len(resultado.nomes_sem_ativo) < 50:
+                            resultado.nomes_sem_ativo.append(nome_sem_ativo)
                     continue
                 if ticker_filtro and str(ativo.ticker or "").upper() != ticker_filtro:
                     continue
@@ -308,7 +340,11 @@ class ColetorFnet:
                     session.rollback()
                     resultado.falhas_persistencia += 1
 
-            if resultado.gravados > 0:
+            if resultado.gravados > 0 and resultado.sem_ativo > 0:
+                resultado.status = STATUS_PARCIAL
+            elif resultado.ja_existentes > 0 and resultado.sem_ativo > 0:
+                resultado.status = STATUS_PARCIAL
+            elif resultado.gravados > 0:
                 resultado.status = STATUS_GRAVADO
             elif resultado.ja_existentes > 0:
                 resultado.status = STATUS_SEM_NOVOS
