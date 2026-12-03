@@ -120,6 +120,18 @@ class TesteJanelaDocumentosAcoes(unittest.TestCase):
                     status_processamento="PENDENTE",
                 ),
                 DocumentosQualitativos(
+                    ativo_id=fii.id, data_publicacao=date(2026, 9, 30),
+                    tipo_documento="Relatorio Gerencial",
+                    assunto="2026-09-30 BACKFILL_GERENCIAL_ENTREGA:2026-11-20",
+                    status_processamento="PENDENTE",
+                ),
+                DocumentosQualitativos(
+                    ativo_id=fii.id, data_publicacao=date(2026, 9, 30),
+                    tipo_documento="Relatorio Gerencial",
+                    assunto="2026-09-30",
+                    status_processamento="PENDENTE",
+                ),
+                DocumentosQualitativos(
                     ativo_id=acao.id, data_publicacao=date(2026, 6, 30),
                     tipo_documento="Documento",
                     status_processamento="PENDENTE_ACAO",
@@ -144,11 +156,12 @@ class TesteJanelaDocumentosAcoes(unittest.TestCase):
                     DocumentosQualitativos.id
                 )
             ]
-            self.assertEqual(resumo["fiis"], 1)
+            self.assertEqual(resumo["fiis"], 2)
             self.assertEqual(resumo["acoes"], 2)
             self.assertEqual(status, [
-                "FORA_JANELA", "PENDENTE", "FORA_JANELA",
-                "FORA_JANELA", "PENDENTE_ACAO",
+                "FORA_JANELA", "PENDENTE", "PENDENTE",
+                "FORA_JANELA", "FORA_JANELA", "FORA_JANELA",
+                "PENDENTE_ACAO",
             ])
         finally:
             sessao.close()
