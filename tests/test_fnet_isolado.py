@@ -6,10 +6,16 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from pipeline_dados.banco_dados import Ativo, Base, TipoAtivo
-from pipeline_dados.coletor_fnet import ColetorFnet
+from pipeline_dados.coletor_fnet import ColetorFnet, _encontrar_ativo
 
 
 class TesteFnetIsolado(unittest.TestCase):
+    def test_reconhece_ticker_informado_na_descricao_fnet(self):
+        gare = Ativo(ticker="GARE11", cnpj="00.000.000/0001-01", tipo=TipoAtivo.FII)
+        mxrf = Ativo(ticker="MXRF11", cnpj="00.000.000/0001-02", tipo=TipoAtivo.FII)
+        pares = [(gare, ["GUARDIAN REAL ESTATE"]), (mxrf, ["MAXI RENDA"])]
+        self.assertIs(_encontrar_ativo("FUNDO GARE11 - NOME ATUAL", pares), gare)
+
     def test_conta_apenas_documentos_do_fundo_solicitado(self):
         engine = create_engine("sqlite:///:memory:")
         Base.metadata.create_all(engine)
