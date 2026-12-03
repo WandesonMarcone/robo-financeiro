@@ -1,4 +1,4 @@
--- Registro separado dos alertas legados; sem alterar dados existentes.
+-- Registro separado dos alertas legados sem alterar dados existentes.
 CREATE TABLE IF NOT EXISTS alertas_movimento_mercado (
   chave TEXT PRIMARY KEY,
   ticker VARCHAR(20) NOT NULL,
