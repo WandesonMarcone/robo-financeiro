@@ -3,7 +3,7 @@
 from datetime import date, datetime, timedelta
 import argparse
 
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 
 from atualizador_documentos import (
     SessionDB,
@@ -33,6 +33,15 @@ def arquivar_fora_da_janela(referencia=None, session=None):
         inicio_acoes = referencia - timedelta(days=dias)
         fiis = session.query(DocumentosQualitativos).filter(
             DocumentosQualitativos.status_processamento == "PENDENTE",
+            # A busca histórica de gerenciais foi explicitamente autorizada.
+            # Ela guarda a entrega oficial no assunto e não pode ser descartada
+            # pela data de competência anterior ao reinício de dezembro.
+            ~(
+                (DocumentosQualitativos.tipo_documento == "Relatorio Gerencial")
+                & func.coalesce(DocumentosQualitativos.assunto, "").like(
+                    "%BACKFILL_GERENCIAL_ENTREGA:%"
+                )
+            ),
             or_(
                 DocumentosQualitativos.data_publicacao.is_(None),
                 DocumentosQualitativos.data_publicacao < inicio_fiis,
