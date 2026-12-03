@@ -12,6 +12,6 @@ class EntregaMovimentosTest(unittest.TestCase):
         msg=mensagem_diaria({"ticker":"MXRF11","classe":"FII","direcao":"queda",
           "variacao":-6.0,"referencia":"2026-12-03","preco_anterior":10,"preco_atual":9.4})
         self.assertIn("MXRF11  -6.00%",msg)
-        self.assertIn("De R$ 10.00 para R$ 9.40",msg)
+        self.assertIn("De R$ 10,00 para R$ 9,40",msg)
 
 if __name__=='__main__': unittest.main()
