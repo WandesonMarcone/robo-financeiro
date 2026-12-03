@@ -1,0 +1,43 @@
+name: Recompor fechamentos ausentes
+
+on:
+  workflow_dispatch:
+    inputs:
+      inicio:
+        description: Primeiro pregão (AAAA-MM-DD)
+        required: true
+      fim:
+        description: Dia seguinte ao último pregão (exclusivo)
+        required: true
+      ticker:
+        description: Ticker opcional; vazio para todas as ações e FIIs cadastrados
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mercado-operacoes
+  cancel-in-progress: false
+
+jobs:
+  recompor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Recompor somente fechamentos não gravados
+        env:
+          INICIO: ${{ inputs.inicio }}
+          FIM: ${{ inputs.fim }}
+          TICKER: ${{ inputs.ticker }}
+        run: |
+          argumentos=(--inicio "$INICIO" --fim "$FIM")
+          if [[ -n "$TICKER" ]]; then argumentos+=(--ticker "$TICKER"); fi
+          python -m scripts.recompor_precos_historicos "${argumentos[@]}"

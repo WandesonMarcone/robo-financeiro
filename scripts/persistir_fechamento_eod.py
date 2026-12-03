@@ -91,4 +91,6 @@ def executar(agora=None, buscar_indices=None, abrir_planilha=None,
 
 
 if __name__ == "__main__":
-    executar()
+    resultado = executar()
+    if resultado["status"] != "gravado":
+        raise SystemExit("Fechamento ainda não confirmado; snapshots não gravados")
