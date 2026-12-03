@@ -52,6 +52,10 @@ jobs:
         continue-on-error: true
         run: |
           python -m scripts.executar_fonte_resiliente --nome sincronizar_cnpj --tentativas 2 --timeout 180 -- python -m scripts.sincronizar_cnpj_acoes || echo "::warning::Sincronização de CNPJs parcial"
+      - name: Sincronizar CNPJs oficiais dos FIIs — CVM
+        timeout-minutes: 5
+        continue-on-error: true
+        run: python -m scripts.sincronizar_cnpj_fiis || echo "::warning::Sincronização de CNPJs de FIIs parcial"
       - name: Planejar cobertura integral
         id: planejar
         run: python -m scripts.planejar_ciclo_noturno --limite-total "${{ inputs.limite_total || '30' }}" --github-output "$GITHUB_OUTPUT"
