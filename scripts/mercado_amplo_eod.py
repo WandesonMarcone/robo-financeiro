@@ -54,7 +54,10 @@ def reservar_consulta(sessao, hoje, referencia):
         raise ValueError("consulta fora da janela recente de pregão")
     # Evita que duas execuções simultâneas leiam o mesmo contador e excedam
     # a cota local antes da chamada remota.
-    sessao.execute(text("SELECT pg_advisory_xact_lock(hashtext('brapi_mercado_amplo_consultas'))"))
+    if sessao.get_bind().dialect.name == "postgresql":
+        sessao.execute(text(
+            "SELECT pg_advisory_xact_lock(hashtext('brapi_mercado_amplo_consultas'))"
+        ))
     inicio = hoje.replace(day=1)
     total = sessao.execute(text("SELECT COALESCE(SUM(tentativas),0) FROM mercado_consultas_brapi WHERE dia>=:inicio AND dia<=:hoje"),
                            {"inicio": inicio, "hoje": hoje}).scalar()

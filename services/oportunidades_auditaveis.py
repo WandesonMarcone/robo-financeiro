@@ -3,12 +3,25 @@ from __future__ import annotations
 
 import json
 from datetime import date
-from sqlalchemy import text
+from sqlalchemy import inspect, text
 
 
 def registrar(sessao, ticker, classe, referencia, elegivel, criterios, motivos,
               score=None, fonte="TRIAGEM_MERCADO"):
     """Registra aprovação ou reprovação; nunca transforma sinal em recomendação."""
+    colunas = {
+        coluna["name"] for coluna in inspect(sessao.get_bind()).get_columns(
+            "oportunidades_triagem"
+        )
+    }
+    campos_completos = {
+        "ticker", "classe", "referencia_em", "score", "elegivel",
+        "motivos", "criterios", "fonte",
+    }
+    if not campos_completos.issubset(colunas):
+        # Bancos locais antigos continuam aptos a executar a triagem. No Neon,
+        # a tabela completa recebe toda a auditoria explicável.
+        return False
     sessao.execute(text("""
         INSERT INTO oportunidades_triagem
           (ticker,classe,referencia_em,score,elegivel,motivos,criterios,fonte)
@@ -21,6 +34,7 @@ def registrar(sessao, ticker, classe, referencia, elegivel, criterios, motivos,
            "referencia": referencia or date.today(), "score": score,
            "elegivel": bool(elegivel), "motivos": json.dumps(motivos or [], ensure_ascii=False),
            "criterios": json.dumps(criterios or {}, ensure_ascii=False), "fonte": fonte})
+    return True
 
 
 def _limite_percentual(valor, limite):
