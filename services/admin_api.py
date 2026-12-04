@@ -1078,6 +1078,32 @@ def configuracao_regras_documentais():
     return jsonify({"rules": regras, "message": "Regras documentais atualizadas."})
 
 
+@admin_api.route("/api/admin/settings/market-alerts", methods=["GET", "POST"])
+@exige_admin
+def configuracao_alertas_mercado():
+    """Consulta e salva limites dos alertas sem disparar nenhuma coleta."""
+    from services.configuracoes_alertas import (
+        CLASSES_ALERTAS, CONFIGURACAO_PADRAO, definir_configuracao_alertas,
+        obter_configuracao_alertas,
+    )
+    if request.method == "GET":
+        return jsonify({
+            "config": obter_configuracao_alertas(),
+            "classes": list(CLASSES_ALERTAS),
+            "defaults": CONFIGURACAO_PADRAO,
+        })
+    try:
+        configuracao = definir_configuracao_alertas(
+            (request.get_json(silent=True) or {}).get("config")
+        )
+    except (TypeError, ValueError) as exc:
+        return jsonify({"message": str(exc)}), 400
+    except Exception:
+        logger.exception("Falha ao salvar configuração de alertas de mercado")
+        return jsonify({"message": "Não foi possível salvar os alertas de mercado no Neon."}), 503
+    return jsonify({"config": configuracao, "message": "Alertas de mercado atualizados."})
+
+
 @admin_api.route("/api/admin/instruments", methods=["GET"])
 @exige_admin
 def instrumentos_internacionais():

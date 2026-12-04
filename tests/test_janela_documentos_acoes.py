@@ -1,4 +1,4 @@
-"""Regressões da janela móvel de 30 dias dos documentos IPE/CVM."""
+"""Regressões da janela documental com início mínimo em dezembro de 2026."""
 
 import csv
 import io
