@@ -34,7 +34,7 @@ def _zip_ipe(linhas):
 
 
 class TesteJanelaDocumentosAcoes(unittest.TestCase):
-    def test_janela_inclui_somente_ultimos_30_dias(self):
+    def test_janela_respeita_corte_de_dezembro_de_2026(self):
         inicio, fim = janela_documental_30_dias(date(2026, 11, 23))
         self.assertEqual(inicio, date(2026, 12, 1))
         self.assertEqual(fim, date(2026, 11, 23))
@@ -71,7 +71,7 @@ class TesteJanelaDocumentosAcoes(unittest.TestCase):
                 {
                     "CNPJ_Companhia": "00.000.000/0001-91",
                     "Link_Download": "https://cvm.example/atual.pdf",
-                    "Data_Referencia": "2026-12-10",
+                    "Data_Referencia": "2026-12-02",
                     "Categoria": "Apresentação de Resultados",
                     "Assunto": "Resultado do terceiro trimestre",
                 },
@@ -82,7 +82,7 @@ class TesteJanelaDocumentosAcoes(unittest.TestCase):
                 http_get=lambda *_args, **_kwargs: resposta,
             ).vasculhar_documentos(
                 data_inicio=date(2026, 7, 1),
-                data_fim=date(2026, 12, 23),
+                data_fim=date(2026, 12, 3),
             )
 
             documentos = sessao.query(DocumentosQualitativos).all()
@@ -120,6 +120,18 @@ class TesteJanelaDocumentosAcoes(unittest.TestCase):
                     status_processamento="PENDENTE",
                 ),
                 DocumentosQualitativos(
+                    ativo_id=fii.id, data_publicacao=date(2026, 9, 30),
+                    tipo_documento="Relatorio Gerencial",
+                    assunto="2026-09-30 BACKFILL_GERENCIAL_ENTREGA:2026-11-20",
+                    status_processamento="PENDENTE",
+                ),
+                DocumentosQualitativos(
+                    ativo_id=fii.id, data_publicacao=date(2026, 9, 30),
+                    tipo_documento="Relatorio Gerencial",
+                    assunto="2026-09-30",
+                    status_processamento="PENDENTE",
+                ),
+                DocumentosQualitativos(
                     ativo_id=acao.id, data_publicacao=date(2026, 6, 30),
                     tipo_documento="Documento",
                     status_processamento="PENDENTE_ACAO",
@@ -144,11 +156,12 @@ class TesteJanelaDocumentosAcoes(unittest.TestCase):
                     DocumentosQualitativos.id
                 )
             ]
-            self.assertEqual(resumo["fiis"], 1)
+            self.assertEqual(resumo["fiis"], 2)
             self.assertEqual(resumo["acoes"], 2)
             self.assertEqual(status, [
-                "FORA_JANELA", "PENDENTE", "FORA_JANELA",
-                "FORA_JANELA", "PENDENTE_ACAO",
+                "FORA_JANELA", "PENDENTE", "PENDENTE",
+                "FORA_JANELA", "FORA_JANELA", "FORA_JANELA",
+                "PENDENTE_ACAO",
             ])
         finally:
             sessao.close()
