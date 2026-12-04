@@ -103,7 +103,7 @@ def filtrar_por_oportunidade(sessao, eventos, referencia):
     inicio = referencia - timedelta(days=7)
     acoes = sessao.execute(text("""
         SELECT ticker,elegivel,criterios,motivos FROM (
-            SELECT ticker,elegivel,ROW_NUMBER() OVER
+            SELECT ticker,elegivel,criterios,motivos,ROW_NUMBER() OVER
                 (PARTITION BY ticker ORDER BY referencia_em DESC, criado_em DESC) AS pos
             FROM oportunidades_triagem
             WHERE classe='ACAO' AND fonte='TRIAGEM_MERCADO'
