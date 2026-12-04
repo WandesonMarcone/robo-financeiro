@@ -47,16 +47,40 @@ def mensagem_semanal(eventos):
     return "\n".join(linhas)
 
 
+def _indicador(valor, percentual=False):
+    if valor is None or valor == "":
+        return "—"
+    try:
+        numero = float(valor)
+        return f"{numero:.2f}%" if percentual else f"{numero:,.2f}".replace(",", "#").replace(".", ",").replace("#", ".")
+    except (TypeError, ValueError):
+        return str(valor)
+
+
 def mensagem_mercado_amplo(eventos, periodo, referencia):
     titulo = "resumo semanal" if periodo == "semanal" else "pregão"
     linhas = [f"📊 Mercado em foco — {titulo}", f"Referência: {referencia:%d/%m/%Y}",
-              "", "Variações que atingiram os limites e passaram na triagem de oportunidades:"]
+              "", "Ativos aprovados na triagem e que atingiram os limites configurados:"]
+    rotulos = {
+        "pl": "P/L", "pvp": "P/VP", "dy": "DY", "roe": "ROE",
+        "liquidez": "Liquidez", "vacancia": "Vacância", "inadimplencia": "Inadimplência",
+        "imoveis": "Imóveis", "segmento": "Segmento",
+    }
     for classe, nome in (("ACAO", "Ações"), ("FII", "Fundos imobiliários")):
         itens = [e for e in eventos if e["classe"] == classe]
         if itens:
             linhas.extend(["", nome])
-            linhas.extend(f"{'📉' if e['direcao'] == 'queda' else '📈'} {e['ticker']}  {e['variacao']:+.2f}%"
-                         for e in itens)
+            for evento in itens:
+                indicador = evento.get("indicadores") or {}
+                aprovados = evento.get("criterios_aprovados") or []
+                linhas.append(f"{'📉' if evento['direcao'] == 'queda' else '📈'} "
+                              f"{evento['ticker']}  {evento['variacao']:+.2f}%")
+                linhas.append("Critérios aprovados: " + (", ".join(aprovados) if aprovados else "—"))
+                chaves = (("pl", "pvp", "dy", "roe", "liquidez") if classe == "ACAO" else
+                          ("pvp", "dy", "liquidez", "vacancia", "inadimplencia", "imoveis", "segmento"))
+                linhas.append("Indicadores: " + " · ".join(
+                    f"{rotulos[k]} {_indicador(indicador.get(k), k in {'dy', 'roe', 'vacancia', 'inadimplencia'})}"
+                    for k in chaves))
     linhas += ["", "Nem tudo que cai é ouro. Confira os fatos antes de decidir."]
     return "\n".join(linhas)
 
