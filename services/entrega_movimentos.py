@@ -50,9 +50,8 @@ def mensagem_semanal(eventos):
 def mensagem_mercado_amplo(eventos, periodo, referencia):
     titulo = "resumo semanal" if periodo == "semanal" else "pregão"
     linhas = [f"📊 Mercado em foco — {titulo}", f"Referência: {referencia:%d/%m/%Y}",
-              "", "Maiores movimentos que passaram pelos filtros:"]
-    for classe, nome in (("ACAO", "Ações"), ("FII", "Fundos imobiliários"),
-                         ("ETF", "ETFs"), ("BDR", "BDRs")):
+              "", "Ativos que atingiram os limites configurados:"]
+    for classe, nome in (("ACAO", "Ações"), ("FII", "Fundos imobiliários")):
         itens = [e for e in eventos if e["classe"] == classe]
         if itens:
             linhas.extend(["", nome])
@@ -60,6 +59,35 @@ def mensagem_mercado_amplo(eventos, periodo, referencia):
                          for e in itens)
     linhas += ["", "Nem tudo que cai é ouro. Confira os fatos antes de decidir."]
     return "\n".join(linhas)
+
+
+def entregar_movimentos_amplos(sessao, eventos, destino, periodo, referencia, enviar):
+    """Envia todos os elegíveis em lotes curtos, sem repetir os já confirmados."""
+    pendentes = []
+    for evento in eventos:
+        status = sessao.execute(text("""SELECT status FROM entregas_alertas_movimento
+            WHERE chave=:chave AND destinatario=:destino"""),
+            {"chave": evento["chave"], "destino": str(destino)}).scalar()
+        if status != "ENVIADA":
+            pendentes.append(evento)
+    enviados = 0
+    lote = []
+    for evento in pendentes:
+        candidato = [*lote, evento]
+        if lote and len(mensagem_mercado_amplo(candidato, periodo, referencia)) > 3500:
+            if entregar(sessao, [e["chave"] for e in lote], destino,
+                       mensagem_mercado_amplo(lote, periodo, referencia), enviar):
+                enviados += len(lote)
+            lote = [evento]
+        else:
+            lote = candidato
+    if lote:
+        mensagem = mensagem_mercado_amplo(lote, periodo, referencia)
+        if len(mensagem) > 3500:
+            raise ValueError("um alerta excede o limite de mensagem")
+        if entregar(sessao, [e["chave"] for e in lote], destino, mensagem, enviar):
+            enviados += len(lote)
+    return enviados
 
 
 def enviar_telegram(destino, mensagem):
