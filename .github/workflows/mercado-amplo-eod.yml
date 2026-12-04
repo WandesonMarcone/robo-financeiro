@@ -1,0 +1,69 @@
+name: Mercado amplo — fechamento e movimentos
+
+on:
+  schedule:
+    - cron: '0 5 * * 2-6' # 02h em Brasília, após cada pregão de segunda a sexta
+    - cron: '0 12 * * 6' # resumo semanal, sábado 09h em Brasília
+  workflow_dispatch:
+    inputs:
+      modo:
+        type: choice
+        options: [importar, diario, semanal]
+        required: true
+        default: importar
+      data:
+        description: Data do pregão YYYY-MM-DD (opcional)
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mercado-amplo-eod
+  cancel-in-progress: false
+
+jobs:
+  executar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      BRAPI_TOKEN: ${{ secrets.BRAPI_TOKEN }}
+      MARKET_BRAPI_ENABLED: ${{ vars.MARKET_BRAPI_ENABLED }}
+      MARKET_MIN_ACAO: ${{ vars.MARKET_MIN_ACAO }}
+      MARKET_MIN_FII: ${{ vars.MARKET_MIN_FII }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_ADMIN_ID: ${{ secrets.TELEGRAM_ADMIN_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Validar fonte configurada
+        id: fonte
+        run: |
+          if [[ -n "$BRAPI_TOKEN" && ( "$MARKET_BRAPI_ENABLED" == true || ( "${{ github.event_name }}" == workflow_dispatch && "${{ inputs.modo }}" == importar ) ) ]]; then
+            echo 'pronta=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'pronta=false' >> "$GITHUB_OUTPUT"
+            echo '⚠️ Mercado amplo inativo ou BRAPI_TOKEN ausente.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Importar fechamento e gerar ranking diário
+        if: steps.fonte.outputs.pronta == 'true' && (github.event.schedule == '0 5 * * 2-6' || (github.event_name == 'workflow_dispatch' && inputs.modo == 'importar'))
+        run: |
+          data="${{ inputs.data }}"
+          if [[ -n "$data" ]]; then
+            python -m scripts.mercado_amplo_eod --modo importar --data "$data"
+          else
+            python -m scripts.mercado_amplo_eod --modo importar
+          fi
+          if [[ "${{ github.event_name }}" == schedule ]]; then
+            python -m scripts.mercado_amplo_eod --modo diario
+          fi
+      - name: Gerar ranking semanal
+        if: steps.fonte.outputs.pronta == 'true' && (github.event.schedule == '0 12 * * 6' || (github.event_name == 'workflow_dispatch' && inputs.modo == 'semanal'))
+        run: python -m scripts.mercado_amplo_eod --modo semanal
+      - name: Reprocessar ranking diário
+        if: steps.fonte.outputs.pronta == 'true' && github.event_name == 'workflow_dispatch' && inputs.modo == 'diario'
+        run: python -m scripts.mercado_amplo_eod --modo diario
