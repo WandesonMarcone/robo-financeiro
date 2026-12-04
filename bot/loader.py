@@ -199,14 +199,31 @@ class BotAutorizado(telebot.TeleBot):
         )
 
     def answer_callback_query(self, callback_query_id, *args, **kwargs):
-        return self._auditoria_saida(
-            "answer_callback_query",
-            lambda: telebot.TeleBot.answer_callback_query(
-                self, callback_query_id, *args, **kwargs
-            ),
-            texto=kwargs.get("text") or (args[0] if args else None),
-            show_alert=kwargs.get("show_alert"),
-        )
+        try:
+            return self._auditoria_saida(
+                "answer_callback_query",
+                lambda: telebot.TeleBot.answer_callback_query(
+                    self, callback_query_id, *args, **kwargs
+                ),
+                texto=kwargs.get("text") or (args[0] if args else None),
+                show_alert=kwargs.get("show_alert"),
+            )
+        except telebot.apihelper.ApiTelegramException as erro:
+            descricao = str(getattr(erro, "description", "") or erro).lower()
+            expirado = (
+                getattr(erro, "error_code", None) == 400
+                and any(trecho in descricao for trecho in (
+                    "query is too old",
+                    "response timeout expired",
+                    "query id is invalid",
+                ))
+            )
+            if not expirado:
+                raise
+            logger.info(
+                "TELEGRAM - callback expirado ou repetido ignorado com segurança."
+            )
+            return False
 
     def _chat_autorizado(self, update):
         """Allowlist de chats, ampliada pelo autocadastro.
