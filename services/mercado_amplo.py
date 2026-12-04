@@ -1,8 +1,4 @@
-"""Validação de um lote EOD licenciado de ações e FIIs de toda a B3.
-
-O arquivo do provedor deve conter o universo elegível, inclusive ativos sem
-negociação. A rotina não descobre tickers por raspagem de páginas públicas.
-"""
+"""Validação e classificação de ações e FIIs no universo amplo da fonte."""
 from __future__ import annotations
 
 import csv
@@ -85,8 +81,8 @@ def verificar_cobertura(ativos, anterior, minimos):
 
 def calcular_ranking(cotacoes, historico, configuracao, periodo, referencia, *,
                     volume_minimo=Decimal("100000"), negocios_minimos=10, preco_minimo=Decimal("1"),
-                    top_n=2):
-    """Dois sentidos por classe, sem interpolar dias ausentes ou preços sem ajuste."""
+                    top_n=None):
+    """Todos os movimentos acima do limite, filtrando liquidez e séries incoerentes."""
     if periodo not in {"diario", "semanal"}:
         raise ValueError("período inválido")
     grupos = defaultdict(list)
@@ -96,27 +92,50 @@ def calcular_ranking(cotacoes, historico, configuracao, periodo, referencia, *,
     for atual in cotacoes:
         if atual["classe"] not in CLASSES or atual["data"] != referencia or atual["preco"] < preco_minimo:
             continue
-        if atual["volume"] < volume_minimo or atual["negocios"] < negocios_minimos:
+        if atual["volume"] < volume_minimo or atual.get("negocios", 0) < negocios_minimos:
             continue
         pontos = sorted((p for p in grupos[(atual["classe"], atual["ticker"])]
                          if p["data"] < referencia), key=lambda p: p["data"], reverse=True)
-        if periodo == "diario":
-            # Sábado não é um pregão; a referência semanal é sexta-feira.
-            candidatos = [p for p in pontos if 0 < (referencia - p["data"]).days <= 4]
+        if "variacao_dia" in atual:
+            if periodo == "diario":
+                fator = Decimal("1") + Decimal(str(atual["variacao_dia"])) / 100
+                if pontos and (referencia - pontos[0]["data"]).days <= 4:
+                    bruto = (atual["preco"] / pontos[0]["preco"] - 1) * 100
+                    if abs(bruto - Decimal(str(atual["variacao_dia"]))) > 1:
+                        continue  # possível ajuste corporativo, ativo sem pregão ou fonte desatualizada
+                data_anterior = pontos[0]["data"] if pontos else referencia - timedelta(days=1)
+            else:
+                inicio = referencia - timedelta(days=referencia.weekday())
+                semana = sorted((p for p in [atual, *pontos] if inicio <= p["data"] <= referencia),
+                                key=lambda p: p["data"])
+                if len(semana) < 4 or len({p["data"] for p in semana}) != len(semana):
+                    continue
+                if any(abs((depois["preco"] / antes["preco"] - 1) * 100 -
+                           Decimal(str(depois["variacao_dia"]))) > 1
+                       for antes, depois in zip(semana, semana[1:])):
+                    continue
+                fator = Decimal("1")
+                for ponto in semana:
+                    fator *= 1 + Decimal(str(ponto["variacao_dia"])) / 100
+                data_anterior = inicio - timedelta(days=1)
+            if fator <= 0:
+                continue
+            preco_anterior = atual["preco"] / fator
         else:
-            candidatos = [p for p in pontos if referencia - timedelta(days=10) <= p["data"]
-                          <= referencia - timedelta(days=7)]
-        if not candidatos:
-            continue
-        anterior = candidatos[0]
-        if anterior["preco"] < preco_minimo:
-            continue
+            if periodo == "diario":
+                candidatos = [p for p in pontos if 0 < (referencia - p["data"]).days <= 4]
+            else:
+                candidatos = [p for p in pontos if referencia - timedelta(days=10) <= p["data"]
+                              <= referencia - timedelta(days=7)]
+            if not candidatos or candidatos[0]["preco"] < preco_minimo:
+                continue
+            preco_anterior, data_anterior = candidatos[0]["preco"], candidatos[0]["data"]
         movimento = classificar_movimento(atual["classe"], periodo, atual["preco"],
-                                          anterior["preco"], configuracao)
+                                          preco_anterior, configuracao)
         if movimento:
             evento = {**movimento, "ticker": atual["ticker"], "referencia": referencia,
-                      "data_anterior": anterior["data"], "preco_anterior": anterior["preco"],
-                      "preco_atual": atual["preco"], "fonte": "MARKET_WIDE_EOD",
+                      "data_anterior": data_anterior, "preco_anterior": preco_anterior,
+                      "preco_atual": atual["preco"], "fonte": "BRAPI_LIST" if "variacao_dia" in atual else "MARKET_WIDE_EOD",
                       "chave": chave_evento(atual["ticker"], atual["classe"], periodo,
                                             referencia, movimento["direcao"])}
             rankings[(atual["classe"], movimento["direcao"])].append(evento)
