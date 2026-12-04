@@ -43,11 +43,11 @@ jobs:
       - name: Validar fonte configurada
         id: fonte
         run: |
-          if [[ "$MARKET_BRAPI_ENABLED" == true && -n "$BRAPI_TOKEN" ]]; then
+          if [[ -n "$BRAPI_TOKEN" && ( "$MARKET_BRAPI_ENABLED" == true || ( "${{ github.event_name }}" == workflow_dispatch && "${{ inputs.modo }}" == importar ) ) ]]; then
             echo 'pronta=true' >> "$GITHUB_OUTPUT"
           else
             echo 'pronta=false' >> "$GITHUB_OUTPUT"
-            echo '⚠️ Mercado amplo inativo: brapi ainda não homologada/ativada.' >> "$GITHUB_STEP_SUMMARY"
+            echo '⚠️ Mercado amplo inativo ou BRAPI_TOKEN ausente.' >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Importar fechamento e gerar ranking diário
         if: steps.fonte.outputs.pronta == 'true' && (github.event.schedule == '0 5 * * 2-6' || (github.event_name == 'workflow_dispatch' && inputs.modo == 'importar'))
