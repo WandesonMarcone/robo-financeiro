@@ -1273,6 +1273,90 @@ def executar_comando():
             "message": "Varredura de ações e FIIs enviada ao GitHub Actions. O histórico acompanhará a conclusão.",
             "task_id": evento_id,
         }), 202
+    if action == "buscar_documentos_workflow":
+        from services.configuracoes_sistema import (
+            TIPOS_DOCUMENTOS_PADRAO,
+            definir_janela_documentos_dias,
+            definir_regras_documentos,
+            normalizar_janela_documentos_dias,
+            obter_regras_documentos,
+        )
+        classes = dados.get("asset_classes") or []
+        if not isinstance(classes, list):
+            return jsonify({"message": "Selecione Ações, FIIs ou as duas classes."}), 400
+        classes = list(dict.fromkeys(str(item or "").strip().upper() for item in classes))
+        if not classes or any(item not in {"ACAO", "FII"} for item in classes):
+            return jsonify({"message": "Selecione Ações, FIIs ou as duas classes."}), 400
+        try:
+            dias = normalizar_janela_documentos_dias(dados.get("days"))
+        except ValueError as exc:
+            return jsonify({"message": str(exc)}), 400
+        enviados = dados.get("document_types") or {}
+        if not isinstance(enviados, dict):
+            return jsonify({"message": "Selecione os tipos de documento desejados."}), 400
+
+        def chave_tipo(valor):
+            import unicodedata
+            texto = unicodedata.normalize("NFKD", str(valor or ""))
+            return "".join(c for c in texto if not unicodedata.combining(c)).strip().casefold()
+
+        regras = obter_regras_documentos()
+        resumo_tipos = {}
+        for classe in classes:
+            catalogo = {chave_tipo(item): item for item in TIPOS_DOCUMENTOS_PADRAO[classe]}
+            solicitados = enviados.get(classe) or []
+            if not isinstance(solicitados, list):
+                return jsonify({"message": f"Tipos inválidos para {classe}."}), 400
+            tipos = []
+            for item in solicitados:
+                canonico = catalogo.get(chave_tipo(item))
+                if not canonico:
+                    return jsonify({"message": f"O tipo '{item}' não pertence ao catálogo de {classe}."}), 400
+                if canonico not in tipos:
+                    tipos.append(canonico)
+            if not tipos:
+                nome = "Ações" if classe == "ACAO" else "FIIs"
+                return jsonify({"message": f"Selecione ao menos um tipo de documento para {nome}."}), 400
+            regras[classe] = {"days": dias, "types": tipos}
+            resumo_tipos[classe] = tipos
+        try:
+            definir_regras_documentos(regras)
+            definir_janela_documentos_dias(dias)
+        except Exception:
+            logger.exception("Falha ao salvar a configuração da busca documental")
+            return jsonify({"message": "Não foi possível salvar a configuração documental no Neon."}), 503
+
+        from services.github_actions import disparar_busca_documentos
+        from services.historico_operacional import iniciar_evento, registrar_progresso, concluir_evento
+        nomes = " e ".join("ações" if item == "ACAO" else "FIIs" for item in classes)
+        evento_id = iniciar_evento(
+            action, origem="PAINEL_ADMIN",
+            mensagem=f"Busca de documentos de {nomes} — últimos {dias} dias",
+            detalhes={
+                "workflow": "varredura-fnet-diaria.yml", "modo": "descobrir",
+                "classes": classes, "days": dias, "document_types": resumo_tipos,
+            },
+        )
+        registrar_progresso(evento_id, "Configuração salva. Solicitando o workflow documental ao GitHub Actions.")
+        ok, mensagem = disparar_busca_documentos(classes)
+        if not ok:
+            concluir_evento(evento_id, sucesso=False, mensagem=mensagem, erro="GITHUB_ACTIONS_DISPATCH_FAILED")
+            return jsonify({"message": mensagem}), 502
+        registrar_progresso(evento_id, "Workflow aceito. A descoberta usará somente as classes, os tipos e a janela selecionados.")
+        threading.Thread(
+            target=_monitorar_atualizacao_isolada,
+            args=(evento_id, "", datetime.now().timestamp()),
+            kwargs={
+                "workflow": "varredura-fnet-diaria.yml",
+                "max_tentativas": 70,
+                "mensagem_sucesso": "Busca documental concluída no GitHub Actions. Consulte os documentos e o histórico.",
+            },
+            daemon=True,
+        ).start()
+        return jsonify({
+            "message": f"Busca de documentos de {nomes} enviada para o workflow. Janela: {dias} dias.",
+            "task_id": evento_id,
+        }), 202
     if action == "status":
         return jsonify({"message": "Status atualizado."})
     if action == "registrar_instrumento":

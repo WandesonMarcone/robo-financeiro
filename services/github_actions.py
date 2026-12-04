@@ -69,3 +69,22 @@ def disparar_fundamentos_valuation(ticker, anos=5, timeout=20):
         "fundamentos-valuation.yml", {"ticker": ticker, "anos": str(anos)}, timeout=timeout,
     )
     return ok, "Coleta de fundamentos enfileirada no GitHub Actions." if ok else mensagem
+
+
+def disparar_busca_documentos(classes, timeout=20):
+    """Dispara a descoberta documental para as classes escolhidas no painel."""
+    selecionadas = {str(item or "").strip().upper() for item in (classes or [])}
+    if not selecionadas or not selecionadas.issubset({"ACAO", "FII"}):
+        return False, "Selecione Ações, FIIs ou as duas classes."
+    if selecionadas == {"ACAO", "FII"}:
+        alvo = "ambos"
+    elif selecionadas == {"ACAO"}:
+        alvo = "acoes"
+    else:
+        alvo = "fiis"
+    ok, mensagem = _disparar_workflow(
+        "varredura-fnet-diaria.yml",
+        {"modo": "descobrir", "classes": alvo},
+        timeout=timeout,
+    )
+    return ok, "Busca de documentos enfileirada no GitHub Actions." if ok else mensagem

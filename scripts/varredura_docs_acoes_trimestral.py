@@ -1,9 +1,6 @@
 """Descobre documentos IPE/CVM somente desde o reinício documental."""
 
-from datetime import date
-
 from pipeline_dados.coletor_docs_acoes import RelatoriosAcoesCVM
-from services.configuracoes_sistema import DATA_MINIMA_DOCUMENTAL
 from services.historico_operacional import concluir_evento, iniciar_evento, registrar_resultado
 
 
@@ -15,10 +12,8 @@ def executar(coletor=None):
     )
     concluido = False
     try:
-        resultado = (coletor or RelatoriosAcoesCVM()).vasculhar_documentos(
-            data_inicio=DATA_MINIMA_DOCUMENTAL,
-            data_fim=date.today(),
-        )
+        # O coletor lê do Neon a janela configurada na Central de Controle.
+        resultado = (coletor or RelatoriosAcoesCVM()).vasculhar_documentos()
         detalhes = resultado.detalhes_painel()
         registrar_resultado(evento, detalhes)
         mensagem = resultado.mensagem_telegram()
