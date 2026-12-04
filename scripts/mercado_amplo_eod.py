@@ -106,6 +106,12 @@ def executar_ranking(sessao, periodo, referencia, *, enviar=None, destino=None):
             "instrumentos": carga[1], "cotacoes": carga[2]}
 
 
+def destino_administrativo():
+    """Usa a configuração existente do bot quando o secret do Actions falta."""
+    from config import TELEGRAM_ADMIN_ID
+    return os.environ.get("TELEGRAM_ADMIN_ID", "").strip() or TELEGRAM_ADMIN_ID
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--modo", choices=("importar", "diario", "semanal"), required=True)
@@ -138,7 +144,7 @@ def main():
                 raise RuntimeError("fechamento indisponível ou desatualizado")
             from services.entrega_movimentos import enviar_telegram
             print(executar_ranking(sessao, args.modo, referencia, enviar=enviar_telegram,
-                                  destino=os.environ.get("TELEGRAM_ADMIN_ID")))
+                                  destino=destino_administrativo()))
     finally:
         sessao.close()
 
