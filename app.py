@@ -103,19 +103,15 @@ def executar_auditoria_carteira():
     agora_dt = datetime.datetime.now(sp_tz)
     agora_sp = agora_dt.strftime('%d/%m %H:%M')
     
-    print("
-Acionando Motor de Fundos Imobiliarios...")
+    print("\nAcionando Motor de Fundos Imobiliarios...")
     batch_updates_fiis, digest_fiis, aba_fiis = rodar_garimpo_fiis(planilha, agora_dt, agora_sp, sp_tz)
     
-    print("
-Acionando Motor de Acoes Estruturais...")
+    print("\nAcionando Motor de Acoes Estruturais...")
     batch_updates_acoes, digest_acoes, aba_acoes = rodar_garimpo_acoes(planilha, agora_dt, agora_sp, sp_tz)
 
-    print("
-Triagem operacional restrita a ações e FIIs.")
+    print("\nTriagem operacional restrita a ações e FIIs.")
     
-    print("
-[5/5] Consolidando gravacao de dados e envio de notificacoes...")
+    print("\n[5/5] Consolidando gravacao de dados e envio de notificacoes...")
     if batch_updates_fiis:
         aba_fiis.batch_update(batch_updates_fiis)
         print(f"Sucesso: {len(batch_updates_fiis)} registros de FIIs gravados.")
@@ -128,16 +124,6 @@ Triagem operacional restrita a ações e FIIs.")
     enviou_acao = _enviar_movimentacao(digest_acoes, "acao")
     _enviar_favoritos(digest_fiis, "fii")
     _enviar_favoritos(digest_acoes, "acao")
-    # O fechamento dos índices é enviado uma vez, após o pregão, para evitar
-    # cinco mensagens repetidas durante as rodadas intradiárias.
-    if agora_dt.hour >= 19:
-        try:
-            texto_indices = mensagem_indices_b3()
-            disparar_alertas(texto_indices)
-            print(texto_indices.replace("
-", " | "))
-        except Exception as e:
-            print(f"Falha ao obter IFIX/Ibovespa: {type(e).__name__}")
     if not enviou_fii and not enviou_acao:
         print("Execucao concluida com sucesso. (Mercado estavel, sem alertas de distorcoes).")
 
