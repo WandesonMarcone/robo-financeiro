@@ -87,6 +87,10 @@ def buscar_lote(referencia: date, *, token: str, abrir=urllib.request.urlopen):
                         preco is None or preco <= 0 or variacao is None or
                         variacao <= -100 or volume is None or volume < 0):
                     raise ValueError(f"cotação inválida na lista {subtipo}: {ticker}")
+                # O mercado fracionário repete a mesma ação com sufixo F.
+                # Validamos a paginação completa, mas não criamos outro alerta.
+                if classe == "ACAO" and ticker.endswith("F"):
+                    continue
                 chave = (classe, ticker)
                 if chave in vistos:
                     raise ValueError(f"ticker duplicado: {ticker}")
