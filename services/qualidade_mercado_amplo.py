@@ -120,9 +120,18 @@ def filtrar_por_oportunidade(sessao, eventos, referencia):
               AND referencia_em BETWEEN :inicio AND :referencia
         ) triagem WHERE pos=1
     """), {"inicio": inicio, "referencia": referencia}).all()
-    fiis = sessao.execute(text("""
+    colunas_snapshot = {
+        coluna["name"] for coluna in inspect(sessao.get_bind()).get_columns(
+            "snapshots_fiis"
+        )
+    }
+    campo_qtd_imoveis = (
+        "s.qtd_imoveis" if "qtd_imoveis" in colunas_snapshot else "NULL"
+    )
+    fiis = sessao.execute(text(f"""
         SELECT ticker,pvp,dy,liquidez,qtd_imoveis FROM (
-            SELECT a.ticker,s.pvp,s.dy,s.liquidez,s.qtd_imoveis,ROW_NUMBER() OVER
+            SELECT a.ticker,s.pvp,s.dy,s.liquidez,
+                   {campo_qtd_imoveis} AS qtd_imoveis,ROW_NUMBER() OVER
                 (PARTITION BY a.ticker ORDER BY s.data_referencia DESC, s.id DESC) AS pos
             FROM snapshots_fiis s JOIN ativos a ON a.id=s.ativo_id
             WHERE s.data_referencia BETWEEN :inicio AND :referencia
