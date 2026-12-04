@@ -42,6 +42,9 @@ def _buscar_indicadores_fii_fundamentus(tickers):
                 "dy": converter_numero(linha.get("Dividend Yield")),
                 "liquidez": converter_numero(linha.get("Liquidez")),
                 "vacancia": converter_numero(linha.get("Vacância Média")),
+                "imoveis": converter_numero(linha.get("Qtd. imóveis")),
+                "segmento": str(linha.get("Segmento") or "").strip() or None,
+                "inadimplencia": None,
             }
         return indicadores
     except Exception:
@@ -99,7 +102,7 @@ def filtrar_por_oportunidade(sessao, eventos, referencia):
         return [], {"aprovados": 0, "reprovados": 0, "sem_dados": 0}
     inicio = referencia - timedelta(days=7)
     acoes = sessao.execute(text("""
-        SELECT ticker,elegivel FROM (
+        SELECT ticker,elegivel,criterios,motivos FROM (
             SELECT ticker,elegivel,ROW_NUMBER() OVER
                 (PARTITION BY ticker ORDER BY referencia_em DESC, criado_em DESC) AS pos
             FROM oportunidades_triagem
@@ -115,8 +118,11 @@ def filtrar_por_oportunidade(sessao, eventos, referencia):
             WHERE s.data_referencia BETWEEN :inicio AND :referencia
         ) indicadores WHERE pos=1
     """), {"inicio": inicio, "referencia": referencia}).all()
-    aprovadas = {str(ticker).upper() for ticker, elegivel in acoes if elegivel}
-    analisadas = {str(ticker).upper() for ticker, _ in acoes}
+    from services.oportunidades_auditaveis import registrar, motivos_acao
+    aprovadas = {str(row[0]).upper() for row in acoes if row[1]}
+    analisadas = {str(row[0]).upper() for row in acoes}
+    detalhes = {str(t): {"indicadores": c or {}, "motivos": m or []}
+                for t, _, c, m in acoes}
     faltantes_acoes = {
         evento["ticker"].upper()
         for evento in eventos
@@ -124,11 +130,16 @@ def filtrar_por_oportunidade(sessao, eventos, referencia):
     }
     for ticker, dados in _buscar_indicadores_acao_fundamentus(faltantes_acoes).items():
         valores = [dados.get(chave) for chave in ("pl", "pvp", "dy", "roe", "liquidez")]
-        if any(valor is None for valor in valores):
-            continue
-        analisadas.add(ticker)
+        indicadores = dict(zip(("pl", "pvp", "dy", "roe", "liquidez"), valores))
+        criterios, motivos = motivos_acao(*valores, FILTROS_FIXOS["acao"])
         from modules.relatorio_mercado import eh_oportunidade_acao
-        if eh_oportunidade_acao(*valores, ticker=ticker, filtros=FILTROS_FIXOS["acao"]):
+        elegivel = all(v is not None for v in valores) and eh_oportunidade_acao(
+            *valores, ticker=ticker, filtros=FILTROS_FIXOS["acao"])
+        registrar(sessao, ticker, "ACAO", referencia, elegivel, indicadores, motivos,
+                  sum(m.get("resultado") == "APROVADO" for m in motivos))
+        analisadas.add(ticker)
+        detalhes[ticker] = {"indicadores": indicadores, "motivos": motivos}
+        if elegivel:
             aprovadas.add(ticker)
     fiis_avaliados = set()
     for ticker, pvp, dy, liquidez in fiis:
@@ -136,7 +147,16 @@ def filtrar_por_oportunidade(sessao, eventos, referencia):
         if None in (pvp, dy, liquidez):
             continue
         fiis_avaliados.add(ticker)
-        if eh_oportunidade_fii(pvp, dy, liquidez, filtros=FILTROS_FIXOS["fii"]):
+        indicadores = {"pvp": pvp, "dy": dy, "liquidez": liquidez,
+                       "vacancia": None, "inadimplencia": None,
+                       "imoveis": None, "segmento": None}
+        elegivel = eh_oportunidade_fii(pvp, dy, liquidez, filtros=FILTROS_FIXOS["fii"])
+        motivos = [{"criterio": k, "resultado": "APROVADO" if elegivel else "REPROVADO",
+                    "valor": indicadores[k]} for k in ("pvp", "dy", "liquidez")]
+        registrar(sessao, ticker, "FII", referencia, elegivel, indicadores, motivos,
+                  sum(m["resultado"] == "APROVADO" for m in motivos))
+        detalhes[ticker] = {"indicadores": indicadores, "motivos": motivos}
+        if elegivel:
             aprovadas.add(ticker)
     # O mercado amplo contém FIIs que ainda não chegaram à planilha local.
     # Consulta única à tabela pública evita transformar cada ticker em uma
@@ -144,20 +164,49 @@ def filtrar_por_oportunidade(sessao, eventos, referencia):
     faltantes = {
         evento["ticker"].upper()
         for evento in eventos
-        if evento["classe"] == "FII" and evento["ticker"].upper() not in fiis_avaliados
+        if evento["classe"] == "FII"
     }
     for ticker, dados in _buscar_indicadores_fii_fundamentus(faltantes).items():
         pvp, dy, liquidez = dados.get("pvp"), dados.get("dy"), dados.get("liquidez")
-        if None in (pvp, dy, liquidez):
-            continue
-        fiis_avaliados.add(ticker)
-        if eh_oportunidade_fii(pvp, dy, liquidez, dados.get("vacancia"), FILTROS_FIXOS["fii"]):
+        indicadores = {k: dados.get(k) for k in
+                       ("pvp", "dy", "liquidez", "vacancia", "inadimplencia", "imoveis", "segmento")}
+        completo = None not in (pvp, dy, liquidez)
+        elegivel = completo and eh_oportunidade_fii(
+            pvp, dy, liquidez, dados.get("vacancia"), FILTROS_FIXOS["fii"])
+        motivos = []
+        for chave, valor in indicadores.items():
+            motivos.append({"criterio": chave,
+                            "resultado": "SEM_DADO" if valor is None or valor == "" else
+                                         "APROVADO" if elegivel else "REPROVADO",
+                            "valor": valor})
+        registrar(sessao, ticker, "FII", referencia, elegivel, indicadores, motivos,
+                  sum(m.get("resultado") == "APROVADO" for m in motivos))
+        detalhes[ticker] = {"indicadores": indicadores, "motivos": motivos}
+        if completo:
+            fiis_avaliados.add(ticker)
+        if elegivel:
             aprovadas.add(ticker)
+    # Every event is audit logged, including missing fundamentals.
+    for evento in eventos:
+        ticker, classe = evento["ticker"].upper(), evento["classe"]
+        avaliados = analisadas if classe == "ACAO" else fiis_avaliados
+        if ticker not in avaliados and ticker not in detalhes:
+            indicadores = ({"pl": None, "pvp": None, "dy": None, "roe": None, "liquidez": None}
+                           if classe == "ACAO" else
+                           {"pvp": None, "dy": None, "liquidez": None, "vacancia": None,
+                            "inadimplencia": None, "imoveis": None, "segmento": None})
+            motivos = [{"criterio": chave, "resultado": "SEM_DADO"} for chave in indicadores]
+            registrar(sessao, ticker, classe, referencia, False, indicadores, motivos, 0)
+            detalhes[ticker] = {"indicadores": indicadores, "motivos": motivos}
     contagem = Counter()
     resultado = []
     for evento in eventos:
         ticker = evento["ticker"].upper()
         avaliados = analisadas if evento["classe"] == "ACAO" else fiis_avaliados
+        detalhe = detalhes.get(ticker, {})
+        evento["indicadores"] = detalhe.get("indicadores", {})
+        evento["criterios_aprovados"] = [m.get("criterio") for m in detalhe.get("motivos", [])
+                                         if m.get("resultado") == "APROVADO"]
         if ticker in aprovadas:
             resultado.append(evento)
             contagem["aprovados"] += 1
