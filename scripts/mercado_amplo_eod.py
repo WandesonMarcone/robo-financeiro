@@ -18,7 +18,7 @@ from services.mercado_amplo import CLASSES, calcular_ranking, ler_lote, verifica
 def importar(sessao, conteudo, referencia, fonte, minimos):
     ativos, cotacoes = ler_lote(conteudo, referencia)
     anterior = sessao.execute(text("""
-        SELECT classe,ticker FROM mercado_universo_eod WHERE data_referencia=(
+        SELECT classe,ticker FROM mercado_universo_eod WHERE classe IN ('ACAO','FII') AND data_referencia=(
             SELECT MAX(data_referencia) FROM mercado_cargas_eod WHERE data_referencia<:dia)
     """), {"dia": referencia}).all()
     contagens = verificar_cobertura(ativos, set(anterior), minimos)
@@ -52,7 +52,7 @@ def carregar_cotacoes(sessao, referencia):
         SELECT classe,ticker,data_referencia AS data,fechamento_ajustado AS preco,
                volume_negociado AS volume,negocios
         FROM mercado_cotacoes_eod
-        WHERE data_referencia BETWEEN :inicio AND :fim
+        WHERE classe IN ('ACAO','FII') AND data_referencia BETWEEN :inicio AND :fim
     """), {"inicio": referencia - timedelta(days=12), "fim": referencia}).mappings().all()
     normalizadas = [{**dict(r), "data": date.fromisoformat(r["data"]) if isinstance(r["data"], str) else r["data"],
                      "preco": Decimal(str(r["preco"])), "volume": Decimal(str(r["volume"]))}
