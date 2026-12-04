@@ -158,26 +158,45 @@ def classificar_documento_fii_dupla(nome_original, texto_extraido):
     return detalhes["tipo"], detalhes["confianca"], detalhes["acordo"]
 
 
-def _resumo_dupla_checagem(detalhes):
-    """JSON persistido em ``resumo_ia`` so para a Central de Revisoes."""
+def _ler_resumo_ia(atual):
+    """Lê o JSON existente sem permitir que uma etapa apague outra."""
+    if isinstance(atual, dict):
+        return dict(atual)
+    try:
+        dados = json.loads(atual or "{}")
+        return dados if isinstance(dados, dict) else {}
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return {}
+
+
+def _mesclar_resumo_ia(atual, novos=None, remover=()):
+    """Mescla camadas do relatório, preservando extrações já confirmadas."""
+    dados = _ler_resumo_ia(atual)
+    for chave in remover:
+        dados.pop(chave, None)
+    dados.update(novos or {})
+    return json.dumps(dados, ensure_ascii=False) if dados else None
+
+
+def _resumo_dupla_checagem(detalhes, atual=None):
+    """Persiste a checagem sem apagar a extração gerencial já coletada."""
     c1 = detalhes["checagem_1"]
     c2 = detalhes["checagem_2"]
-    c1_tipo, c1_conf = c1["tipo"], c1["confianca"]
-    c2_tipo, c2_conf = c2["tipo"], c2["confianca"]
-    return json.dumps(
+    return _mesclar_resumo_ia(
+        atual,
         {
             "checagem_1": {
-                "tipo": c1_tipo, "confianca": c1_conf,
+                "tipo": c1["tipo"], "confianca": c1["confianca"],
                 "provedor": c1.get("provedor"), "modelo": c1.get("modelo"),
             },
             "checagem_2": {
-                "tipo": c2_tipo, "confianca": c2_conf,
+                "tipo": c2["tipo"], "confianca": c2["confianca"],
                 "provedor": c2.get("provedor"), "modelo": c2.get("modelo"),
             },
             "acordo": bool(detalhes["acordo"]),
         },
-        ensure_ascii=False,
     )
+
 
 def _chat_administrador():
     """Chat do administrador para alertas operacionais (nunca transmissao ampla)."""
@@ -757,7 +776,10 @@ def rotina_processar_pendentes(documento_id: int | None = None, ticker: str | No
                             try:
                                 extracao = gerar_resumo_fii_para_imagem(ticker, doc_db.texto_extraido or texto_pdf)
                                 if extracao:
-                                    doc_db.resumo_ia = json.dumps({"extracao_gerencial": extracao}, ensure_ascii=False)
+                                    doc_db.resumo_ia = _mesclar_resumo_ia(
+                                        doc_db.resumo_ia,
+                                        {"extracao_gerencial": extracao},
+                                    )
                                     from services.auditoria_completude_ativos import registrar_auditoria
                                     registrar_auditoria(
                                         session, ticker, "FII",
@@ -802,7 +824,9 @@ def rotina_processar_pendentes(documento_id: int | None = None, ticker: str | No
                 if file_id:
                     doc_db.status_processamento = "AGUARDANDO_REVISAO"
                     doc_db.url_pdf = link_gerado
-                    doc_db.resumo_ia = _resumo_dupla_checagem(detalhes)
+                    doc_db.resumo_ia = _resumo_dupla_checagem(
+                        detalhes, doc_db.resumo_ia
+                    )
                     resultado.revisao += 1
                     try:
                         enviar_alerta_revisao_telegram(
@@ -1544,7 +1568,10 @@ def _organizar_identificado_no_drive(doc, tipo, drive_manager=None):
 
 def _confirmar_identificacao(doc, tipo, resumo, ticker, drive_manager=None):
     doc.tipo_documento = tipo
-    doc.resumo_ia = None
+    doc.resumo_ia = _mesclar_resumo_ia(
+        doc.resumo_ia,
+        remover=("checagem_1", "checagem_2", "acordo"),
+    )
     if doc.status_processamento == "AGUARDANDO_REVISAO":
         doc.status_processamento = "SALVO_DRIVE"
     link = _organizar_identificado_no_drive(doc, tipo, drive_manager=drive_manager)
@@ -1594,7 +1621,10 @@ def confirmar_classificacao_manual(doc, tipo, drive_manager=None):
                     os.remove(caminho_temporario)
     if link:
         doc.tipo_documento = tipo
-        doc.resumo_ia = None
+        doc.resumo_ia = _mesclar_resumo_ia(
+        doc.resumo_ia,
+        remover=("checagem_1", "checagem_2", "acordo"),
+    )
         doc.url_pdf = link
         doc.status_processamento = "SALVO_DRIVE"
         _preencher_texto_rag(doc, drive_manager=drive_manager)
@@ -1603,7 +1633,10 @@ def confirmar_classificacao_manual(doc, tipo, drive_manager=None):
 
 def _marcar_descartado(doc, resumo, ticker, motivo):
     doc.status_processamento = "ERRO_DOWNLOAD"
-    doc.resumo_ia = None
+    doc.resumo_ia = _mesclar_resumo_ia(
+        doc.resumo_ia,
+        remover=("checagem_1", "checagem_2", "acordo"),
+    )
     resumo["descartados"] = int(resumo.get("descartados", 0) or 0) + 1
     _registrar_fundo(resumo, ticker, "descartados")
     logger.info(
@@ -1749,7 +1782,9 @@ def reclassificar_documentos_genericos(
                 )
             else:
                 doc.status_processamento = "AGUARDANDO_REVISAO"
-                doc.resumo_ia = _resumo_dupla_checagem(detalhes)
+                doc.resumo_ia = _resumo_dupla_checagem(
+                    detalhes, doc.resumo_ia
+                )
                 resumo["revisao"] += 1
                 _registrar_fundo(resumo, ticker, "revisao")
         session.commit()
