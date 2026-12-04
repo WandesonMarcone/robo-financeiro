@@ -13,7 +13,7 @@ class ConfiguracaoSistema(Base):
     __tablename__ = "configuracoes_sistema"
 
     chave: Mapped[str] = mapped_column(String(80), primary_key=True)
-    valor: Mapped[str] = mapped_column(String(255), nullable=False)
+    valor: Mapped[str] = mapped_column(Text, nullable=False)
     descricao: Mapped[Optional[str]] = mapped_column(Text)
     atualizado_em: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, default=datetime.now
