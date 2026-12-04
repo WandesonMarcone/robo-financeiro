@@ -1,5 +1,7 @@
 import unittest
 from datetime import date
+from unittest.mock import patch
+from services.alertas_movimento import calcular_alertas
 from services.movimentos_mercado import variacao_percentual, classificar_movimento, chave_evento, destinatarios
 from services.configuracoes_alertas import normalizar_configuracao
 
@@ -28,5 +30,13 @@ class MovimentoMercadoTest(unittest.TestCase):
         self.assertEqual(destinatarios(evento, usuarios, 1, self.config), ["1", "2"])
         evento["extraordinario"] = True
         self.assertEqual(destinatarios(evento, usuarios, 1, self.config), ["1", "2", "3"])
+
+    def test_mercado_amplo_preserva_apenas_alertas_legados_etf_bdr(self):
+        with patch('services.alertas_movimento.ler_movimentos', return_value=[]) as ler:
+            self.assertEqual(calcular_alertas(None, self.config, 'diario',
+                                             classes=('ETF', 'BDR')), [])
+        self.assertEqual([call.args[1] for call in ler.call_args_list], ['ETF', 'BDR'])
+        with self.assertRaisesRegex(ValueError, 'classes'):
+            calcular_alertas(None, self.config, classes=('CRIPTO',))
 
 if __name__ == "__main__": unittest.main()
