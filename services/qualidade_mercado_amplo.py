@@ -144,15 +144,22 @@ def filtrar_por_oportunidade(sessao, eventos, referencia):
     fiis_avaliados = set()
     for ticker, pvp, dy, liquidez, qtd_imoveis in fiis:
         ticker = str(ticker).upper()
-        if None in (pvp, dy, liquidez):
-            continue
-        fiis_avaliados.add(ticker)
         indicadores = {"pvp": pvp, "dy": dy, "liquidez": liquidez,
                        "vacancia": None, "inadimplencia": None,
                        "imoveis": qtd_imoveis, "segmento": None}
-        elegivel = eh_oportunidade_fii(pvp, dy, liquidez, filtros=FILTROS_FIXOS["fii"])
-        motivos = [{"criterio": k, "resultado": "APROVADO" if elegivel else "REPROVADO",
-                    "valor": indicadores[k]} for k in ("pvp", "dy", "liquidez")]
+        completo = None not in (pvp, dy, liquidez)
+        elegivel = completo and eh_oportunidade_fii(
+            pvp, dy, liquidez, filtros=FILTROS_FIXOS["fii"])
+        motivos = []
+        for chave in ("pvp", "dy", "liquidez", "vacancia", "inadimplencia", "imoveis", "segmento"):
+            valor = indicadores[chave]
+            motivos.append({"criterio": chave,
+                            "resultado": "SEM_DADO" if valor is None else
+                                         "APROVADO" if elegivel and chave in {"pvp", "dy", "liquidez"} else
+                                         "REPROVADO" if chave in {"pvp", "dy", "liquidez"} else "INFORMATIVO",
+                            "valor": valor})
+        if completo:
+            fiis_avaliados.add(ticker)
         registrar(sessao, ticker, "FII", referencia, elegivel, indicadores, motivos,
                   sum(m["resultado"] == "APROVADO" for m in motivos))
         detalhes[ticker] = {"indicadores": indicadores, "motivos": motivos}
