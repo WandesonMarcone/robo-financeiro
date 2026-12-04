@@ -122,7 +122,12 @@ def main(arquivo_resultado=None):
         from atualizador_documentos import enviar_relatorio_processamento_documental
         detalhes["telegram_resumo_enviado"] = enviar_relatorio_processamento_documental(detalhes)
         estado = classificar_resultado(
-            processados=detalhes["fii"]["processados"] + detalhes["acoes"]["processados"],
+            # A fila conta cada tentativa como "processada", inclusive downloads
+            # com erro. Só os itens sem erro podem sustentar um resultado parcial.
+            processados=sum(
+                max(0, detalhes[classe]["processados"] - detalhes[classe]["erros"])
+                for classe in ("fii", "acoes")
+            ),
             falhas=total_erros + (1 if erro else 0),
             pendentes=pendentes,
         )
