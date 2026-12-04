@@ -48,6 +48,43 @@ def _buscar_indicadores_fii_fundamentus(tickers):
         return {}
 
 
+def _buscar_indicadores_acao_fundamentus(tickers):
+    """Busca fundamentos das ações novas em uma única tabela pública."""
+    if not tickers:
+        return {}
+    try:
+        import io
+        import pandas as pd
+        import requests
+        from modules.utils import converter_numero
+
+        resposta = requests.get(
+            "https://fundamentus.com.br/resultado.php",
+            headers={"User-Agent": "robo-financeiro/2.0"},
+            timeout=20,
+        )
+        resposta.raise_for_status()
+        tabela = pd.read_html(io.StringIO(resposta.text), decimal=",", thousands=".")[0]
+        tabela["Papel"] = tabela["Papel"].astype(str).str.strip().str.upper()
+        tabela = tabela.set_index("Papel")
+        wanted = {str(t).upper() for t in tickers}
+        indicadores = {}
+        for ticker, linha in tabela.iterrows():
+            ticker = str(ticker).upper()
+            if ticker not in wanted:
+                continue
+            indicadores[ticker] = {
+                "pl": converter_numero(linha.get("P/L")),
+                "pvp": converter_numero(linha.get("P/VP")),
+                "dy": converter_numero(linha.get("Div.Yield")),
+                "roe": converter_numero(linha.get("ROE")),
+                "liquidez": converter_numero(linha.get("Liq.2meses")),
+            }
+        return indicadores
+    except Exception:
+        return {}
+
+
 def filtrar_por_oportunidade(sessao, eventos, referencia):
     """Mantém a auditoria de preços intacta e entrega apenas ativos qualificados.
 
@@ -80,6 +117,19 @@ def filtrar_por_oportunidade(sessao, eventos, referencia):
     """), {"inicio": inicio, "referencia": referencia}).all()
     aprovadas = {str(ticker).upper() for ticker, elegivel in acoes if elegivel}
     analisadas = {str(ticker).upper() for ticker, _ in acoes}
+    faltantes_acoes = {
+        evento["ticker"].upper()
+        for evento in eventos
+        if evento["classe"] == "ACAO" and evento["ticker"].upper() not in analisadas
+    }
+    for ticker, dados in _buscar_indicadores_acao_fundamentus(faltantes_acoes).items():
+        valores = [dados.get(chave) for chave in ("pl", "pvp", "dy", "roe", "liquidez")]
+        if any(valor is None for valor in valores):
+            continue
+        analisadas.add(ticker)
+        from modules.relatorio_mercado import eh_oportunidade_acao
+        if eh_oportunidade_acao(*valores, ticker=ticker, filtros=FILTROS_FIXOS["acao"]):
+            aprovadas.add(ticker)
     fiis_avaliados = set()
     for ticker, pvp, dy, liquidez in fiis:
         ticker = str(ticker).upper()
