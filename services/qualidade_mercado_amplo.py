@@ -42,7 +42,7 @@ def _buscar_indicadores_fii_fundamentus(tickers):
                 "dy": converter_numero(linha.get("Dividend Yield")),
                 "liquidez": converter_numero(linha.get("Liquidez")),
                 "vacancia": converter_numero(linha.get("Vacância Média")),
-                "imoveis": converter_numero(linha.get("Qtd. imóveis")),
+                "imoveis": converter_numero(linha.get("Qtd de imóveis", linha.get("Qtd. imóveis"))),
                 "segmento": str(linha.get("Segmento") or "").strip() or None,
                 "inadimplencia": None,
             }
@@ -111,8 +111,8 @@ def filtrar_por_oportunidade(sessao, eventos, referencia):
         ) triagem WHERE pos=1
     """), {"inicio": inicio, "referencia": referencia}).all()
     fiis = sessao.execute(text("""
-        SELECT ticker,pvp,dy,liquidez FROM (
-            SELECT a.ticker,s.pvp,s.dy,s.liquidez,ROW_NUMBER() OVER
+        SELECT ticker,pvp,dy,liquidez,qtd_imoveis FROM (
+            SELECT a.ticker,s.pvp,s.dy,s.liquidez,s.qtd_imoveis,ROW_NUMBER() OVER
                 (PARTITION BY a.ticker ORDER BY s.data_referencia DESC, s.id DESC) AS pos
             FROM snapshots_fiis s JOIN ativos a ON a.id=s.ativo_id
             WHERE s.data_referencia BETWEEN :inicio AND :referencia
@@ -142,14 +142,14 @@ def filtrar_por_oportunidade(sessao, eventos, referencia):
         if elegivel:
             aprovadas.add(ticker)
     fiis_avaliados = set()
-    for ticker, pvp, dy, liquidez in fiis:
+    for ticker, pvp, dy, liquidez, qtd_imoveis in fiis:
         ticker = str(ticker).upper()
         if None in (pvp, dy, liquidez):
             continue
         fiis_avaliados.add(ticker)
         indicadores = {"pvp": pvp, "dy": dy, "liquidez": liquidez,
                        "vacancia": None, "inadimplencia": None,
-                       "imoveis": None, "segmento": None}
+                       "imoveis": qtd_imoveis, "segmento": None}
         elegivel = eh_oportunidade_fii(pvp, dy, liquidez, filtros=FILTROS_FIXOS["fii"])
         motivos = [{"criterio": k, "resultado": "APROVADO" if elegivel else "REPROVADO",
                     "valor": indicadores[k]} for k in ("pvp", "dy", "liquidez")]
