@@ -1,4 +1,4 @@
-"""Validação de um lote EOD licenciado e classificação de movimentos em toda a B3.
+"""Validação de um lote EOD licenciado de ações e FIIs de toda a B3.
 
 O arquivo do provedor deve conter o universo elegível, inclusive ativos sem
 negociação. A rotina não descobre tickers por raspagem de páginas públicas.
@@ -13,7 +13,7 @@ from decimal import Decimal, InvalidOperation
 
 from services.movimentos_mercado import classificar_movimento, chave_evento
 
-CLASSES = ("ACAO", "FII", "ETF", "BDR")
+CLASSES = ("ACAO", "FII")
 CAMPOS = {"ticker", "classe", "data", "fechamento", "volume", "negocios", "ativo", "ajustado"}
 
 
@@ -35,6 +35,10 @@ def ler_lote(conteudo, referencia):
     vistos, ativos, cotacoes = set(), set(), []
     for linha in leitor:
         classe, ticker = (linha["classe"] or "").strip().upper(), (linha["ticker"] or "").strip().upper()
+        # Um arquivo do provedor pode incluir outras classes; elas não entram
+        # no universo, na cobertura, no histórico nem nas notificações.
+        if classe in {"ETF", "BDR"}:
+            continue
         if classe not in CLASSES or not ticker or len(ticker) > 20 or not ticker.isalnum():
             raise ValueError("classe ou ticker inválido")
         if linha["data"] != referencia.isoformat() or linha["ativo"] not in {"0", "1"}:
@@ -90,7 +94,7 @@ def calcular_ranking(cotacoes, historico, configuracao, periodo, referencia, *,
         grupos[(item["classe"], item["ticker"])].append(item)
     rankings = defaultdict(list)
     for atual in cotacoes:
-        if atual["data"] != referencia or atual["preco"] < preco_minimo:
+        if atual["classe"] not in CLASSES or atual["data"] != referencia or atual["preco"] < preco_minimo:
             continue
         if atual["volume"] < volume_minimo or atual["negocios"] < negocios_minimos:
             continue
