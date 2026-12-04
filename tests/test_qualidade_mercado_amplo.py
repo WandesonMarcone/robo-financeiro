@@ -42,6 +42,22 @@ class QualidadeMercadoAmploTest(unittest.TestCase):
         self.assertEqual(contagem, {"aprovados": 1, "reprovados": 0, "sem_dados": 0})
         busca.assert_called_once_with({"NOVO11"})
 
+    def test_acao_fora_da_triagem_usa_fundamentos_em_lote(self):
+        engine = create_engine("sqlite:///:memory:")
+        with engine.begin() as conn:
+            conn.exec_driver_sql("CREATE TABLE oportunidades_triagem (ticker TEXT, classe TEXT, fonte TEXT, referencia_em DATE, criado_em DATETIME, elegivel BOOLEAN)")
+            conn.exec_driver_sql("CREATE TABLE ativos (id INTEGER, ticker TEXT)")
+            conn.exec_driver_sql("CREATE TABLE snapshots_fiis (id INTEGER, ativo_id INTEGER, data_referencia DATE, pvp NUMERIC, dy NUMERIC, liquidez NUMERIC)")
+        eventos = [{"ticker": "NOVA3", "classe": "ACAO"}]
+        with patch("services.qualidade_mercado_amplo._buscar_indicadores_acao_fundamentus", return_value={
+            "NOVA3": {"pl": 8, "pvp": 1.1, "dy": 0.08, "roe": 0.14, "liquidez": 9000000}
+        }) as busca, patch("services.qualidade_mercado_amplo._buscar_indicadores_fii_fundamentus", return_value={}):
+            with Session(engine) as sessao:
+                aprovados, contagem = filtrar_por_oportunidade(sessao, eventos, date(2026, 12, 3))
+        self.assertEqual([item["ticker"] for item in aprovados], ["NOVA3"])
+        self.assertEqual(contagem, {"aprovados": 1, "reprovados": 0, "sem_dados": 0})
+        busca.assert_called_once_with({"NOVA3"})
+
 
 if __name__ == "__main__":
     unittest.main()
