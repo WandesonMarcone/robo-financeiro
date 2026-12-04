@@ -1622,9 +1622,9 @@ def confirmar_classificacao_manual(doc, tipo, drive_manager=None):
     if link:
         doc.tipo_documento = tipo
         doc.resumo_ia = _mesclar_resumo_ia(
-        doc.resumo_ia,
-        remover=("checagem_1", "checagem_2", "acordo"),
-    )
+            doc.resumo_ia,
+            remover=("checagem_1", "checagem_2", "acordo"),
+        )
         doc.url_pdf = link
         doc.status_processamento = "SALVO_DRIVE"
         _preencher_texto_rag(doc, drive_manager=drive_manager)
