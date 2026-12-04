@@ -28,7 +28,7 @@ class BrapiMercadoAmploTest(unittest.TestCase):
                                  'regularMarketChangePercent': mudanca}]}
         else:
             subtipo = parse_qs(caminho.query)['subType'][0]
-            itens = {'stock': [('PETR4', 30, -5)], 'unit': [('SANB11', 20, 3)],
+            itens = {'stock': [('PETR4', 30, -5), ('PETR4F', 30, -5)], 'unit': [('SANB11', 20, 3)],
                      'fii': [('MXRF11', 10, 4)]}[subtipo]
             dados = {'totalCount': len(itens), 'hasNextPage': False,
                      'requestedAt': '2026-12-05T02:00:00Z',
@@ -41,6 +41,7 @@ class BrapiMercadoAmploTest(unittest.TestCase):
         ativos, cotacoes = buscar_lote(self.pregao, token='token-teste', abrir=self.abrir)
         self.assertEqual(ativos, {('ACAO', 'PETR4'), ('ACAO', 'SANB11'), ('FII', 'MXRF11')})
         self.assertEqual(len(cotacoes), 3)
+        self.assertNotIn(('ACAO', 'PETR4F'), ativos)
         self.assertEqual(len(self.chamadas), 5)
         self.assertEqual(sum('Authorization' in req.headers for req in self.chamadas), 1)
         self.assertEqual(cotacoes[0]['volume'], 300000)

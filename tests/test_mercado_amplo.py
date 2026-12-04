@@ -54,6 +54,8 @@ class MercadoAmploTest(unittest.TestCase):
         ativos = {('ACAO', 'ACAO3'), ('FII', 'FIIR11')}
         self.assertEqual(verificar_cobertura(ativos, set(), {'ACAO': 1, 'FII': 1}),
                          {'ACAO': 1, 'FII': 1})
+        self.assertEqual(verificar_cobertura(ativos, ativos | {('ACAO', 'ACAO3F')},
+                                            {'ACAO': 1, 'FII': 1}), {'ACAO': 1, 'FII': 1})
         with self.assertRaisesRegex(ValueError, 'abaixo do mínimo'):
             verificar_cobertura(ativos, set(), {'ACAO': 2, 'FII': 1})
         engine = create_engine('sqlite:///:memory:')

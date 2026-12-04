@@ -1,0 +1,29 @@
+import unittest
+from datetime import date
+
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+
+from services.qualidade_mercado_amplo import filtrar_por_oportunidade
+
+
+class QualidadeMercadoAmploTest(unittest.TestCase):
+    def test_mesma_triagem_por_classe_e_sem_dados_nao_aprova(self):
+        engine = create_engine("sqlite:///:memory:")
+        with engine.begin() as conn:
+            conn.exec_driver_sql("CREATE TABLE oportunidades_triagem (ticker TEXT, classe TEXT, fonte TEXT, referencia_em DATE, criado_em DATETIME, elegivel BOOLEAN)")
+            conn.exec_driver_sql("CREATE TABLE ativos (id INTEGER, ticker TEXT)")
+            conn.exec_driver_sql("CREATE TABLE snapshots_fiis (id INTEGER, ativo_id INTEGER, data_referencia DATE, pvp NUMERIC, dy NUMERIC, liquidez NUMERIC)")
+            conn.exec_driver_sql("INSERT INTO oportunidades_triagem VALUES ('BOAA3','ACAO','TRIAGEM_MERCADO','2026-12-03','2026-12-03',1),('RUIM3','ACAO','TRIAGEM_MERCADO','2026-12-03','2026-12-03',0),('VELH3','ACAO','TRIAGEM_MERCADO','2026-11-01','2026-11-01',1)")
+            conn.exec_driver_sql("INSERT INTO ativos VALUES (1,'BOOM11'),(2,'RUIM11'),(3,'VAZIO11')")
+            conn.exec_driver_sql("INSERT INTO snapshots_fiis VALUES (1,1,'2026-12-03',0.95,0.12,10000000),(2,2,'2026-12-03',1.8,0.12,10000000),(3,3,'2026-12-03',NULL,NULL,NULL)")
+        eventos = [{"ticker": t, "classe": "FII" if t.endswith("11") else "ACAO"}
+                   for t in ("BOAA3", "RUIM3", "VELH3", "NOVO3", "BOOM11", "RUIM11", "VAZIO11")]
+        with Session(engine) as sessao:
+            aprovados, contagem = filtrar_por_oportunidade(sessao, eventos, date(2026, 12, 3))
+        self.assertEqual([item["ticker"] for item in aprovados], ["BOAA3", "BOOM11"])
+        self.assertEqual(contagem, {"aprovados": 2, "reprovados": 2, "sem_dados": 3})
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -13,6 +13,7 @@ from services.configuracoes_alertas import obter_configuracao_alertas
 from services.entrega_movimentos import entregar_movimentos_amplos, registrar_eventos
 from services.brapi_mercado_amplo import buscar_lote
 from services.mercado_amplo import calcular_ranking, verificar_cobertura
+from services.qualidade_mercado_amplo import filtrar_por_oportunidade
 
 
 def importar(sessao, ativos, cotacoes, referencia, fonte, minimos):
@@ -99,11 +100,12 @@ def executar_ranking(sessao, periodo, referencia, *, enviar=None, destino=None):
         preco_minimo=Decimal(str(config["global"]["min_price"])),
         top_n=None)
     registrar_eventos(sessao, eventos)
+    qualificados, triagem = filtrar_por_oportunidade(sessao, eventos, referencia)
     enviados = 0
-    if eventos and enviar and destino and config["global"]["admin_all_market"]:
-        enviados = entregar_movimentos_amplos(sessao, eventos, destino, periodo, referencia, enviar)
+    if qualificados and enviar and destino and config["global"]["admin_all_market"]:
+        enviados = entregar_movimentos_amplos(sessao, qualificados, destino, periodo, referencia, enviar)
     return {"eventos": len(eventos), "enviados": enviados,
-            "instrumentos": carga[1], "cotacoes": carga[2]}
+            "triagem": triagem, "instrumentos": carga[1], "cotacoes": carga[2]}
 
 
 def destino_administrativo():
@@ -133,7 +135,7 @@ def main():
             reservar_consulta(sessao, hoje, referencia)
             ativos, cotacoes = buscar_lote(referencia, token=token)
             minimos = {c: int(os.environ.get(f"MARKET_MIN_{c}") or n)
-                       for c, n in (("ACAO", 650), ("FII", 250))}
+                       for c, n in (("ACAO", 300), ("FII", 250))}
             if any(n < 1 for n in minimos.values()):
                 raise RuntimeError("mínimos por classe precisam ser configurados")
             print(importar(sessao, ativos, cotacoes, referencia, "BRAPI_LIST", minimos))
