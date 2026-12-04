@@ -1,7 +1,7 @@
 # Varredura de altas e quedas do mercado amplo
 
 Este fluxo não usa o catálogo da carteira como universo. A fonte EOD deve
-fornecer a lista completa de ações, FIIs, ETFs e BDRs elegíveis e os preços
+fornecer a lista completa de ações e FIIs elegíveis e os preços
 de fechamento ajustados. Sem contrato e cobertura verificados, a automação
 exibe "inativa" no Actions e não busca preços nem envia mensagens.
 
@@ -11,7 +11,8 @@ Uma URL HTTPS configurada em `MARKET_EOD_URL` entrega CSV UTF-8 com colunas:
 
 `ticker,classe,data,fechamento,volume,negocios,ativo,ajustado`
 
-- `classe`: ACAO, FII, ETF ou BDR. Uma linha por ticker/classe/pregão.
+- `classe`: ACAO ou FII. Uma linha por ticker/classe/pregão. Linhas de ETF ou
+  BDR, caso venham no mesmo arquivo, são ignoradas e não geram alertas.
 - `data`: data do pregão em YYYY-MM-DD. Valores em formato decimal com ponto.
 - `ativo`: 1 se o ativo faz parte do universo elegível, 0 caso contrário.
 - `ajustado`: 1 apenas se a série histórica do provedor estiver ajustada de
@@ -43,7 +44,7 @@ para páginas do Hub público da B3, que vedam coleta automatizada.
    em uma cópia do Neon, testar carga e reversão e então aplicar em produção.
 3. Configurar os secrets `MARKET_EOD_URL`, `MARKET_EOD_TOKEN`, `DATABASE_URL`,
    `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ADMIN_ID`, e vars `MARKET_EOD_SOURCE`,
-   `MARKET_MIN_ACAO`, `MARKET_MIN_FII`, `MARKET_MIN_ETF`, `MARKET_MIN_BDR`.
+   `MARKET_MIN_ACAO`, `MARKET_MIN_FII`.
    Definir mínimos de acordo com o universo medido do provedor, nunca 1 em
    produção. `MARKET_EOD_LICENSE_CONFIRMED=true` é o último passo.
 4. Importar pelo menos duas datas para ranking diário e duas semanas para
