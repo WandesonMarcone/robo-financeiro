@@ -29,6 +29,7 @@ jobs:
       GOOGLE_CREDS: ${{ secrets.GOOGLE_CREDENTIALS }}
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_ADMIN_ID: ${{ secrets.TELEGRAM_ADMIN_ID }}
+      MARKET_BRAPI_ENABLED: ${{ vars.MARKET_BRAPI_ENABLED }}
       GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
       LOGO_DEV_TOKEN: ${{ secrets.LOGO_DEV_TOKEN }}
       SEC_EDGAR_USER_AGENT: ${{ secrets.SEC_EDGAR_USER_AGENT }}
@@ -61,7 +62,7 @@ jobs:
         run: |
           python -m scripts.buscar_oportunidades_unificadas
       - name: Resumo semanal de movimentos para o administrador
-        if: github.event.schedule == '0 12 * * 6' && vars.MARKET_BRAPI_ENABLED != 'true'
+        if: github.event.schedule == '0 12 * * 6'
         run: python -m scripts.alertas_movimento --periodo semanal
       - name: Corrigir setores e segmentos de FIIs
         if: github.event_name == 'workflow_dispatch' && inputs.modo == 'corrigir_taxonomia_fiis'

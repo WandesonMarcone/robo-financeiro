@@ -58,9 +58,12 @@ def ler_movimentos(sessao, classe, periodo, referencia=None):
     return resultados
 
 
-def calcular_alertas(sessao, configuracao, periodo="diario", referencia=None):
+def calcular_alertas(sessao, configuracao, periodo="diario", referencia=None, classes=None):
     eventos = []
-    for classe in FONTES:
+    selecionadas = tuple(classes) if classes is not None else tuple(FONTES)
+    if not selecionadas or any(classe not in FONTES for classe in selecionadas):
+        raise ValueError("classes de alerta inválidas")
+    for classe in selecionadas:
         for item in ler_movimentos(sessao, classe, periodo, referencia):
             movimento = classificar_movimento(classe, periodo, item["preco_atual"],
                                               item["preco_anterior"], configuracao)
