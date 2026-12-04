@@ -7,6 +7,47 @@ from datetime import timedelta
 from sqlalchemy import text
 
 
+def _buscar_indicadores_fii_fundamentus(tickers):
+    """Busca uma tabela única de indicadores para FIIs fora do catálogo local.
+
+    O fallback usa a mesma fonte já utilizada pelo garimpo de FIIs e faz uma
+    única requisição por ranking. Falha de fonte vira ausência de dados; nunca
+    aprova um ativo sem os três indicadores exigidos.
+    """
+    if not tickers:
+        return {}
+    try:
+        import io
+        import pandas as pd
+        import requests
+        from modules.utils import converter_numero
+
+        resposta = requests.get(
+            "https://fundamentus.com.br/fii_resultado.php",
+            headers={"User-Agent": "robo-financeiro/2.0"},
+            timeout=20,
+        )
+        resposta.raise_for_status()
+        tabela = pd.read_html(io.StringIO(resposta.text), decimal=",", thousands=".")[0]
+        tabela["Papel"] = tabela["Papel"].astype(str).str.strip().str.upper()
+        tabela = tabela.set_index("Papel")
+        wanted = {str(t).upper() for t in tickers}
+        indicadores = {}
+        for ticker, linha in tabela.iterrows():
+            ticker = str(ticker).upper()
+            if ticker not in wanted:
+                continue
+            indicadores[ticker] = {
+                "pvp": converter_numero(linha.get("P/VP")),
+                "dy": converter_numero(linha.get("Dividend Yield")),
+                "liquidez": converter_numero(linha.get("Liquidez")),
+                "vacancia": converter_numero(linha.get("Vacância Média")),
+            }
+        return indicadores
+    except Exception:
+        return {}
+
+
 def filtrar_por_oportunidade(sessao, eventos, referencia):
     """Mantém a auditoria de preços intacta e entrega apenas ativos qualificados.
 
@@ -46,6 +87,21 @@ def filtrar_por_oportunidade(sessao, eventos, referencia):
             continue
         fiis_avaliados.add(ticker)
         if eh_oportunidade_fii(pvp, dy, liquidez, filtros=FILTROS_FIXOS["fii"]):
+            aprovadas.add(ticker)
+    # O mercado amplo contém FIIs que ainda não chegaram à planilha local.
+    # Consulta única à tabela pública evita transformar cada ticker em uma
+    # chamada externa e mantém a brapi exclusivamente para cotações.
+    faltantes = {
+        evento["ticker"].upper()
+        for evento in eventos
+        if evento["classe"] == "FII" and evento["ticker"].upper() not in fiis_avaliados
+    }
+    for ticker, dados in _buscar_indicadores_fii_fundamentus(faltantes).items():
+        pvp, dy, liquidez = dados.get("pvp"), dados.get("dy"), dados.get("liquidez")
+        if None in (pvp, dy, liquidez):
+            continue
+        fiis_avaliados.add(ticker)
+        if eh_oportunidade_fii(pvp, dy, liquidez, dados.get("vacancia"), FILTROS_FIXOS["fii"]):
             aprovadas.add(ticker)
     contagem = Counter()
     resultado = []
