@@ -5,7 +5,6 @@ from modules.utils import (
     buscar_indices_b3_ohlc,
     conectar_gspread,
     disparar_alertas,
-    mensagem_indices_b3,
     notificar_seguidores_ticker,
 )
 from modules.scraper_acoes import rodar_garimpo_acoes
@@ -104,15 +103,19 @@ def executar_auditoria_carteira():
     agora_dt = datetime.datetime.now(sp_tz)
     agora_sp = agora_dt.strftime('%d/%m %H:%M')
     
-    print("\nAcionando Motor de Fundos Imobiliarios...")
+    print("
+Acionando Motor de Fundos Imobiliarios...")
     batch_updates_fiis, digest_fiis, aba_fiis = rodar_garimpo_fiis(planilha, agora_dt, agora_sp, sp_tz)
     
-    print("\nAcionando Motor de Acoes Estruturais...")
+    print("
+Acionando Motor de Acoes Estruturais...")
     batch_updates_acoes, digest_acoes, aba_acoes = rodar_garimpo_acoes(planilha, agora_dt, agora_sp, sp_tz)
 
-    print("\nTriagem operacional restrita a ações e FIIs.")
+    print("
+Triagem operacional restrita a ações e FIIs.")
     
-    print("\n[5/5] Consolidando gravacao de dados e envio de notificacoes...")
+    print("
+[5/5] Consolidando gravacao de dados e envio de notificacoes...")
     if batch_updates_fiis:
         aba_fiis.batch_update(batch_updates_fiis)
         print(f"Sucesso: {len(batch_updates_fiis)} registros de FIIs gravados.")
@@ -131,11 +134,12 @@ def executar_auditoria_carteira():
         try:
             texto_indices = mensagem_indices_b3()
             disparar_alertas(texto_indices)
-            print(texto_indices.replace("\n", " | "))
+            print(texto_indices.replace("
+", " | "))
         except Exception as e:
             print(f"Falha ao obter IFIX/Ibovespa: {type(e).__name__}")
     if not enviou_fii and not enviou_acao:
-        print("Execucao concluida com sucesso. (Mercado esta estavel, sem alertas de distorcoes).")
+        print("Execucao concluida com sucesso. (Mercado estavel, sem alertas de distorcoes).")
 
     tentar_persistir_eod(planilha, agora_dt)
     tentar_persistir_indices_eod(agora_dt)
