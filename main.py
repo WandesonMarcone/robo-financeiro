@@ -1,3 +1,4 @@
+import hashlib
 import logging
 import os
 import sys
@@ -66,7 +67,21 @@ app.register_blueprint(admin_api)
 app.register_blueprint(portfolio_api)
 
 
-@app.route('/' + (config.TELEGRAM_BOT_TOKEN or ""), methods=['POST'])
+def _caminho_webhook():
+    """Usa um identificador opaco para não expor o token nos logs HTTP."""
+    segredo = (
+        os.environ.get("TELEGRAM_WEBHOOK_SECRET")
+        or config.TELEGRAM_BOT_TOKEN
+        or ""
+    )
+    digest = hashlib.sha256(segredo.encode("utf-8")).hexdigest()
+    return f"/telegram/{digest}"
+
+
+CAMINHO_WEBHOOK = _caminho_webhook()
+
+
+@app.route(CAMINHO_WEBHOOK, methods=['POST'])
 def webhook_handler():
     if request.headers.get('content-type') == 'application/json':
         json_string = request.get_data().decode('utf-8')
@@ -128,11 +143,11 @@ def criar_tabelas_se_solicitado():
 def configurar_webhook():
     """Registra o webhook do Telegram. O token nunca é exposto em log."""
     base = (os.environ.get("WEBHOOK_BASE_URL") or URL_WEBHOOK_PADRAO).rstrip("/")
-    nova_url = f"{base}/{config.TELEGRAM_BOT_TOKEN}"
+    nova_url = f"{base}{CAMINHO_WEBHOOK}"
     tele_bot.remove_webhook()
     time.sleep(1)
     tele_bot.set_webhook(url=nova_url)
-    logger.info("Webhook configurado para %s/<token oculto>", base)
+    logger.info("Webhook configurado em caminho opaco no domínio %s", base)
 
 
 def _em_teste():
