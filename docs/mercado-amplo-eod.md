@@ -1,66 +1,58 @@
-# Varredura de altas e quedas do mercado amplo
+# Altas e quedas de ações e FIIs — brapi
 
-Este fluxo não usa o catálogo da carteira como universo. A fonte EOD deve
-fornecer a lista completa de ações e FIIs elegíveis e os preços
-de fechamento ajustados. Sem contrato e cobertura verificados, a automação
-exibe "inativa" no Actions e não busca preços nem envia mensagens.
+O universo desta rotina vem de `/api/quote/list` para `stock`, `unit` e `fii`.
+ETFs e BDRs continuam fora da varredura ampla. O catálogo e a carteira não
+são usados como filtro. A brapi não garante equivalência com todo instrumento
+listado na B3: as contagens mínimas e a continuidade de 95% bloqueiam uma
+carga evidentemente incompleta.
 
-## Contrato do provedor
+## Consumo e limites
 
-Uma URL HTTPS configurada em `MARKET_EOD_URL` entrega CSV UTF-8 com colunas:
+- Um detalhe público de PETR4 e um detalhe autenticado de MXRF11 conferem a
+  data do pregão e a consistência de preço e variação da lista.
+- Três listas públicas, paginadas até duas páginas por subtipo: cinco chamadas
+  no caso usual; máximo de sete chamadas públicas e uma autenticada por carga.
+- Uma carga por pregão é persistida e não é consultada novamente se reexecutada.
+  Há teto de duas tentativas de carga por dia e 60 no mês, mesmo após falha.
+  No funcionamento normal, cerca de 20 a 23 chamadas autenticadas por mês
+  são feitas. A quota de 1.000 requisições/mês é compartilhada com outros usos
+  da mesma conta; acompanhe o consumo no painel da brapi.
+- Requisições são sequenciais. Uma resposta incompleta, fonte antiga, sentinela
+  divergente ou cobertura insuficiente interrompe a carga e nenhum alerta é
+  enviado. Não se consulta cada ticker separadamente.
 
-`ticker,classe,data,fechamento,volume,negocios,ativo,ajustado`
+## Critérios
 
-- `classe`: ACAO ou FII. Uma linha por ticker/classe/pregão. Linhas de ETF ou
-  BDR, caso venham no mesmo arquivo, são ignoradas e não geram alertas.
-- `data`: data do pregão em YYYY-MM-DD. Valores em formato decimal com ponto.
-- `ativo`: 1 se o ativo faz parte do universo elegível, 0 caso contrário.
-- `ajustado`: 1 apenas se a série histórica do provedor estiver ajustada de
-  modo consistente para desdobramentos/agrupamentos. Preços antigos precisam
-  ser reaplicados quando houver ajuste retroativo; até lá, não envie alertas
-  desse ativo para evitar movimentos artificiais.
-- `volume`: financeiro negociado em BRL; `negocios`: quantidade de negócios.
-  Ativo sem negociação pode ter volume e negócios iguais a zero, mas requer
-  fechamento válido. Não se usa cotação intradiária.
+Os valores iniciais na Central são 4% diário e 8% semanal para ações; 3%
+diário e 6% semanal para FIIs, tanto em altas quanto em quedas. Preço mínimo
+R$ 1 e volume financeiro estimado mínimo R$ 100 mil também são ajustáveis.
+Esse volume é `close × volume` da lista, não volume financeiro oficial; a
+lista não fornece a quantidade de negócios nem a data individual da cotação.
+As sentinelas verificam a data geral da coleta, e inconsistências da série
+bruta suspendem o alerta individual. Uma mudança corporativa que preserve a
+coerência da variação fornecida ainda requer auditoria humana.
 
-Exemplo fictício:
+O sistema registra **todos** os tickers acima ou exatamente no limite que
+passarem os filtros. Mensagens administrativas são divididas para respeitar
+o tamanho aceito pelo Telegram e não são reenviadas se a entrega foi
+confirmada. A opção antiga de duas entradas no resumo aplica-se somente aos
+alertas do catálogo, não a esta varredura ampla. O semanal exige quatro
+pregões na mesma semana, para evitar conclusões com dados escassos; em
+semana curta não haverá resumo amplo para os ativos sem cobertura.
 
-```csv
-ticker,classe,data,fechamento,volume,negocios,ativo,ajustado
-AAA3,ACAO,2026-12-03,9.50,250000,40,1,1
-FIIX11,FII,2026-12-03,100.00,0,0,1,1
-```
+## Implantação e validação
 
-`MARKET_EOD_URL` admite `{date}` no caminho ou query. O token opcional
-`MARKET_EOD_TOKEN` é enviado em cabeçalho Bearer. Outros formatos/contratos
-necessitam de um adaptador específico antes da ativação. Não aponte esta URL
-para páginas do Hub público da B3, que vedam coleta automatizada.
+1. Aplicar as migrações `0031_alertas_movimento.sql` e
+   `0032_mercado_amplo_eod.sql` no Neon; conferir estrutura e backup.
+2. Confirmar `BRAPI_TOKEN`, `DATABASE_URL`, `TELEGRAM_BOT_TOKEN` e
+   `TELEGRAM_ADMIN_ID` nos secrets do Actions. `MARKET_MIN_ACAO` e
+   `MARKET_MIN_FII` podem sobrescrever os pisos 650 e 250, se auditados.
+3. Validar, sem envio, as contagens atuais, o histórico e amostras com a
+   fonte; verificar no painel da brapi a quota restante e o uso compartilhado.
+4. Definir `MARKET_BRAPI_ENABLED=true` depois da homologação. Essa opção
+   desliga a rotina anterior de alertas para evitar duplicações. A importação
+   roda às 02h de Brasília depois de cada pregão e envia o diário; o semanal
+   é enviado sábado às 09h. Feriados sem cotação nova falham sem alertar.
 
-## Ativação
-
-1. Verificar licença para processamento automático, cobertura por classe,
-   ajustes corporativos e direito de exibir dados derivados no Telegram.
-2. Aplicar `0031_alertas_movimento.sql` e `0032_mercado_amplo_eod.sql`
-   em uma cópia do Neon, testar carga e reversão e então aplicar em produção.
-3. Configurar os secrets `MARKET_EOD_URL`, `MARKET_EOD_TOKEN`, `DATABASE_URL`,
-   `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ADMIN_ID`, e vars `MARKET_EOD_SOURCE`,
-   `MARKET_MIN_ACAO`, `MARKET_MIN_FII`.
-   Definir mínimos de acordo com o universo medido do provedor, nunca 1 em
-   produção. `MARKET_EOD_LICENSE_CONFIRMED=true` é o último passo.
-4. Importar pelo menos duas datas para ranking diário e duas semanas para
-   ranking semanal; comparar contagens com o cadastro do provedor e amostras
-   de fechamentos, liquidez e eventos corporativos.
-5. Fazer uma execução sem destinatário, checar ranking e deduplicação,
-   depois um envio de teste a um chat administrativo controlado.
-
-O workflow roda às 02h de Brasília após o pregão e sábado às 09h para o
-resumo semanal. O resumo é limitado a duas altas e duas quedas por classe.
-Os filtros iniciais são R$ 1 de preço, R$ 100 mil de volume financeiro e 10
-negócios; os três são editáveis na Central de Controle, junto com os limites
-de variação e a quantidade por direção. O fluxo anterior é suspenso quando a fonte
-ampla é habilitada para não duplicar notificações.
-
-Critério de homologação: catálogo completo de cada classe, carga do dia
-validada, sequência histórica suficiente, comparativo sem eventos artificiais,
-ranking reprodutível e alertas deduplicados. A Carteira permanece com seu
-próprio universo; distribuição a usuários exige vínculo seguro de Telegram.
+O uso da brapi está sujeito aos termos de uso e às limitações da fonte; a
+entrega ampla aqui é restrita ao administrador.
