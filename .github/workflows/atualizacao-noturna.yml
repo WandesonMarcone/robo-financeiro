@@ -78,7 +78,7 @@ jobs:
           python -m scripts.coletar_etfs_bdrs --tipo ETF --limite 60 --sem-notificacoes
           python -m scripts.coletar_etfs_bdrs --tipo BDR --limite 60 --sem-notificacoes
       - name: Alertas diários de mercado
-        if: vars.MARKET_EOD_LICENSE_CONFIRMED != 'true'
+        if: vars.MARKET_BRAPI_ENABLED != 'true'
         run: python -m scripts.alertas_movimento --periodo diario
       - name: Notificar conclusão parcial
         if: success() && steps.atualizacao.outputs.status == 'parcial'
