@@ -71,7 +71,10 @@ def verificar_cobertura(ativos, anterior, minimos):
         raise ValueError(f"universo abaixo do mínimo: {contagens}")
     if anterior:
         for classe in CLASSES:
-            antes = {ticker for tipo, ticker in anterior if tipo == classe}
+            # O primeiro lote legado da brapi continha tickers fracionários.
+            # A comparação de continuidade usa apenas os códigos regulares.
+            antes = {ticker for tipo, ticker in anterior if tipo == classe
+                     and not (classe == "ACAO" and ticker.endswith("F"))}
             agora = {ticker for tipo, ticker in ativos if tipo == classe}
             faltantes = antes - agora
             if len(faltantes) > max(1, len(antes) // 20):
