@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections import Counter
 from datetime import timedelta
 
-from sqlalchemy import text
+from sqlalchemy import inspect, text
 
 
 def _buscar_indicadores_fii_fundamentus(tickers):
@@ -101,9 +101,19 @@ def filtrar_por_oportunidade(sessao, eventos, referencia):
     if not eventos:
         return [], {"aprovados": 0, "reprovados": 0, "sem_dados": 0}
     inicio = referencia - timedelta(days=7)
-    acoes = sessao.execute(text("""
+    colunas_triagem = {
+        coluna["name"] for coluna in inspect(sessao.get_bind()).get_columns(
+            "oportunidades_triagem"
+        )
+    }
+    campos_detalhe = (
+        "criterios,motivos"
+        if {"criterios", "motivos"}.issubset(colunas_triagem)
+        else "NULL AS criterios,NULL AS motivos"
+    )
+    acoes = sessao.execute(text(f"""
         SELECT ticker,elegivel,criterios,motivos FROM (
-            SELECT ticker,elegivel,criterios,motivos,ROW_NUMBER() OVER
+            SELECT ticker,elegivel,{campos_detalhe},ROW_NUMBER() OVER
                 (PARTITION BY ticker ORDER BY referencia_em DESC, criado_em DESC) AS pos
             FROM oportunidades_triagem
             WHERE classe='ACAO' AND fonte='TRIAGEM_MERCADO'
