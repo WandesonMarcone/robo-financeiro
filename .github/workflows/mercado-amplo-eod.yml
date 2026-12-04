@@ -28,10 +28,8 @@ jobs:
     timeout-minutes: 25
     env:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
-      MARKET_EOD_URL: ${{ secrets.MARKET_EOD_URL }}
-      MARKET_EOD_TOKEN: ${{ secrets.MARKET_EOD_TOKEN }}
-      MARKET_EOD_SOURCE: ${{ vars.MARKET_EOD_SOURCE }}
-      MARKET_EOD_LICENSE_CONFIRMED: ${{ vars.MARKET_EOD_LICENSE_CONFIRMED }}
+      BRAPI_TOKEN: ${{ secrets.BRAPI_TOKEN }}
+      MARKET_BRAPI_ENABLED: ${{ vars.MARKET_BRAPI_ENABLED }}
       MARKET_MIN_ACAO: ${{ vars.MARKET_MIN_ACAO }}
       MARKET_MIN_FII: ${{ vars.MARKET_MIN_FII }}
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -45,11 +43,11 @@ jobs:
       - name: Validar fonte configurada
         id: fonte
         run: |
-          if [[ "$MARKET_EOD_LICENSE_CONFIRMED" == true && -n "$MARKET_EOD_URL" ]]; then
+          if [[ "$MARKET_BRAPI_ENABLED" == true && -n "$BRAPI_TOKEN" ]]; then
             echo 'pronta=true' >> "$GITHUB_OUTPUT"
           else
             echo 'pronta=false' >> "$GITHUB_OUTPUT"
-            echo '⚠️ Mercado amplo inativo: fonte autorizada ainda não configurada.' >> "$GITHUB_STEP_SUMMARY"
+            echo '⚠️ Mercado amplo inativo: brapi ainda não homologada/ativada.' >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Importar fechamento e gerar ranking diário
         if: steps.fonte.outputs.pronta == 'true' && (github.event.schedule == '0 5 * * 2-6' || (github.event_name == 'workflow_dispatch' && inputs.modo == 'importar'))
