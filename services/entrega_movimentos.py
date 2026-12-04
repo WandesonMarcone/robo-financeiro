@@ -50,7 +50,7 @@ def mensagem_semanal(eventos):
 def mensagem_mercado_amplo(eventos, periodo, referencia):
     titulo = "resumo semanal" if periodo == "semanal" else "pregão"
     linhas = [f"📊 Mercado em foco — {titulo}", f"Referência: {referencia:%d/%m/%Y}",
-              "", "Ativos que atingiram os limites configurados:"]
+              "", "Variações que atingiram os limites e passaram na triagem de oportunidades:"]
     for classe, nome in (("ACAO", "Ações"), ("FII", "Fundos imobiliários")):
         itens = [e for e in eventos if e["classe"] == classe]
         if itens:
