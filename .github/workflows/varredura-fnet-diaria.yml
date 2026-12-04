@@ -16,6 +16,15 @@ on:
         options:
           - descobrir
           - processar
+      classes:
+        description: Classes incluídas na descoberta manual
+        required: true
+        type: choice
+        default: ambos
+        options:
+          - ambos
+          - acoes
+          - fiis
 
 permissions:
   contents: read
@@ -36,14 +45,19 @@ jobs:
       - name: Instalar dependências
         run: pip install -r requirements.txt
 
-      - name: Descobrir documentos atuais de FIIs e ações
-        id: descobrir
-        if: github.event.schedule == '30 11 * * 1-5' || (github.event_name == 'workflow_dispatch' && inputs.modo == 'descobrir')
+      - name: Descobrir documentos atuais de FIIs
+        id: descobrir_fiis
+        if: github.event.schedule == '30 11 * * 1-5' || (github.event_name == 'workflow_dispatch' && inputs.modo == 'descobrir' && (inputs.classes == 'ambos' || inputs.classes == 'fiis'))
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-        run: |
-          python -m scripts.varredura_fnet_diaria
-          python -m scripts.varredura_docs_acoes_trimestral
+        run: python -m scripts.varredura_fnet_diaria
+
+      - name: Descobrir documentos atuais de ações
+        id: descobrir_acoes
+        if: github.event.schedule == '30 11 * * 1-5' || (github.event_name == 'workflow_dispatch' && inputs.modo == 'descobrir' && (inputs.classes == 'ambos' || inputs.classes == 'acoes'))
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: python -m scripts.varredura_docs_acoes_trimestral
 
       - name: Criar credenciais Google
         if: github.event.schedule == '30 23 * * 1-5' || (github.event_name == 'workflow_dispatch' && inputs.modo == 'processar')
@@ -87,5 +101,5 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_ADMIN_ID: ${{ secrets.TELEGRAM_ADMIN_ID }}
-          ETAPA_FALHA: ${{ steps.descobrir.outcome == 'failure' && 'descoberta de novos documentos' || steps.processar.outcome == 'failure' && 'processamento de documentos pendentes' || 'preparação do workflow documental' }}
+          ETAPA_FALHA: ${{ (steps.descobrir_fiis.outcome == 'failure' || steps.descobrir_acoes.outcome == 'failure') && 'descoberta de novos documentos' || steps.processar.outcome == 'failure' && 'processamento de documentos pendentes' || 'preparação do workflow documental' }}
         run: python -m scripts.notificar_falha_workflow
