@@ -69,3 +69,8 @@ semana curta não haverá resumo amplo para os ativos sem cobertura.
 
 O uso da brapi está sujeito aos termos de uso e às limitações da fonte; a
 entrega ampla aqui é restrita ao administrador.
+
+
+### Cobertura adicional de FIIs
+
+Quando um FII do mercado amplo ainda não possui snapshot recente no Neon, o filtro consulta uma única tabela pública do Fundamentus para obter P/VP, DY, liquidez e vacância. A consulta é feita por lote, sem chamadas individuais e sem consumir a quota da brapi. Se a fonte estiver indisponível ou faltar qualquer indicador obrigatório, o ativo permanece sem avaliação e não é enviado.
