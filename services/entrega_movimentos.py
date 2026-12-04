@@ -150,7 +150,7 @@ def entregar(sessao, chaves, destino, mensagem, enviar=enviar_telegram):
     return True
 
 
-def executar(periodo="diario", sessao=None, destino=None, enviar=enviar_telegram):
+def executar(periodo="diario", sessao=None, destino=None, enviar=enviar_telegram, classes=None):
     """Usa apenas o administrador até haver vínculo comprovado Supabase/Telegram."""
     if periodo not in {"diario", "semanal"}:
         raise ValueError("período inválido")
@@ -160,11 +160,13 @@ def executar(periodo="diario", sessao=None, destino=None, enviar=enviar_telegram
         sessao = SessionDB()
     try:
         config = obter_configuracao_alertas(sessao)
-        eventos = calcular_alertas(sessao, config, periodo)
+        eventos = calcular_alertas(sessao, config, periodo, classes=classes)
         if periodo == "semanal":
             eventos = selecionar_resumo_semanal(eventos, config["global"]["weekly_top_n"])
         registrar_eventos(sessao, eventos)
-        destino = destino or os.environ.get("TELEGRAM_ADMIN_ID")
+        if not destino:
+            from config import TELEGRAM_ADMIN_ID
+            destino = os.environ.get("TELEGRAM_ADMIN_ID", "").strip() or TELEGRAM_ADMIN_ID
         if not destino or not config["global"]["admin_all_market"]:
             return {"eventos":len(eventos),"enviados":0}
         if periodo == "semanal":
