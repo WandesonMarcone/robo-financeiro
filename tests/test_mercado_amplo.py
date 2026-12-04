@@ -4,7 +4,8 @@ from decimal import Decimal
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from scripts.mercado_amplo_eod import importar, carregar_cotacoes, reservar_consulta
+from scripts.mercado_amplo_eod import importar, carregar_cotacoes, reservar_consulta, destino_administrativo
+from unittest.mock import patch
 from services.configuracoes_alertas import normalizar_configuracao
 from services.mercado_amplo import calcular_ranking, verificar_cobertura
 
@@ -80,6 +81,11 @@ class MercadoAmploTest(unittest.TestCase):
                 reservar_consulta(sessao, self.ref, self.ref)
             self.assertEqual(sessao.execute(__import__('sqlalchemy').text(
                 'SELECT tentativas FROM mercado_consultas_brapi')).scalar(), 2)
+
+    def test_destino_admin_nao_some_quando_secret_vazio(self):
+        with patch.dict('os.environ', {'TELEGRAM_ADMIN_ID': ''}):
+            from config import TELEGRAM_ADMIN_ID
+            self.assertEqual(destino_administrativo(), TELEGRAM_ADMIN_ID)
 
 
 if __name__ == '__main__':
