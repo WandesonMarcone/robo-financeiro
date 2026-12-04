@@ -49,9 +49,12 @@ def importar(sessao, ativos, cotacoes, referencia, fonte, minimos):
 
 
 def reservar_consulta(sessao, hoje, referencia):
-    """Limita falhas/reexecuções a duas cargas/dia e sessenta no mês."""
+    """Serializa a reserva e limita a duas tentativas/dia e sessenta no mês."""
     if referencia > hoje or (hoje - referencia).days > 4:
         raise ValueError("consulta fora da janela recente de pregão")
+    # Evita que duas execuções simultâneas leiam o mesmo contador e excedam
+    # a cota local antes da chamada remota.
+    sessao.execute(text("SELECT pg_advisory_xact_lock(hashtext('brapi_mercado_amplo_consultas'))"))
     inicio = hoje.replace(day=1)
     total = sessao.execute(text("SELECT COALESCE(SUM(tentativas),0) FROM mercado_consultas_brapi WHERE dia>=:inicio AND dia<=:hoje"),
                            {"inicio": inicio, "hoje": hoje}).scalar()
@@ -101,6 +104,8 @@ def executar_ranking(sessao, periodo, referencia, *, enviar=None, destino=None):
         top_n=None)
     registrar_eventos(sessao, eventos)
     qualificados, triagem = filtrar_por_oportunidade(sessao, eventos, referencia)
+    # A auditoria inclui também os ativos sem fundamentos, que não entram no envio.
+    sessao.commit()
     enviados = 0
     if qualificados and enviar and destino and config["global"]["admin_all_market"]:
         enviados = entregar_movimentos_amplos(sessao, qualificados, destino, periodo, referencia, enviar)
