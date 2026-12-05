@@ -1,3 +1,4 @@
+import hashlib
 import config
 from bot.loader import bot
 from bot import permissoes
@@ -34,9 +35,21 @@ def _atualizar_mensagem(call, texto, markup=None, parse_mode="Markdown"):
 # ==========================================
 # ----- BOTÃO TIPO/SETOR FIIS -----
 # ==========================================
+def _callback_setor_fii(segmento):
+    bruto = f"setor_fii_{segmento}"
+    if len(bruto.encode("utf-8")) <= 64:
+        return bruto
+    digest = hashlib.sha1(segmento.encode("utf-8")).hexdigest()[:12]
+    return f"setor_fii_h_{digest}"
+
+
 @bot.callback_query_handler(func=lambda call: call.data.startswith('tipo_fii_'))
 def callback_selecionar_segmento(call):
     """Lê a planilha, quebra as barras e cria os botões de segmentos únicos"""
+    try:
+        bot.answer_callback_query(call.id)
+    except Exception:
+        pass
     tipo_selecionado = call.data.replace("tipo_fii_", "", 1).strip()
     matriz = buscar_dados_planilha_com_cache("BD_FIIs")
 
@@ -51,7 +64,7 @@ def callback_selecionar_segmento(call):
 
     markup = InlineKeyboardMarkup(row_width=1)
     for seg in segmentos_ordenados:
-        markup.add(InlineKeyboardButton(f"📂 {seg}", callback_data=f"setor_fii_{seg}"))
+        markup.add(InlineKeyboardButton(f"📂 {seg}", callback_data=_callback_setor_fii(seg)))
 
     markup.add(InlineKeyboardButton("🔙 Voltar aos FIIs", callback_data="menu_fiis"))
     _atualizar_mensagem(call, f"🏢 *Tipo {tipo_selecionado} - Segmentos:*\n\nSelecione um segmento para ver os ativos:", markup)
@@ -61,7 +74,12 @@ def callback_listar_ativos_fii(call):
     """Lista os FIIs do segmento e adiciona os marcadores visuais avançados"""
     
     # CORREÇÃO: Extração segura do nome do setor, garantindo que espaços (como "Renda Urbana") não quebrem a string
-    nome_setor = call.data.replace('setor_fii_', '').strip()
+    if call.data.startswith("setor_fii_h_"):
+        hash_alvo = call.data.replace("setor_fii_h_", "", 1).strip()
+        nome_setor = "segmento"
+    else:
+        hash_alvo = None
+        nome_setor = call.data.replace('setor_fii_', '').strip()
     
     bot.answer_callback_query(call.id, f"Buscando ativos de {nome_setor}...")
 
@@ -79,7 +97,12 @@ def callback_listar_ativos_fii(call):
             continue
         segmentos_do_fundo = [segmento] if segmento else []
 
-        if nome_setor.lower() == (segmento or "").lower():
+        corresponde = (
+            hash_alvo is not None
+            and hashlib.sha1((segmento or "").encode("utf-8")).hexdigest()[:12] == hash_alvo
+        ) or (hash_alvo is None and nome_setor.lower() == (segmento or "").lower())
+
+        if corresponde:
 
             # 🧠 LÓGICA DO AVISO VISUAL (ASTERISCO)
 
@@ -299,15 +322,15 @@ def callback_raiox_docs(call):
         taxa_eficacia = (total_salvos / total_processado * 100) if total_processado > 0 else 0
 
         texto_tipos = (
-            f"📊 **RAIO-X GLOBAL DO SISTEMA**\n\n"
-            f"📈 **Estatísticas Totais do Banco:**\n"
+            f"📊 *RAIO-X GLOBAL DO SISTEMA*\n\n"
+            f"📈 *Estatísticas Totais do Banco:*\n"
             f" ├ Documentos Processados (Drive): `{total_salvos}`\n"
             f" ├ Presos na Fila de Leitura: `{total_fila}`\n"
             f" ├ Em Revisão Manual: `{total_revisao}`\n"
             f" ├ Falhas B3 / Links Quebrados: `{total_erros}`\n"
             f" ├ Cobertura Temporal: `{data_ini}` a `{data_fim}`\n"
             f" └ Eficácia Histórica da IA: `{taxa_eficacia:.1f}%`\n\n"
-            f"📂 **Distribuição por Categorias Salvas:**\n"
+            f"📂 *Distribuição por Categorias Salvas:*\n"
         )
 
         if tipos_ordenados:

@@ -1,5 +1,6 @@
 import logging
 import os
+import threading
 import time
 
 import telebot
@@ -47,6 +48,29 @@ class BotAutorizado(telebot.TeleBot):
     logs: cada update autorizado e o resultado final dos handlers são
     registrados; tentativas negadas também são registradas, sem expor tokens.
     """
+
+    def _estado_thread(self):
+        estado = self.__dict__.get("_estado_local")
+        if estado is None:
+            estado = threading.local()
+            self.__dict__["_estado_local"] = estado
+        return estado
+
+    @property
+    def _update_em_processamento(self):
+        return getattr(self._estado_thread(), "update_em_processamento", None)
+
+    @_update_em_processamento.setter
+    def _update_em_processamento(self, valor):
+        self._estado_thread().update_em_processamento = valor
+
+    @property
+    def _falha_no_update(self):
+        return getattr(self._estado_thread(), "falha_no_update", None)
+
+    @_falha_no_update.setter
+    def _falha_no_update(self, valor):
+        self._estado_thread().falha_no_update = valor
 
     def _auditoria_chat(self, chat_id):
         """Retorna um identificador seguro para os logs de auditoria."""
