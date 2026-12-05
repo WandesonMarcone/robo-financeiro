@@ -19,6 +19,40 @@ from services.taxonomia_fiis_automatica import corrigir_taxonomia_fiis
 LIMITE_POR_CLASSE = 20
 
 
+def reabrir_falhas_fnet_transitorias(session=None):
+    """Recoloca na fila somente downloads FNET recuperáveis e identificados."""
+    propria = session is None
+    session = session or SessionDB()
+    try:
+        consulta = session.query(DocumentosQualitativos).filter(
+            DocumentosQualitativos.status_processamento == "ERRO_DOWNLOAD",
+            DocumentosQualitativos.id_b3.isnot(None),
+            DocumentosQualitativos.id_b3 != "",
+            or_(
+                DocumentosQualitativos.log_erro == "TooManyRedirects",
+                DocumentosQualitativos.log_erro == "ConnectionError",
+                DocumentosQualitativos.log_erro == "ReadTimeout",
+                DocumentosQualitativos.log_erro.like("HTTP_5%"),
+            ),
+        )
+        quantidade = consulta.update(
+            {
+                DocumentosQualitativos.status_processamento: "PENDENTE",
+                DocumentosQualitativos.log_erro: None,
+            },
+            synchronize_session=False,
+        )
+        if quantidade:
+            session.commit()
+        return quantidade
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        if propria:
+            session.close()
+
+
 def arquivar_fora_da_janela(referencia=None, session=None):
     """Retira da fila ativa o histórico anterior ao escopo atual do projeto."""
     referencia = referencia or date.today()
@@ -102,11 +136,13 @@ def main(arquivo_resultado=None):
     )
     try:
         fora_janela = arquivar_fora_da_janela()
+        reabertos_fnet = reabrir_falhas_fnet_transitorias()
         resultados_reclassificados = reclassificar_apresentacoes_resultados_acoes()
         fii = rotina_processar_pendentes(limite=LIMITE_POR_CLASSE)
         acoes = rotina_processar_acoes(limite=LIMITE_POR_CLASSE)
         detalhes = {
             "fora_janela": fora_janela,
+            "reabertos_fnet": reabertos_fnet,
             "resultados_reclassificados": resultados_reclassificados,
             "fii": _detalhes(fii),
             "acoes": _detalhes(acoes),
@@ -142,6 +178,7 @@ def main(arquivo_resultado=None):
             f"setores corrigidos={taxonomia.get('quantidade_corrigida', 0)}, "
             f"resultados reclassificados={resultados_reclassificados}, "
             f"histórico fora da janela={fora_janela['fiis'] + fora_janela['acoes']}, "
+            f"downloads FNET reabertos={reabertos_fnet}, "
             f"aguardando fonte FNET={detalhes['fii']['sem_fonte']}, "
             f"adiados pela CVM={detalhes['acoes']['adiados']}, "
             f"erros={detalhes['fii']['erros'] + detalhes['acoes']['erros']}. "
