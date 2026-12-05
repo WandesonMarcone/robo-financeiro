@@ -134,13 +134,28 @@ def disparar_alertas(msg, tickers=None, tipo=None, chat_id=None):
     audiencia = ("ADMINISTRADOR" if str(destino) == str(config.TELEGRAM_ADMIN_ID)
                  else "USUARIO")
     categoria = str(tipo or "MERCADO").strip().upper()
+    token = (getattr(config, "TELEGRAM_BOT_TOKEN", None) or "").strip()
+    if not token:
+        registrar_notificacao("MOVIMENTACAO_" + categoria, ticker=ticker,
+                              destinatario=destino, resumo=str(msg), enviada=False,
+                              erro="TELEGRAM_BOT_TOKEN_AUSENTE", audiencia=audiencia)
+        print("⚠️ [Telegram] TELEGRAM_BOT_TOKEN ausente; alerta não enviado.")
+        return False
     try:
-        bot = telebot.TeleBot(config.TELEGRAM_BOT_TOKEN)
+        from bot.loader import bot
         kwargs = {"parse_mode": "Markdown"}
         markup = montar_markup_painel(tickers, tipo)
         if markup is not None:
             kwargs["reply_markup"] = markup
-        bot.send_message(destino, msg, **kwargs)
+        try:
+            bot.send_message(destino, msg, **kwargs)
+        except Exception as erro_md:
+            texto_erro = str(erro_md).lower()
+            if "can't parse entities" in texto_erro or "can't find end of the entity" in texto_erro:
+                kwargs.pop("parse_mode", None)
+                bot.send_message(destino, msg, **kwargs)
+            else:
+                raise
     except Exception as erro:
         registrar_notificacao("MOVIMENTACAO_" + categoria, ticker=ticker,
                               destinatario=destino, resumo=str(msg), enviada=False,
