@@ -1,4 +1,7 @@
+import base64
+import binascii
 import logging
+import re
 
 import requests
 import time
@@ -9,6 +12,20 @@ logger = logging.getLogger(__name__)
 
 def _eh_pdf(conteudo):
     return bool(conteudo) and conteudo.lstrip().startswith(b"%PDF")
+
+
+def _normalizar_documento(conteudo):
+    """Aceita PDF bruto ou o PDF em base64 devolvido pela FNET."""
+    bruto = bytes(conteudo or b"").strip()
+    if _eh_pdf(bruto):
+        return bruto
+    if not bruto or not re.fullmatch(rb"[A-Za-z0-9+/=\r\n\t ]+", bruto):
+        return None
+    try:
+        decodificado = base64.b64decode(bruto, validate=False)
+    except (binascii.Error, ValueError):
+        return None
+    return decodificado if _eh_pdf(decodificado) else None
 
 
 class FnetDownloader:
@@ -28,30 +45,45 @@ class FnetDownloader:
         except Exception:
             pass
 
+    def _requisitar_documento(self, id_documento, *, stream=False):
+        params = {"id": id_documento}
+        try:
+            return self.session.get(
+                self.url_download, params=params, headers=self.headers,
+                timeout=(10, 45), stream=stream,
+            )
+        except requests.TooManyRedirects:
+            # Cookies antigos da FNET podem criar um ciclo entre páginas públicas.
+            # O download em uma sessão limpa é público e não precisa de login.
+            self.session.cookies.clear()
+            headers = dict(self.headers)
+            headers["Accept"] = "application/pdf,application/octet-stream,*/*;q=0.8"
+            return requests.get(
+                self.url_download, params=params, headers=headers,
+                timeout=(10, 45), stream=stream,
+            )
+
     def baixar_pdf(self, id_documento, max_bytes=None):
         self.ultimo_erro = None
-        if not self.session.cookies:
-            self.iniciar_sessao()
-        params = {'id': id_documento}
         try:
-            res = self.session.get(
-                self.url_download,
-                params=params,
-                headers=self.headers,
-                timeout=15,
-                stream=bool(max_bytes),
+            res = self._requisitar_documento(
+                id_documento, stream=bool(max_bytes)
             )
             res.raise_for_status()
             tipo = (res.headers.get("Content-Type") or "").lower()
             if "html" in tipo or "json" in tipo:
                 self.ultimo_erro = "RESPOSTA_INVALIDA"
-                logger.warning("FNET documento %s: resposta HTML/JSON em vez de PDF", id_documento)
+                logger.warning(
+                    "FNET documento %s: resposta HTML/JSON em vez de PDF",
+                    id_documento,
+                )
                 res.close()
                 return None
             if max_bytes:
                 limite = int(max_bytes)
                 tamanho = res.headers.get("Content-Length")
-                if tamanho and str(tamanho).isdigit() and int(tamanho) > limite:
+                # Base64 pode ser cerca de 4/3 maior que o PDF decodificado.
+                if tamanho and str(tamanho).isdigit() and int(tamanho) > limite * 2:
                     self.ultimo_erro = "LIMITE_TAMANHO"
                     res.close()
                     return None
@@ -61,23 +93,27 @@ class FnetDownloader:
                     if not pedaco:
                         continue
                     total += len(pedaco)
-                    if total > limite:
+                    if total > limite * 2:
                         self.ultimo_erro = "LIMITE_TAMANHO"
                         res.close()
                         return None
                     partes.append(pedaco)
                 conteudo = b"".join(partes)
                 res.close()
-                if _eh_pdf(conteudo):
-                    return conteudo
+            else:
+                conteudo = res.content
+            documento = _normalizar_documento(conteudo)
+            if not documento:
                 self.ultimo_erro = "FORMATO_NAO_PDF"
+                logger.warning(
+                    "FNET documento %s: conteúdo não é PDF bruto nem base64",
+                    id_documento,
+                )
                 return None
-            conteudo = res.content
-            if not _eh_pdf(conteudo):
-                self.ultimo_erro = "FORMATO_NAO_PDF"
-                logger.warning("FNET documento %s: conteúdo sem assinatura PDF", id_documento)
+            if max_bytes and len(documento) > int(max_bytes):
+                self.ultimo_erro = "LIMITE_TAMANHO"
                 return None
-            return conteudo
+            return documento
         except requests.HTTPError as exc:
             status = exc.response.status_code if exc.response is not None else None
             self.ultimo_erro = f"HTTP_{status or 'DESCONHECIDO'}"
