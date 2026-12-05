@@ -225,8 +225,23 @@ def _enviar_mensagem_telegram(chat_id, mensagem, teclado=None, parse_mode=None):
     try:
         resposta = requests.post(url, data=payload, timeout=15)
         if resposta.status_code != 200:
+            descricao = ""
+            try:
+                descricao = str(resposta.json().get("description") or "")
+            except Exception:
+                descricao = ""
+            if parse_mode and resposta.status_code == 400 and (
+                "can't parse entities" in descricao.lower()
+                or "can't find end of the entity" in descricao.lower()
+            ):
+                payload_sem_md = {k: v for k, v in payload.items() if k != "parse_mode"}
+                resposta_retry = requests.post(url, data=payload_sem_md, timeout=15)
+                if resposta_retry.status_code == 200:
+                    return True
             logger.warning(
-                "Telegram recusou mensagem (status %s).", resposta.status_code
+                "Telegram recusou mensagem (status %s%s).",
+                resposta.status_code,
+                f": {descricao}" if descricao else "",
             )
             return False
         return True
@@ -328,9 +343,15 @@ def _enviar_foto_telegram(chat_id, ticker, foto, legenda, teclado=None, parse_mo
             url, data=payload, files=arquivos, timeout=15
         )
         if resposta.status_code != 200:
+            descricao = ""
+            try:
+                descricao = str(resposta.json().get("description") or "")
+            except Exception:
+                descricao = ""
             logger.warning(
-                "Telegram recusou foto (status %s); usando fallback textual.",
+                "Telegram recusou foto (status %s%s); usando fallback textual.",
                 resposta.status_code,
+                f": {descricao}" if descricao else "",
             )
             if str(foto).startswith(("http://", "https://")):
                 registrar_falha_logo(

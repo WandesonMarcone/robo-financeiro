@@ -6,7 +6,7 @@ JSON_KEY = 'credenciais.json'
 
 # --- CONFIGURAÇÕES ---
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN") 
-TELEGRAM_CHAT_ID = "8867098987"
+TELEGRAM_CHAT_ID = (os.environ.get("TELEGRAM_CHAT_ID") or "8867098987").strip()
 
 # --- CONTROLE DE USUÁRIOS E PERMISSÕES (FASE 2) ---
 # Papéis disponíveis no sistema.

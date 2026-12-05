@@ -1,4 +1,5 @@
 import hashlib
+import hmac
 import logging
 import os
 import sys
@@ -83,20 +84,41 @@ CAMINHO_WEBHOOK = _caminho_webhook()
 
 @app.route(CAMINHO_WEBHOOK, methods=['POST'])
 def webhook_handler():
-    if request.headers.get('content-type') == 'application/json':
-        json_string = request.get_data().decode('utf-8')
-        update = telebot.types.Update.de_json(json_string)
+    segredo_webhook = (os.environ.get("TELEGRAM_WEBHOOK_SECRET") or "").strip()
+    if segredo_webhook:
+        cabecalho_segredo = request.headers.get("X-Telegram-Bot-Api-Secret-Token") or ""
+        if not hmac.compare_digest(cabecalho_segredo, segredo_webhook):
+            logger.warning("TELEGRAM - webhook rejeitado (secret token invalido).")
+            return "Erro", 403
+
+    content_type = (request.content_type or "").split(";")[0].strip().lower()
+    if request.is_json or content_type == "application/json":
+        json_string = request.get_data(as_text=True)
+        try:
+            update = telebot.types.Update.de_json(json_string)
+        except Exception:
+            logger.exception("TELEGRAM - payload JSON invalido recebido no webhook.")
+            return "OK", 200
+
+        if update is None:
+            logger.warning("TELEGRAM - update vazio ou invalido ignorado no webhook.")
+            return "OK", 200
 
         chat_id = None
-        if update.message:
+        if getattr(update, "message", None):
             chat_id = update.message.chat.id
-        elif update.callback_query and update.callback_query.message:
+        elif getattr(update, "edited_message", None):
+            chat_id = update.edited_message.chat.id
+        elif getattr(update, "callback_query", None) and update.callback_query.message:
             chat_id = update.callback_query.message.chat.id
         if chat_id is not None:
             logger.info("TELEGRAM DIAGNOSTICO - chat_id recebido: %s", chat_id)
 
-        # CORREÇÃO: Usamos tele_bot para processar as mensagens, e não a pasta 'bot'
-        tele_bot.process_new_updates([update])
+        try:
+            # CORREÇÃO: Usamos tele_bot para processar as mensagens, e não a pasta 'bot'
+            tele_bot.process_new_updates([update])
+        except Exception:
+            logger.exception("TELEGRAM - erro nao tratado ao processar update no webhook.")
 
         return "OK", 200
     return "Erro", 403
@@ -144,10 +166,25 @@ def configurar_webhook():
     """Registra o webhook do Telegram. O token nunca é exposto em log."""
     base = (os.environ.get("WEBHOOK_BASE_URL") or URL_WEBHOOK_PADRAO).rstrip("/")
     nova_url = f"{base}{CAMINHO_WEBHOOK}"
-    tele_bot.remove_webhook()
-    time.sleep(1)
-    tele_bot.set_webhook(url=nova_url)
-    logger.info("Webhook configurado em caminho opaco no domínio %s", base)
+    segredo = (os.environ.get("TELEGRAM_WEBHOOK_SECRET") or "").strip() or None
+    try:
+        info = tele_bot.get_webhook_info()
+        if getattr(info, "url", None) == nova_url:
+            logger.info("Webhook ja configurado no domínio %s; mantendo registro atual.", base)
+            return
+    except Exception as exc:
+        logger.warning("TELEGRAM - nao foi possivel consultar webhook atual (%s).", type(exc).__name__)
+
+    try:
+        tele_bot.remove_webhook()
+        time.sleep(1)
+        kwargs_webhook = {"url": nova_url}
+        if segredo:
+            kwargs_webhook["secret_token"] = segredo
+        tele_bot.set_webhook(**kwargs_webhook)
+        logger.info("Webhook configurado em caminho opaco no domínio %s", base)
+    except Exception as exc:
+        logger.exception("TELEGRAM - falha ao configurar webhook (%s).", type(exc).__name__)
 
 
 def _em_teste():
