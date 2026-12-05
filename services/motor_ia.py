@@ -2,6 +2,7 @@ import json
 import os
 import config
 from bot.loader import bot
+from bot.telegram_utils import escapar_markdown
 from modules.leitor_pdf import extrair_texto_com_paginas # Importa a ferramenta de PDF
 
 def processar_relatorio_com_ia(url_pdf, ticker):
@@ -43,25 +44,37 @@ def processar_relatorio_com_ia(url_pdf, ticker):
         # Converte a resposta da IA em um dicionário Python
         dados_analise = json.loads(resposta_ia)
 
-        # Monta a mensagem elegante para o Telegram
+        # Monta a mensagem elegante para o Telegram (Markdown legado usa *negrito*)
+        ticker_esc = escapar_markdown(ticker)
+        resumo_esc = escapar_markdown(dados_analise.get("resumo", ""))
+        inquilinos_esc = escapar_markdown(dados_analise.get("inquilinos", ""))
+        pagina_esc = escapar_markdown(dados_analise.get("pagina_fotos", ""))
+        url_segura = str(url_pdf or "").replace(")", "%29")
         mensagem = f"""
-🚨 **Relatório Gerencial Analisado: {ticker}**
+🚨 *Relatório Gerencial Analisado: {ticker_esc}*
 
-📝 **Resumo Inteligente:**
-{dados_analise['resumo']}
+📝 *Resumo Inteligente:*
+{resumo_esc}
 
-🏢 **Inquilinos/Portfólio:**
-{dados_analise['inquilinos']}
+🏢 *Inquilinos/Portfólio:*
+{inquilinos_esc}
 
-📸 **Destaque Visual:**
-As fotos e detalhes físicos dos imóveis estão na **página {dados_analise['pagina_fotos']}**.
-🔗 [Abrir PDF Original Completo]({url_pdf})
+📸 *Destaque Visual:*
+As fotos e detalhes físicos dos imóveis estão na *página {pagina_esc}*.
+🔗 [Abrir PDF Original Completo]({url_segura})
 
-⚙️ *Pronto para gerar a arte do post no sistema!*
-        """
+⚙️ _Pronto para gerar a arte do post no sistema!_
+        """.strip()
 
-        # Envia para o seu canal/chat configurado no Telegram
-        bot.send_message(config.TELEGRAM_CHAT_ID, mensagem, parse_mode="Markdown")
+        # Envia para o seu canal/chat configurado no Telegram com fallback sem parse_mode
+        try:
+            bot.send_message(config.TELEGRAM_CHAT_ID, mensagem, parse_mode="Markdown")
+        except Exception as erro_md:
+            texto_erro = str(erro_md).lower()
+            if "can't parse entities" in texto_erro or "can't find end of the entity" in texto_erro:
+                bot.send_message(config.TELEGRAM_CHAT_ID, mensagem)
+            else:
+                raise
         print(f"✅ [IA] Análise de {ticker} enviada com sucesso para o Telegram!")
 
     except Exception as e:

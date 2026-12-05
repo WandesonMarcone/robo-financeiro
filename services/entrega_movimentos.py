@@ -115,14 +115,30 @@ def entregar_movimentos_amplos(sessao, eventos, destino, periodo, referencia, en
 
 
 def enviar_telegram(destino, mensagem):
-    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    import config
+    token = (
+        os.environ.get("TELEGRAM_BOT_TOKEN")
+        or getattr(config, "TELEGRAM_BOT_TOKEN", "")
+        or ""
+    ).strip()
     if not token or not destino:
         raise RuntimeError("Telegram administrativo não configurado")
     dados = urllib.parse.urlencode({"chat_id": destino, "text": mensagem}).encode()
     req = urllib.request.Request(f"https://api.telegram.org/bot{token}/sendMessage", data=dados, method="POST")
-    with urllib.request.urlopen(req, timeout=15) as response:
-        if response.status != 200:
-            raise RuntimeError(f"Telegram HTTP {response.status}")
+    try:
+        with urllib.request.urlopen(req, timeout=15) as response:
+            if response.status != 200:
+                raise RuntimeError(f"Telegram HTTP {response.status}")
+    except urllib.error.HTTPError as exc:
+        descricao = ""
+        try:
+            corpo = exc.read().decode("utf-8", errors="ignore")
+            descricao = str(json.loads(corpo).get("description") or "")
+        except Exception:
+            descricao = ""
+        raise RuntimeError(
+            f"Telegram HTTP {exc.code}{f': {descricao}' if descricao else ''}"
+        ) from None
 
 
 def registrar_eventos(sessao, eventos):
