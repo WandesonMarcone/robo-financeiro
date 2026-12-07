@@ -11,16 +11,21 @@ from unittest import mock
 
 from services.extracao_gerencial_fiis import (
     AVISO_PAPEL,
+    AVISO_SEM_DADO,
+    STATUS_CHECAGEM_UNICA,
     STATUS_CONCORDANTE,
     STATUS_DIVERGENTE,
     STATUS_FUNDO_PAPEL,
     aplicar_aviso_fundo_papel,
     aplicar_extracao_planilha,
+    comparar_alavancagem,
     comparar_extracoes,
     eh_fundo_papel,
+    extrair_alavancagem_dupla,
     extrair_dados_gerencial_dupla,
     formatar_para_planilha,
     ja_tem_extracao,
+    montar_prompt_alavancagem,
     processar_extracao_gerencial,
     tipo_fundo_da_planilha,
     validar_extracao,
@@ -38,6 +43,12 @@ TEXTO_GARE11 = (
 TEXTO_MXRF11 = (
     "Relatório Gerencial MXRF11 outubro de 2026. Fundo imobiliário de papel: "
     "CRIs 73,5% da carteira. Prazo médio da carteira de CRIs de 3,8 anos. "
+    "Não há imóveis para locação nem inquilinos diretos."
+)
+TEXTO_MXRF11_ALAVANCAGEM = (
+    "Relatório Gerencial MXRF11 outubro de 2026. Fundo imobiliário de papel: "
+    "CRIs 73,5% da carteira. Prazo médio da carteira de CRIs de 3,8 anos. "
+    "Alavancagem de 15,2% do patrimônio líquido. "
     "Não há imóveis para locação nem inquilinos diretos."
 )
 TEXTO_XPML11 = (
@@ -75,6 +86,31 @@ def _dupla_igual(json_str):
     return mock.Mock(
         return_value=((json_str, "groq", "m1"), (json_str, "openrouter", "m2"))
     )
+
+
+def _json_alavancagem(**campos):
+    base = {
+        "alavancagem_pct": None,
+        "data_referencia": "2026-10-31",
+        "evidencias": [],
+        "campos_nao_informados": [],
+        "observacao": "",
+    }
+    base.update(campos)
+    return json.dumps(base, ensure_ascii=False)
+
+
+def _dupla_reduzida(json_str):
+    """Mock da dupla IA que FALHA se o prompt pedir mais que alavancagem."""
+    def _chamar(prompt, **kwargs):
+        assert "alavancagem_pct" in prompt, "prompt reduzido deve pedir alavancagem"
+        # O prompt pode CITAR os campos para dizer que NÃO devem ser
+        # extraídos; o que não pode é pedi-los como campos do JSON.
+        for proibido in ('"walt_anos"', '"inquilinos"', '"vacancia_fisica_pct"',
+                         '"vacancia_financeira_pct"'):
+            assert proibido not in prompt, f"prompt reduzido não deve pedir {proibido}"
+        return ((json_str, "groq", "m1"), (json_str, "openrouter", "m2"))
+    return mock.Mock(side_effect=_chamar)
 
 
 class TestValidacao(unittest.TestCase):
@@ -191,6 +227,54 @@ class TestDuplaChecagem(unittest.TestCase):
         self.assertFalse(acordo)
         self.assertTrue(any("walt_anos" in d for d in divergencias))
 
+    def test_prompt_alavancagem_nao_pede_walt_inquilinos_vacancia(self):
+        prompt = montar_prompt_alavancagem("MXRF11", TEXTO_MXRF11_ALAVANCAGEM)
+        self.assertIn('"alavancagem_pct"', prompt)
+        # O prompt pode CITAR os campos para dizer que NÃO devem ser
+        # extraídos; o que não pode é pedi-los como campos do JSON.
+        for proibido in ('"walt_anos"', '"inquilinos"', '"vacancia_fisica_pct"',
+                         '"vacancia_financeira_pct"'):
+            self.assertNotIn(proibido, prompt)
+
+    def test_alavancagem_dupla_concordante(self):
+        payload = _json_alavancagem(
+            alavancagem_pct=15.2,
+            evidencias=[{"campo": "alavancagem_pct", "trecho": "Alavancagem de 15,2% do patrimônio líquido"}],
+        )
+        with mock.patch(
+            "modules.module_ia.analisar_fatos_com_dupla_ia", _dupla_reduzida(payload)
+        ):
+            dados, metadados = extrair_alavancagem_dupla(TEXTO_MXRF11_ALAVANCAGEM, "MXRF11")
+        self.assertEqual(metadados["status"], STATUS_CONCORDANTE)
+        self.assertEqual(dados["alavancagem_pct"], 15.2)
+
+    def test_alavancagem_dupla_divergente(self):
+        payload_a = _json_alavancagem(
+            alavancagem_pct=15.2,
+            evidencias=[{"campo": "alavancagem_pct", "trecho": "Alavancagem de 15,2% do patrimônio líquido"}],
+        )
+        payload_b = _json_alavancagem(
+            alavancagem_pct=16.5,
+            evidencias=[{"campo": "alavancagem_pct", "trecho": "Alavancagem de 16,5% do patrimônio líquido"}],
+        )
+        dupla = mock.Mock(return_value=((payload_a, "groq", "m1"), (payload_b, "openrouter", "m2")))
+        with mock.patch("modules.module_ia.analisar_fatos_com_dupla_ia", dupla):
+            dados, metadados = extrair_alavancagem_dupla(
+                TEXTO_MXRF11_ALAVANCAGEM + " Alavancagem de 16,5% do patrimônio líquido.",
+                "MXRF11",
+            )
+        self.assertEqual(metadados["status"], STATUS_DIVERGENTE)
+        self.assertTrue(any("alavancagem_pct" in d for d in metadados["divergencias"]))
+
+    def test_comparar_alavancagem_tolerancia(self):
+        a = {"alavancagem_pct": 15.2, "data_referencia": "2026-10-31"}
+        b = {"alavancagem_pct": 15.5, "data_referencia": "2026-10-31"}
+        acordo, _ = comparar_alavancagem(a, b)
+        self.assertTrue(acordo)
+        acordo, divergencias = comparar_alavancagem(a, {"alavancagem_pct": 16.5, "data_referencia": "2026-10-31"})
+        self.assertFalse(acordo)
+        self.assertTrue(any("alavancagem_pct" in d for d in divergencias))
+
 
 class FakeCelula:
     def __init__(self, value):
@@ -245,6 +329,18 @@ class TestFormatacaoEPlanilha(unittest.TestCase):
         )
         self.assertEqual(valores["K"], "N/A — fundo de papel")
         self.assertEqual(valores["J"], "N/A — fundo de papel")
+        self.assertEqual(valores["L"], "Não informado no gerencial")
+        self.assertIsNone(valores["H"])
+
+    def test_formatar_papel_com_alavancagem(self):
+        valores = formatar_para_planilha(
+            {"walt_anos": None, "alavancagem_pct": 15.2, "inquilinos": [],
+             "vacancia_fisica_pct": None, "fundo_papel": True}
+        )
+        self.assertEqual(valores["K"], "N/A — fundo de papel")
+        self.assertEqual(valores["J"], "N/A — fundo de papel")
+        self.assertEqual(valores["L"], "15,2%")
+        self.assertIsNone(valores["H"])
 
     def test_aplicar_preserva_valor_por_ausencia(self):
         planilha = FakePlanilha(
@@ -294,58 +390,163 @@ class TestTravaFundoPapel(unittest.TestCase):
         self.assertFalse(eh_fundo_papel(["Logística"]))
         self.assertFalse(eh_fundo_papel([]))
 
-    def test_papel_zero_chamadas_ia_e_aviso_na_planilha(self):
+    def test_papel_extracao_parcial_so_alavancagem(self):
+        # Trava POR CAMPO: WALT/inquilinos/vacância são pulados sem IA e
+        # só a alavancagem é extraída, com prompt reduzido. O mock falha
+        # se o prompt pedir qualquer outro campo.
         planilha = FakePlanilha(
             ["MXRF11"],
             {(2, 11): "Pendente de IA", (2, 10): "Pendente de IA",
              (2, 12): "Pendente de IA"},
         )
-        dupla = mock.Mock(side_effect=AssertionError("IA não deve ser chamada"))
-        with mock.patch("modules.module_ia.analisar_fatos_com_dupla_ia", dupla):
+        payload = _json_alavancagem(
+            alavancagem_pct=15.2,
+            evidencias=[{"campo": "alavancagem_pct", "trecho": "Alavancagem de 15,2% do patrimônio líquido"}],
+        )
+        with mock.patch(
+            "modules.module_ia.analisar_fatos_com_dupla_ia", _dupla_reduzida(payload)
+        ) as dupla:
             resultado = processar_extracao_gerencial(
-                "MXRF11", TEXTO_MXRF11, "555", "Relatório Gerencial",
+                "MXRF11", TEXTO_MXRF11_ALAVANCAGEM, "555", "Relatório Gerencial",
                 planilha=planilha,
-                session_factory=mock.Mock(side_effect=AssertionError("neon não deve ser chamado")),
+                session_factory=None,
                 tipo_fundo="Papel",
             )
-        dupla.assert_not_called()
+        dupla.assert_called_once()
         self.assertEqual(resultado["status"], STATUS_FUNDO_PAPEL)
-        self.assertIsNone(resultado["neon"])
         self.assertTrue(resultado["extracao"]["fundo_papel"])
+        self.assertTrue(resultado["extracao"]["extracao_parcial_papel"])
+        self.assertEqual(resultado["extracao"]["alavancagem_pct"], 15.2)
+        # Campos que não se aplicam: null, sem nunca passar pela IA.
+        self.assertIsNone(resultado["extracao"]["walt_anos"])
+        self.assertEqual(resultado["extracao"]["inquilinos"], [])
+        self.assertIsNone(resultado["extracao"]["vacancia_fisica_pct"])
+        self.assertIsNone(resultado["extracao"]["vacancia_financeira_pct"])
         self.assertEqual(resultado["planilha"]["gravados"]["K"], AVISO_PAPEL)
         self.assertEqual(resultado["planilha"]["gravados"]["J"], AVISO_PAPEL)
-        # L (alavancagem) não é tocada pela trava de papel.
-        self.assertNotIn("L", resultado["planilha"]["gravados"])
-        self.assertEqual(planilha._aba._valores[(2, 12)], "Pendente de IA")
+        self.assertEqual(resultado["planilha"]["gravados"]["L"], "15,2%")
+
+    def test_papel_sem_alavancagem_no_gerencial(self):
+        planilha = FakePlanilha(
+            ["MXRF11"],
+            {(2, 11): "Pendente de IA", (2, 10): "Pendente de IA",
+             (2, 12): "Pendente de IA"},
+        )
+        payload = _json_alavancagem(
+            alavancagem_pct=None, campos_nao_informados=["alavancagem_pct"],
+        )
+        with mock.patch(
+            "modules.module_ia.analisar_fatos_com_dupla_ia", _dupla_reduzida(payload)
+        ):
+            resultado = processar_extracao_gerencial(
+                "MXRF11", TEXTO_MXRF11, "555", "Relatório Gerencial",
+                planilha=planilha, session_factory=None, tipo_fundo="Papel",
+            )
+        self.assertEqual(resultado["status"], STATUS_FUNDO_PAPEL)
+        self.assertIsNone(resultado["extracao"]["alavancagem_pct"])
+        self.assertEqual(resultado["planilha"]["gravados"]["K"], AVISO_PAPEL)
+        self.assertEqual(resultado["planilha"]["gravados"]["J"], AVISO_PAPEL)
+        self.assertEqual(resultado["planilha"]["gravados"]["L"], AVISO_SEM_DADO)
+
+    def test_papel_divergencia_nao_grava(self):
+        payload_a = _json_alavancagem(
+            alavancagem_pct=15.2,
+            evidencias=[{"campo": "alavancagem_pct", "trecho": "Alavancagem de 15,2% do patrimônio líquido"}],
+        )
+        payload_b = _json_alavancagem(
+            alavancagem_pct=16.5,
+            evidencias=[{"campo": "alavancagem_pct", "trecho": "Alavancagem de 16,5% do patrimônio líquido"}],
+        )
+
+        def _chamar(prompt, **kwargs):
+            assert "walt_anos" not in prompt
+            return ((payload_a, "groq", "m1"), (payload_b, "openrouter", "m2"))
+
+        planilha = FakePlanilha(["MXRF11"], {(2, 11): "Pendente de IA"})
+        with mock.patch(
+            "modules.module_ia.analisar_fatos_com_dupla_ia",
+            mock.Mock(side_effect=_chamar),
+        ):
+            resultado = processar_extracao_gerencial(
+                "MXRF11",
+                TEXTO_MXRF11_ALAVANCAGEM + " Alavancagem de 16,5% do patrimônio líquido.",
+                "555", "Relatório Gerencial",
+                planilha=planilha, session_factory=None, tipo_fundo="Papel",
+            )
+        self.assertEqual(resultado["status"], STATUS_DIVERGENTE)
+        self.assertEqual(planilha._aba.updates, [])
+
+    def test_papel_checagem_unica_nao_grava(self):
+        from modules.module_ia import IAIndisponivelError
+
+        payload = _json_alavancagem(
+            alavancagem_pct=15.2,
+            evidencias=[{"campo": "alavancagem_pct", "trecho": "Alavancagem de 15,2% do patrimônio líquido"}],
+        )
+        planilha = FakePlanilha(["MXRF11"], {(2, 11): "Pendente de IA"})
+        with mock.patch(
+            "modules.module_ia.analisar_fatos_com_dupla_ia",
+            mock.Mock(side_effect=IAIndisponivelError("só um provedor")),
+        ), mock.patch(
+            "modules.module_ia.analisar_fatos_com_ia",
+            mock.Mock(return_value=payload),
+        ):
+            resultado = processar_extracao_gerencial(
+                "MXRF11", TEXTO_MXRF11_ALAVANCAGEM, "555", "Relatório Gerencial",
+                planilha=planilha, session_factory=None, tipo_fundo="Papel",
+            )
+        self.assertEqual(resultado["status"], STATUS_CHECAGEM_UNICA)
+        self.assertEqual(resultado["extracao"]["alavancagem_pct"], 15.2)
+        self.assertEqual(planilha._aba.updates, [])
 
     def test_papel_nao_sobrescreve_valor_valido(self):
         planilha = FakePlanilha(
             ["MXRF11"],
-            {(2, 11): "4,47 anos", (2, 10): "Empresa X 10%"},
+            {(2, 11): "4,47 anos", (2, 10): "Empresa X 10%",
+             (2, 12): "Pendente de IA"},
         )
-        resultado = processar_extracao_gerencial(
-            "MXRF11", TEXTO_MXRF11, "555", "Relatório Gerencial",
-            planilha=planilha, tipo_fundo="Papel",
+        payload = _json_alavancagem(
+            alavancagem_pct=15.2,
+            evidencias=[{"campo": "alavancagem_pct", "trecho": "Alavancagem de 15,2% do patrimônio líquido"}],
         )
+        with mock.patch(
+            "modules.module_ia.analisar_fatos_com_dupla_ia", _dupla_reduzida(payload)
+        ):
+            resultado = processar_extracao_gerencial(
+                "MXRF11", TEXTO_MXRF11_ALAVANCAGEM, "555", "Relatório Gerencial",
+                planilha=planilha, session_factory=None, tipo_fundo="Papel",
+            )
         self.assertEqual(resultado["status"], STATUS_FUNDO_PAPEL)
-        self.assertEqual(resultado["planilha"]["gravados"], {})
-        self.assertEqual(planilha._aba.updates, [])
+        # K e J com valor válido não são sobrescritos pelo aviso.
+        self.assertNotIn("K", resultado["planilha"]["gravados"])
+        self.assertNotIn("J", resultado["planilha"]["gravados"])
+        # L pendente recebe a alavancagem extraída.
+        self.assertEqual(resultado["planilha"]["gravados"]["L"], "15,2%")
+        self.assertEqual(planilha._aba._valores[(2, 11)], "4,47 anos")
+        self.assertEqual(planilha._aba._valores[(2, 10)], "Empresa X 10%")
 
-    def test_tipo_resolvido_da_planilha_sem_ia(self):
+    def test_tipo_resolvido_da_planilha_usa_prompt_reduzido(self):
         planilha = FakePlanilha(
             ["MXRF11"],
-            {(2, 2): "Papel", (2, 11): "Pendente de IA", (2, 10): "Pendente de IA"},
+            {(2, 2): "Papel", (2, 11): "Pendente de IA", (2, 10): "Pendente de IA",
+             (2, 12): "Pendente de IA"},
         )
         self.assertEqual(tipo_fundo_da_planilha(planilha, "MXRF11"), "Papel")
-        dupla = mock.Mock(side_effect=AssertionError("IA não deve ser chamada"))
-        with mock.patch("modules.module_ia.analisar_fatos_com_dupla_ia", dupla):
+        payload = _json_alavancagem(
+            alavancagem_pct=15.2,
+            evidencias=[{"campo": "alavancagem_pct", "trecho": "Alavancagem de 15,2% do patrimônio líquido"}],
+        )
+        with mock.patch(
+            "modules.module_ia.analisar_fatos_com_dupla_ia", _dupla_reduzida(payload)
+        ) as dupla:
             resultado = processar_extracao_gerencial(
-                "MXRF11", TEXTO_MXRF11, "555", "Relatório Gerencial",
-                planilha=planilha,
+                "MXRF11", TEXTO_MXRF11_ALAVANCAGEM, "555", "Relatório Gerencial",
+                planilha=planilha, session_factory=None,
             )
-        dupla.assert_not_called()
+        dupla.assert_called_once()
         self.assertEqual(resultado["status"], STATUS_FUNDO_PAPEL)
         self.assertEqual(resultado["planilha"]["gravados"]["K"], AVISO_PAPEL)
+        self.assertEqual(resultado["planilha"]["gravados"]["L"], "15,2%")
 
     def test_tijolo_extrai_normalmente(self):
         payload = _json_ia(
@@ -514,6 +715,50 @@ class TestNeon(unittest.TestCase):
         fabrica = sessionmaker(bind=engine)
         resultado = persistir_extracao_gerencial_fii("KNCR11", walt="1 ano", session_factory=fabrica)
         self.assertFalse(resultado["atualizado"])
+
+    def test_papel_alavancagem_vai_para_neon_sem_walt(self):
+        from sqlalchemy import create_engine, text
+        from sqlalchemy.orm import sessionmaker
+
+        from pipeline_dados.modelos_snapshots import BaseSnapshots
+        from pipeline_dados.repositorio_snapshots import persistir_extracao_gerencial_fii
+
+        engine = create_engine("sqlite:///:memory:")
+        BaseSnapshots.metadata.create_all(engine)
+        with engine.begin() as conn:
+            conn.execute(text(
+                "CREATE TABLE ativos (id INTEGER PRIMARY KEY, ticker VARCHAR(10), cnpj VARCHAR(20))"
+            ))
+            conn.execute(text("INSERT INTO ativos (id, ticker, cnpj) VALUES (1, 'MXRF11', '00000000000000')"))
+            conn.execute(text(
+                "INSERT INTO snapshots_fiis (id, ativo_id, data_referencia, data_coleta, walt, alavancagem) "
+                "VALUES (1, 1, '2026-12-03', '2026-12-03 10:00:00', '4,0 anos', '10%'), "
+                "(2, 1, '2026-12-04', '2026-12-04 10:00:00', NULL, NULL)"
+            ))
+        fabrica = sessionmaker(bind=engine)
+        payload = _json_alavancagem(
+            alavancagem_pct=15.2,
+            evidencias=[{"campo": "alavancagem_pct", "trecho": "Alavancagem de 15,2% do patrimônio líquido"}],
+        )
+        with mock.patch(
+            "modules.module_ia.analisar_fatos_com_dupla_ia", _dupla_reduzida(payload)
+        ):
+            resultado = processar_extracao_gerencial(
+                "MXRF11", TEXTO_MXRF11_ALAVANCAGEM, "555", "Relatório Gerencial",
+                planilha=None, session_factory=fabrica, tipo_fundo="Papel",
+            )
+        self.assertEqual(resultado["status"], STATUS_FUNDO_PAPEL)
+        self.assertTrue(resultado["neon"]["atualizado"])
+        self.assertEqual(resultado["neon"]["alavancagem"], "15,2%")
+        self.assertIsNone(resultado["neon"]["walt"])
+        with engine.connect() as conn:
+            linhas = conn.execute(text(
+                "SELECT data_referencia, walt, alavancagem FROM snapshots_fiis ORDER BY data_referencia"
+            )).fetchall()
+        self.assertEqual(linhas[0][1], "4,0 anos")  # linha antiga intacta
+        self.assertEqual(linhas[0][2], "10%")
+        self.assertIsNone(linhas[1][1])  # WALT de papel continua null
+        self.assertEqual(linhas[1][2], "15,2%")
 
 
 if __name__ == "__main__":
