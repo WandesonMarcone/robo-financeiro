@@ -5,8 +5,12 @@ textos de gerencial simulados com os mesmos valores e trechos literais
 encontrados nos relatórios reais. A IA é sempre mockada — nenhum teste
 chama provedor real nem escreve em Sheets/Neon de produção.
 """
+import io
 import json
+import os
+import tempfile
 import unittest
+from contextlib import redirect_stdout
 from unittest import mock
 
 from services.extracao_gerencial_fiis import (
@@ -26,7 +30,10 @@ from services.extracao_gerencial_fiis import (
     formatar_para_planilha,
     ja_tem_extracao,
     montar_prompt_alavancagem,
+    nome_canonico_inquilino,
+    normalizar_nome_inquilino,
     processar_extracao_gerencial,
+    registrar_divergencia,
     tipo_fundo_da_planilha,
     validar_extracao,
 )
@@ -197,7 +204,8 @@ class TestDuplaChecagem(unittest.TestCase):
             dados, metadados = extrair_dados_gerencial_dupla(TEXTO_GARE11, "GARE11")
         self.assertEqual(metadados["status"], STATUS_CONCORDANTE)
         self.assertEqual(dados["walt_anos"], 8.7)
-        self.assertEqual(dados["inquilinos"][0], {"nome": "Grupo Carrefour", "pct_receita": 41.0})
+        # O nome gravado é a forma canônica ("Grupo Carrefour" -> "Carrefour").
+        self.assertEqual(dados["inquilinos"][0], {"nome": "Carrefour", "pct_receita": 41.0})
 
     def test_divergencia_nao_grava(self):
         payload_a = _json_ia(
@@ -311,6 +319,141 @@ class FakePlanilha:
 
     def worksheet(self, nome):
         return self._aba
+
+
+class TestNormalizacaoInquilinos(unittest.TestCase):
+    def test_normalizar_nome_inquilino(self):
+        casos = {
+            "Grupo Carrefour": "carrefour",
+            "carrefour": "carrefour",
+            "CARREFOUR": "carrefour",
+            "Grupo  Carrefour  S.A.": "carrefour",
+            "Carrefour S/A": "carrefour",
+            "Carrefour Ltda": "carrefour",
+            "GPA": "gpa",
+            "Assaí": "assai",
+            "Grupo Pão de Açúcar Ltda": "pao de acucar",
+            "  BAT  ": "bat",
+        }
+        for bruto, esperado in casos.items():
+            with self.subTest(bruto=bruto):
+                self.assertEqual(normalizar_nome_inquilino(bruto), esperado)
+
+    def test_nome_canonico_inquilino(self):
+        casos = {
+            "Grupo Carrefour": "Carrefour",
+            "carrefour": "Carrefour",
+            "CARREFOUR": "Carrefour",
+            "Grupo Carrefour S.A.": "Carrefour",
+            "GPA": "GPA",
+            "BAT": "BAT",
+            "Grupo Pão de Açúcar": "Pão de Açúcar",
+            "Assaí": "Assaí",
+        }
+        for bruto, esperado in casos.items():
+            with self.subTest(bruto=bruto):
+                self.assertEqual(nome_canonico_inquilino(bruto), esperado)
+
+    def test_variacao_de_escrita_concorda_e_grava_canonico(self):
+        # O caso do teste prático de 07/12/2026: uma passada diz
+        # "Grupo Carrefour", a outra "carrefour" — agora concordam e o
+        # nome gravado é a forma canônica "Carrefour".
+        payload_a = _json_ia(
+            walt_anos=8.7, vacancia_fisica_pct=0.0, vacancia_financeira_pct=0.0,
+            inquilinos=[
+                {"nome": "Grupo Carrefour", "pct_receita": 41.0},
+                {"nome": "BAT", "pct_receita": 18.0},
+            ],
+            evidencias=[{"campo": "walt_anos", "trecho": "WAULT de 8,7 anos"}],
+        )
+        payload_b = _json_ia(
+            walt_anos=8.7, vacancia_fisica_pct=0.0, vacancia_financeira_pct=0.0,
+            inquilinos=[
+                {"nome": "carrefour", "pct_receita": 41.0},
+                {"nome": "BAT S.A.", "pct_receita": 18.0},
+            ],
+            evidencias=[{"campo": "walt_anos", "trecho": "WAULT de 8,7 anos"}],
+        )
+        dupla = mock.Mock(return_value=((payload_a, "groq", "m1"), (payload_b, "openrouter", "m2")))
+        with mock.patch("modules.module_ia.analisar_fatos_com_dupla_ia", dupla):
+            dados, metadados = extrair_dados_gerencial_dupla(TEXTO_GARE11, "GARE11")
+        self.assertEqual(metadados["status"], STATUS_CONCORDANTE)
+        self.assertEqual(
+            dados["inquilinos"],
+            [{"nome": "Carrefour", "pct_receita": 41.0},
+             {"nome": "BAT", "pct_receita": 18.0}],
+        )
+
+    def test_inquilinos_realmente_diferentes_divergem(self):
+        base = {"walt_anos": 8.7, "alavancagem_pct": None,
+                "inquilinos": [{"nome": "Carrefour", "pct_receita": 41.0}],
+                "vacancia_fisica_pct": 0.0, "vacancia_financeira_pct": 0.0,
+                "prazo_medio_carteira_cri_anos": None, "fundo_papel": False,
+                "data_referencia": "2026-10-31"}
+        outro_nome = dict(base, inquilinos=[{"nome": "Assaí", "pct_receita": 41.0}])
+        acordo, divergencias = comparar_extracoes(base, outro_nome)
+        self.assertFalse(acordo)
+        self.assertTrue(any("inquilinos" in d for d in divergencias))
+        # Mesmo inquilino, % bem diferente: continua divergindo, e a
+        # mensagem usa o nome canônico com os dois valores.
+        outro_pct = dict(base, inquilinos=[{"nome": "carrefour", "pct_receita": 30.0}])
+        acordo, divergencias = comparar_extracoes(base, outro_pct)
+        self.assertFalse(acordo)
+        self.assertTrue(any("inquilinos[Carrefour]" in d for d in divergencias))
+        self.assertTrue(any("41.0" in d and "30.0" in d for d in divergencias))
+
+
+class TestDivergenciaVisivel(unittest.TestCase):
+    def _dupla_divergente_walt(self):
+        payload_a = _json_ia(walt_anos=4.47, evidencias=[{"campo": "walt_anos", "trecho": "WAULT 4,47 anos"}])
+        payload_b = _json_ia(walt_anos=4.9, evidencias=[{"campo": "walt_anos", "trecho": "WAULT 4,9 anos"}])
+        return mock.Mock(return_value=((payload_a, "groq", "m1"), (payload_b, "openrouter", "m2")))
+
+    def test_divergencia_emite_detalhes_no_log_e_no_bd_logs(self):
+        planilha = FakePlanilha(["GGRC11"], {})
+        saida = io.StringIO()
+        with mock.patch("modules.module_ia.analisar_fatos_com_dupla_ia", self._dupla_divergente_walt()), \
+                redirect_stdout(saida):
+            resultado = processar_extracao_gerencial(
+                "GGRC11", TEXTO_GGRC11 + " WAULT 4,9 anos.", "123",
+                "Relatório Gerencial", planilha=planilha, session_factory=None,
+            )
+        self.assertEqual(resultado["status"], STATUS_DIVERGENTE)
+        texto = saida.getvalue()
+        self.assertIn("GGRC11", texto)
+        self.assertIn("walt_anos", texto)
+        self.assertIn("4.47", texto)
+        self.assertIn("4.9", texto)
+        # BD_Logs recebeu o registro (FakeAba.logs via append_row).
+        logs = " ".join(str(linha) for linha in planilha._aba.logs)
+        self.assertIn("Divergência", logs)
+        self.assertIn("walt_anos", logs)
+        # Nada foi escrito em BD_FIIs.
+        self.assertEqual(planilha._aba.updates, [])
+
+    def test_divergencia_escreve_github_step_summary(self):
+        planilha = FakePlanilha(["GGRC11"], {})
+        with tempfile.TemporaryDirectory() as tmp:
+            caminho = os.path.join(tmp, "summary.md")
+            with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": caminho}), \
+                    mock.patch("modules.module_ia.analisar_fatos_com_dupla_ia", self._dupla_divergente_walt()):
+                resultado = processar_extracao_gerencial(
+                    "GGRC11", TEXTO_GGRC11 + " WAULT 4,9 anos.", "123",
+                    "Relatório Gerencial", planilha=planilha, session_factory=None,
+                )
+            self.assertEqual(resultado["status"], STATUS_DIVERGENTE)
+            with open(caminho, encoding="utf-8") as arquivo:
+                conteudo = arquivo.read()
+        self.assertIn("GGRC11", conteudo)
+        self.assertIn("walt_anos", conteudo)
+        self.assertIn("4.47", conteudo)
+
+    def test_registrar_divergencia_sem_planilha_nem_summary_nao_quebra(self):
+        saida = io.StringIO()
+        with redirect_stdout(saida):
+            texto = registrar_divergencia("GGRC11", ["walt_anos: 4.47 vs 4.9"])
+        self.assertIn("GGRC11", texto)
+        self.assertIn("walt_anos: 4.47 vs 4.9", saida.getvalue())
 
 
 class TestFormatacaoEPlanilha(unittest.TestCase):
