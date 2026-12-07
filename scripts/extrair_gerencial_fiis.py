@@ -28,9 +28,11 @@ from atualizador_documentos import (
 from pipeline_dados.banco_dados import Ativo, DocumentosQualitativos
 from services.extracao_gerencial_fiis import (
     STATUS_CONCORDANTE,
+    STATUS_FUNDO_PAPEL,
     STATUS_JA_PROCESSADO,
     ja_tem_extracao,
     processar_extracao_gerencial,
+    tipo_fundo_da_planilha,
 )
 
 
@@ -61,7 +63,8 @@ def executar(ticker=None, documento_id=None, limite=20, com_planilha=True, com_n
     planilha = None
     if com_planilha:
         planilha = _abrir_planilha()
-    resumo = {"processados": 0, "gravados": 0, "divergentes": 0, "pulados": 0, "erros": 0, "itens": []}
+    resumo = {"processados": 0, "gravados": 0, "divergentes": 0, "pulados": 0, "erros": 0, "ignorados_papel": 0, "itens": []}
+    tipos_por_ticker = {}
     try:
         docs = _selecionar_pendentes(session, ticker, documento_id, limite)
         for doc in docs:
@@ -70,6 +73,16 @@ def executar(ticker=None, documento_id=None, limite=20, com_planilha=True, com_n
                 resumo["pulados"] += 1
                 resumo["itens"].append({"ticker": ticker_doc, "documento_id_b3": doc.id_b3, "status": STATUS_JA_PROCESSADO})
                 continue
+            # Trava de fundo de papel na seleção: o tipo vem da coluna B
+            # do BD_FIIs. Fundo de papel não passa pela IA (a trava também
+            # existe dentro de processar_extracao_gerencial, como rede de
+            # segurança); sem planilha o tipo é desconhecido e extrai
+            # normalmente (fail-open).
+            if ticker_doc not in tipos_por_ticker:
+                tipos_por_ticker[ticker_doc] = (
+                    tipo_fundo_da_planilha(planilha, ticker_doc)
+                    if planilha is not None else None
+                )
             try:
                 resultado = processar_extracao_gerencial(
                     ticker_doc,
@@ -81,6 +94,7 @@ def executar(ticker=None, documento_id=None, limite=20, com_planilha=True, com_n
                     abrir_planilha=None,
                     session_factory=None if com_neon else _fabrica_nula(),
                     resumo_ia_existente=doc.resumo_ia,
+                    tipo_fundo=tipos_por_ticker[ticker_doc],
                 )
             except Exception as erro:  # noqa: BLE001 - segue para o próximo documento
                 resumo["erros"] += 1
@@ -100,6 +114,8 @@ def executar(ticker=None, documento_id=None, limite=20, com_planilha=True, com_n
             resumo["processados"] += 1
             if resultado.get("status") == STATUS_CONCORDANTE:
                 resumo["gravados"] += 1
+            elif resultado.get("status") == STATUS_FUNDO_PAPEL:
+                resumo["ignorados_papel"] += 1
             elif resultado.get("status") == "DIVERGENTE":
                 resumo["divergentes"] += 1
             resumo["itens"].append({
