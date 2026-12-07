@@ -1,6 +1,7 @@
 import io
 import json
 import unittest
+import urllib.error
 from datetime import date
 from urllib.parse import parse_qs, urlparse
 
@@ -55,6 +56,55 @@ class BrapiMercadoAmploTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'BRAPI_TOKEN'):
             buscar_lote(self.pregao, token='', abrir=self.abrir)
         self.assertFalse(self.chamadas)
+
+
+class BrapiRetryTest(unittest.TestCase):
+    """Regressão da run 47527976170 (05/12): erro HTTP transitório da Brapi
+    não pode derrubar o importar — até 3 tentativas com backoff."""
+
+    def setUp(self):
+        self.pregao = date(2026, 12, 4)
+        self.tentativas = 0
+        self.esperas = []
+        self.base = BrapiMercadoAmploTest()
+        self.base.setUp()
+
+    def abrir_com_falhas(self, falhas, codigo=500):
+        estado = {"restam": falhas}
+
+        def abrir(requisicao, timeout):
+            self.tentativas += 1
+            if estado["restam"] > 0:
+                estado["restam"] -= 1
+                raise urllib.error.HTTPError(
+                    requisicao.full_url, codigo, "erro transitório", None, None)
+            return self.base.abrir(requisicao, timeout)
+
+        return abrir
+
+    def test_http_500_na_primeira_chamada_e_retentado(self):
+        ativos, cotacoes = buscar_lote(
+            self.pregao, token='token-teste',
+            abrir=self.abrir_com_falhas(1), dormir=self.esperas.append)
+        self.assertEqual(ativos, {('ACAO', 'PETR4'), ('ACAO', 'SANB11'), ('FII', 'MXRF11')})
+        self.assertEqual(len(cotacoes), 3)
+        self.assertEqual(self.tentativas, 6)  # 5 chamadas + 1 retentativa
+        self.assertEqual(self.esperas, [1])
+
+    def test_http_404_nao_e_retentado(self):
+        with self.assertRaises(urllib.error.HTTPError):
+            buscar_lote(self.pregao, token='token-teste',
+                        abrir=self.abrir_com_falhas(99, codigo=404),
+                        dormir=self.esperas.append)
+        self.assertEqual(self.tentativas, 1)
+        self.assertEqual(self.esperas, [])
+
+    def test_http_500_persistente_para_apos_tres_tentativas(self):
+        with self.assertRaises(urllib.error.HTTPError):
+            buscar_lote(self.pregao, token='token-teste',
+                        abrir=self.abrir_com_falhas(99), dormir=self.esperas.append)
+        self.assertEqual(self.tentativas, 3)
+        self.assertEqual(self.esperas, [1, 3])
 
 
 if __name__ == '__main__':
