@@ -3,11 +3,14 @@ from __future__ import annotations
 
 import csv
 import io
+import logging
 from collections import defaultdict
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 
 from services.movimentos_mercado import classificar_movimento, chave_evento
+
+logger = logging.getLogger(__name__)
 
 CLASSES = ("ACAO", "FII")
 CAMPOS = {"ticker", "classe", "data", "fechamento", "volume", "negocios", "ativo", "ajustado"}
@@ -65,7 +68,14 @@ def ler_lote(conteudo, referencia):
 
 
 def verificar_cobertura(ativos, anterior, minimos):
-    """Exige piso explícito no primeiro dia e continuidade nas próximas cargas."""
+    """Exige piso explícito no primeiro dia e continuidade nas próximas cargas.
+
+    O piso por classe continua fatal: sem universo mínimo não há carga válida.
+    Já uma redução maior que 5% em relação à carga anterior vira alerta
+    (log + aviso no stdout, visível no log do Actions) em vez de derrubar
+    o importar: remoções legítimas de tickers deslistados e listas
+    momentaneamente incompletas da fonte não podem invalidar o fechamento.
+    """
     contagens = {c: sum(classe == c for classe, _ in ativos) for c in CLASSES}
     if any(contagens[c] < minimos[c] for c in CLASSES):
         raise ValueError(f"universo abaixo do mínimo: {contagens}")
@@ -78,7 +88,12 @@ def verificar_cobertura(ativos, anterior, minimos):
             agora = {ticker for tipo, ticker in ativos if tipo == classe}
             faltantes = antes - agora
             if len(faltantes) > max(1, len(antes) // 20):
-                raise ValueError(f"universo {classe} reduziu mais de 5%: {len(faltantes)} ausentes")
+                mensagem = (f"universo {classe} reduziu mais de 5%: "
+                            f"{len(faltantes)} ausentes: "
+                            f"{', '.join(sorted(faltantes)[:20])}")
+                logger.warning(mensagem)
+                print(f"⚠️ ALERTA cobertura: {mensagem} — universo novo será "
+                      f"importado; conferir se as remoções são legítimas.")
     return contagens
 
 

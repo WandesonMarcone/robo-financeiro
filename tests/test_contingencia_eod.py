@@ -99,10 +99,75 @@ class TesteFechamentoContingencia(unittest.TestCase):
         class Planilha:
             def worksheet(self, nome):
                 coluna = 32 if nome == "BD_Acoes" else 17
-                return Aba(["OK 16/11 00:10", "OK 16/11 11:30"], coluna)
+                return Aba(["OK 13/11 19:30", "OK 13/11 19:45"], coluna)
 
         with self.assertRaisesRegex(RuntimeError, "atualização intradiária"):
             validar_frescor_planilha(Planilha(), AGORA.date())
+
+    def test_carimbo_da_madrugada_seguinte_conta_para_o_pregao(self):
+        """O ciclo pode terminar depois da meia-noite: carimbo 00:39 do dia
+        seguinte ao pregão vale, sem exigir hora mínima (regressão 05/12)."""
+        class Aba:
+            def __init__(self, carimbos, coluna):
+                self.linhas = [["Ticker"]] + [
+                    ["PETR4"] + [""] * (coluna - 1) + [valor] for valor in carimbos
+                ]
+
+            def get_all_values(self):
+                return self.linhas
+
+        class Planilha:
+            def worksheet(self, nome):
+                coluna = 32 if nome == "BD_Acoes" else 17
+                return Aba(["OK 05/12 00:39", "OK 05/12 00:47"], coluna)
+
+        # Pregão de sexta 04/12, execução na madrugada de sábado 05/12.
+        validar_frescor_planilha(Planilha(), date(2026, 12, 4), date(2026, 12, 5))
+
+    def test_sabado_apos_pregao_de_sexta_persiste_fechamento_de_sexta(self):
+        """Regressão da run 47474420152 (05/12): cron de sexta 19:15 atrasado
+        para sábado 00:39 não pode falhar — o EOD de sexta deve ser gravado."""
+        sabado = datetime(2026, 12, 5, 0, 39, tzinfo=ZoneInfo("America/Sao_Paulo"))
+        sexta = date(2026, 12, 4)
+        validacoes = []
+        snapshots = []
+        datas_indices = []
+        auditorias = []
+        resultado = executar(
+            sabado,
+            buscar_indices=lambda: [vela("Ibovespa", sexta),
+                                    vela("IFIX", sexta)],
+            abrir_planilha=lambda: "planilha",
+            validar_planilha=lambda *args: validacoes.append(args),
+            salvar_snapshots=lambda planilha, data: snapshots.append(data) or {
+                "acoes_gravadas": 97, "fiis_gravados": 34
+            },
+            salvar_indices=lambda registros, data: datas_indices.append(
+                (registros[0]["indice"], data)
+            ),
+            auditar_cobertura=lambda data: auditorias.append(data) or {"completa": True},
+        )
+        self.assertEqual(resultado["status"], "gravado")
+        self.assertEqual(resultado["data_referencia"], "2026-12-04")
+        # A validação usa a data do pregão, com a madrugada seguinte no limite.
+        self.assertEqual(validacoes, [("planilha", sexta, date(2026, 12, 5))])
+        # Os snapshots são ancorados no pregão (20h de sexta), dentro da
+        # janela de pós-fechamento, e não no sábado de madrugada.
+        self.assertEqual(len(snapshots), 1)
+        self.assertEqual(snapshots[0].date(), sexta)
+        self.assertEqual(snapshots[0].hour, 20)
+        self.assertEqual(datas_indices, [("IFIX", sexta), ("Ibovespa", sexta)])
+        self.assertEqual(auditorias, [sexta])
+
+    def test_vela_antiga_demais_nao_grava(self):
+        velha = date(2026, 11, 6)  # 10 dias antes de AGORA (16/11)
+        resultado = executar(
+            AGORA,
+            buscar_indices=lambda: [vela("Ibovespa", velha), vela("IFIX", velha)],
+            abrir_planilha=lambda: self.fail("Não deve abrir Sheets"),
+            salvar_snapshots=lambda *_: self.fail("Não deve persistir"),
+        )
+        self.assertEqual(resultado["status"], "sem_pregao_confirmado")
 
     def test_indice_ausente_interrompe_sem_snapshot(self):
         with self.assertRaisesRegex(RuntimeError, "incompleto"):

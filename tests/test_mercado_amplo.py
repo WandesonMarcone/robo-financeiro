@@ -1,10 +1,13 @@
 import unittest
+import urllib.error
 from datetime import date
 from decimal import Decimal
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from scripts.mercado_amplo_eod import importar, carregar_cotacoes, reservar_consulta, destino_administrativo
+from scripts.mercado_amplo_eod import (
+    importar, carregar_cotacoes, reservar_consulta, reembolsar_consulta,
+    _falha_sem_resposta, destino_administrativo)
 from unittest.mock import patch
 from services.configuracoes_alertas import normalizar_configuracao
 from services.mercado_amplo import calcular_ranking, verificar_cobertura
@@ -71,6 +74,48 @@ class MercadoAmploTest(unittest.TestCase):
             atual, historico = carregar_cotacoes(sessao, self.ref)
             self.assertEqual(len(atual), 2)
             self.assertEqual(historico, [])
+
+    def test_reducao_maior_que_5_porcento_alerta_sem_falhar(self):
+        """Regressão da run 47527976170 (05/12): universo que encolhe > 5%
+        por remoções legítimas vira alerta, não erro fatal."""
+        anterior = {('ACAO', f'ACAO{n:02d}') for n in range(20)} | {('FII', 'FIIR11')}
+        atual = {('ACAO', f'ACAO{n:02d}') for n in range(18)} | {('FII', 'FIIR11')}
+        with self.assertLogs('services.mercado_amplo', level='WARNING') as logs:
+            resultado = verificar_cobertura(atual, anterior, {'ACAO': 1, 'FII': 1})
+        self.assertEqual(resultado, {'ACAO': 18, 'FII': 1})
+        self.assertTrue(any('reduziu mais de 5%' in linha for linha in logs.output))
+
+    def test_minimo_por_classe_continua_fatal(self):
+        with self.assertRaisesRegex(ValueError, 'abaixo do mínimo'):
+            verificar_cobertura({('FII', 'FIIR11')}, set(), {'ACAO': 1, 'FII': 1})
+
+    def test_reembolso_devolve_tentativa_apos_falha_da_fonte(self):
+        engine = create_engine('sqlite:///:memory:')
+        with engine.begin() as conn:
+            conn.exec_driver_sql('CREATE TABLE mercado_consultas_brapi (dia DATE PRIMARY KEY, tentativas INTEGER NOT NULL)')
+        with Session(engine) as sessao:
+            reservar_consulta(sessao, self.ref, self.ref)
+            reservar_consulta(sessao, self.ref, self.ref)
+            reembolsar_consulta(sessao, self.ref)
+            # Com a tentativa devolvida, cabe uma nova reserva no mesmo dia.
+            reservar_consulta(sessao, self.ref, self.ref)
+            reembolsar_consulta(sessao, self.ref)
+            reembolsar_consulta(sessao, self.ref)
+            reembolsar_consulta(sessao, self.ref)
+            # O contador nunca fica negativo.
+            self.assertEqual(sessao.execute(__import__('sqlalchemy').text(
+                'SELECT tentativas FROM mercado_consultas_brapi')).scalar(), 0)
+
+    def test_falha_sem_resposta_classifica_erros(self):
+        self.assertTrue(_falha_sem_resposta(
+            urllib.error.HTTPError('http://x', 429, 'lento', None, None)))
+        self.assertTrue(_falha_sem_resposta(
+            urllib.error.HTTPError('http://x', 500, 'erro', None, None)))
+        self.assertTrue(_falha_sem_resposta(urllib.error.URLError('rede')))
+        self.assertTrue(_falha_sem_resposta(TimeoutError()))
+        self.assertFalse(_falha_sem_resposta(
+            urllib.error.HTTPError('http://x', 404, 'não existe', None, None)))
+        self.assertFalse(_falha_sem_resposta(ValueError('lista inválida')))
 
     def test_teto_de_chamadas_persiste_apos_falha(self):
         engine = create_engine('sqlite:///:memory:')

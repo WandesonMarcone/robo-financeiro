@@ -1,11 +1,45 @@
+import json
 import unittest
-from datetime import date
+from datetime import date, datetime
+from decimal import Decimal
 from unittest.mock import patch
 
-from sqlalchemy import create_engine
+from sqlalchemy import (
+    Boolean,
+    Column,
+    Date,
+    DateTime,
+    Integer,
+    MetaData,
+    Numeric,
+    String,
+    Table,
+    Text,
+    UniqueConstraint,
+    create_engine,
+    event,
+    text,
+)
 from sqlalchemy.orm import Session
 
-from services.qualidade_mercado_amplo import filtrar_por_oportunidade
+from services.qualidade_mercado_amplo import (
+    _numero_para_auditoria,
+    filtrar_por_oportunidade,
+)
+
+
+def _engine_sqlite():
+    """SQLite com NOW() registrado: o registrar usa NOW() no
+    ON CONFLICT (função do Postgres)."""
+    engine = create_engine("sqlite:///:memory:")
+
+    @event.listens_for(engine, "connect")
+    def _registrar_now(dbapi_conn, _rec):
+        dbapi_conn.create_function(
+            "NOW", 0, lambda: datetime.now().isoformat(sep=" ")
+        )
+
+    return engine
 
 
 class QualidadeMercadoAmploTest(unittest.TestCase):
@@ -57,6 +91,78 @@ class QualidadeMercadoAmploTest(unittest.TestCase):
         self.assertEqual([item["ticker"] for item in aprovados], ["NOVA3"])
         self.assertEqual(contagem, {"aprovados": 1, "reprovados": 0, "sem_dados": 0})
         busca.assert_called_once_with({"NOVA3"})
+
+    def test_numero_para_auditoria(self):
+        self.assertEqual(_numero_para_auditoria(Decimal("0.95")), 0.95)
+        self.assertIsInstance(_numero_para_auditoria(Decimal("0.95")), float)
+        self.assertEqual(_numero_para_auditoria(18), 18.0)
+        self.assertIsNone(_numero_para_auditoria(None))
+        self.assertIsNone(_numero_para_auditoria(float("nan")))
+        self.assertEqual(_numero_para_auditoria("Logística"), "Logística")
+
+    def test_fii_com_decimal_no_snapshot_registra_sem_erro(self):
+        """Regressão 05/12/2026 (run 47527976170): o Neon devolve as
+        colunas numeric do snapshot como Decimal; o json.dumps dos motivos
+        na auditoria levantava TypeError e derrubava o ranking diário.
+
+        A tabela de triagem aqui é COMPLETA (com criterios/motivos/score),
+        então o registrar realmente executa — nos testes antigos ela era
+        parcial e o registrar retornava False antes de serializar.
+        O CAST(... AS jsonb) do SQLite converte o JSON ligado para 0 ao
+        ler de volta (artefato só do SQLite); por isso o conteúdo é
+        verificado nos parâmetros ligados ao INSERT, capturados aqui.
+        """
+        engine = _engine_sqlite()
+        guardadas = {}
+
+        @event.listens_for(engine, "before_execute")
+        def _ouvir(_conn, clauseelement, _multiparams, params, _opts):
+            if "INSERT INTO oportunidades_triagem" in str(clauseelement) and isinstance(params, dict):
+                guardadas.update(params)
+
+        meta = MetaData()
+        Table("oportunidades_triagem", meta,
+              Column("ticker", String), Column("classe", String),
+              Column("fonte", String), Column("referencia_em", Date),
+              Column("criado_em", DateTime), Column("elegivel", Boolean),
+              Column("score", Integer), Column("motivos", Text),
+              Column("criterios", Text),
+              UniqueConstraint("ticker", "classe", "referencia_em", "fonte"))
+        Table("ativos", meta, Column("id", Integer), Column("ticker", String))
+        Table("snapshots_fiis", meta,
+              Column("id", Integer), Column("ativo_id", Integer),
+              Column("data_referencia", Date), Column("pvp", Numeric),
+              Column("dy", Numeric), Column("liquidez", Numeric))
+        meta.create_all(engine)
+        ativos = meta.tables["ativos"]
+        snaps = meta.tables["snapshots_fiis"]
+        with Session(engine) as sessao:
+            sessao.execute(ativos.insert().values(id=1, ticker="BOOM11"))
+            sessao.execute(snaps.insert().values(
+                id=1, ativo_id=1, data_referencia=date(2026, 12, 3),
+                pvp=Decimal("0.95"), dy=Decimal("0.12"),
+                liquidez=Decimal("10000000")))
+            sessao.commit()
+        eventos = [{"ticker": "BOOM11", "classe": "FII"}]
+        with patch("services.qualidade_mercado_amplo._buscar_indicadores_fii_fundamentus", return_value={}):
+            with Session(engine) as sessao:
+                aprovados, contagem = filtrar_por_oportunidade(sessao, eventos, date(2026, 12, 3))
+                sessao.commit()
+                linha = sessao.execute(text(
+                    "SELECT ticker, score FROM oportunidades_triagem"
+                    " WHERE ticker='BOOM11'"
+                )).first()
+        self.assertEqual([item["ticker"] for item in aprovados], ["BOOM11"])
+        self.assertEqual(contagem, {"aprovados": 1, "reprovados": 0, "sem_dados": 0})
+        self.assertIsNotNone(linha, "a auditoria deve ter sido gravada")
+        motivos = json.loads(guardadas["motivos"])
+        criterios = json.loads(guardadas["criterios"])
+        self.assertEqual(criterios["pvp"], 0.95)
+        self.assertEqual(criterios["dy"], 0.12)
+        self.assertTrue(all(
+            isinstance(m.get("valor"), (int, float)) or m.get("valor") is None
+            for m in motivos
+        ))
 
 
 if __name__ == "__main__":

@@ -49,7 +49,10 @@ jobs:
             echo 'pronta=false' >> "$GITHUB_OUTPUT"
             echo '⚠️ Mercado amplo inativo ou BRAPI_TOKEN ausente.' >> "$GITHUB_STEP_SUMMARY"
           fi
-      - name: Importar fechamento e gerar ranking diário
+      # Importar e ranking diário são steps separados: na run 47527976170
+      # (05/12) os dois dividiam um step e o erro sumiu sem logs públicos.
+      - name: Importar fechamento
+        id: importar
         if: steps.fonte.outputs.pronta == 'true' && (github.event.schedule == '0 5 * * 2-6' || (github.event_name == 'workflow_dispatch' && inputs.modo == 'importar'))
         run: |
           data="${{ inputs.data }}"
@@ -58,12 +61,30 @@ jobs:
           else
             python -m scripts.mercado_amplo_eod --modo importar
           fi
-          if [[ "${{ github.event_name }}" == schedule ]]; then
-            python -m scripts.mercado_amplo_eod --modo diario
-          fi
+      - name: Gerar ranking diário
+        id: diario
+        if: steps.fonte.outputs.pronta == 'true' && github.event.schedule == '0 5 * * 2-6'
+        run: python -m scripts.mercado_amplo_eod --modo diario
       - name: Gerar ranking semanal
+        id: semanal
         if: steps.fonte.outputs.pronta == 'true' && (github.event.schedule == '0 12 * * 6' || (github.event_name == 'workflow_dispatch' && inputs.modo == 'semanal'))
         run: python -m scripts.mercado_amplo_eod --modo semanal
       - name: Reprocessar ranking diário
+        id: reprocessar_diario
         if: steps.fonte.outputs.pronta == 'true' && github.event_name == 'workflow_dispatch' && inputs.modo == 'diario'
         run: python -m scripts.mercado_amplo_eod --modo diario
+      - name: Registrar motivo da falha
+        if: failure()
+        run: |
+          {
+            echo "## Mercado amplo — falha na run"
+            echo ""
+            echo "| Etapa | Resultado |"
+            echo "|---|---|"
+            echo "| Importar fechamento | ${{ steps.importar.outcome }} |"
+            echo "| Ranking diário | ${{ steps.diario.outcome }} |"
+            echo "| Ranking semanal | ${{ steps.semanal.outcome }} |"
+            echo "| Reprocessar ranking diário | ${{ steps.reprocessar_diario.outcome }} |"
+            echo ""
+            echo "Ver o log do step com falha acima para o erro exato."
+          } >> "$GITHUB_STEP_SUMMARY"

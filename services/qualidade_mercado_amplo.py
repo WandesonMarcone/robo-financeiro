@@ -1,10 +1,34 @@
 """Reaproveita a triagem existente antes de entregar movimentos do mercado amplo."""
 from __future__ import annotations
 
+import math
 from collections import Counter
 from datetime import timedelta
+from decimal import Decimal
 
 from sqlalchemy import inspect, text
+
+
+def _numero_para_auditoria(valor):
+    """Normaliza um indicador vindo do banco para float serializável.
+
+    O Neon devolve colunas ``numeric`` como ``Decimal`` e o ``json.dumps``
+    da auditoria (``services/oportunidades_auditaveis.py``) não serializa
+    Decimal — foi a causa da falha do ranking diário de 05/12/2026
+    (``TypeError: Object of type Decimal is not JSON serializable``).
+    None continua None; texto (ex.: segmento) segue como está; NaN e
+    infinito viram None (dado ausente).
+    """
+    if valor is None or isinstance(valor, bool):
+        return None
+    if isinstance(valor, (Decimal, int, float)):
+        numero = float(valor)
+        return numero if math.isfinite(numero) else None
+    try:
+        numero = float(valor)
+    except (TypeError, ValueError):
+        return valor
+    return numero if math.isfinite(numero) else None
 
 
 def _buscar_indicadores_fii_fundamentus(tickers):
@@ -163,6 +187,12 @@ def filtrar_por_oportunidade(sessao, eventos, referencia):
     fiis_avaliados = set()
     for ticker, pvp, dy, liquidez, qtd_imoveis in fiis:
         ticker = str(ticker).upper()
+        # Valores do Neon chegam como Decimal (colunas numeric): normalizar
+        # aqui para que motivos/critérios serializem no jsonb da auditoria.
+        pvp = _numero_para_auditoria(pvp)
+        dy = _numero_para_auditoria(dy)
+        liquidez = _numero_para_auditoria(liquidez)
+        qtd_imoveis = _numero_para_auditoria(qtd_imoveis)
         indicadores = {"pvp": pvp, "dy": dy, "liquidez": liquidez,
                        "vacancia": None, "inadimplencia": None,
                        "imoveis": qtd_imoveis, "segmento": None}

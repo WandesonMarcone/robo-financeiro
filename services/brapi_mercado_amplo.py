@@ -6,6 +6,8 @@ As listas de ações, units e FIIs são públicas; não há consulta por ticker.
 from __future__ import annotations
 
 import json
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import date, datetime
@@ -14,6 +16,11 @@ from zoneinfo import ZoneInfo
 
 BASE = "https://brapi.dev/api"
 SUBTIPOS = {"stock": "ACAO", "unit": "ACAO", "fii": "FII"}
+# A Brapi oscila (429/5xx e timeouts curtos). Retentar erros transitórios
+# evita derrubar o importar inteiro por uma falha de segundos; erros
+# definitivos (4xx fora 429, resposta inválida) não são retentados.
+TENTATIVAS_BRAPI = 3
+ESPERAS_BRAPI_SEGUNDOS = (1, 3, 9)
 
 
 def _decimal(valor):
@@ -24,21 +31,41 @@ def _decimal(valor):
         return None
 
 
-def _json_get(url, *, token=None, abrir=urllib.request.urlopen):
+def _erro_brapi_tentavel(exc):
+    """Só erros transitórios da fonte são retentados: 429/5xx e rede/timeout."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code == 429 or exc.code >= 500
+    return isinstance(exc, (urllib.error.URLError, TimeoutError))
+
+
+def _json_get(url, *, token=None, abrir=urllib.request.urlopen, dormir=None):
+    dormir = dormir or time.sleep
     cabecalhos = {"Accept": "application/json", "User-Agent": "robo-financeiro/2.0"}
     if token:
         cabecalhos["Authorization"] = "Bearer " + token
-    with abrir(urllib.request.Request(url, headers=cabecalhos), timeout=30) as resposta:
-        if resposta.status != 200:
-            raise RuntimeError(f"brapi HTTP {resposta.status}")
-        dados = json.load(resposta)
-    if not isinstance(dados, dict):
-        raise ValueError("resposta brapi inválida")
-    return dados
+    ultimo_erro = None
+    for tentativa in range(TENTATIVAS_BRAPI):
+        try:
+            with abrir(urllib.request.Request(url, headers=cabecalhos), timeout=30) as resposta:
+                if resposta.status != 200:
+                    raise urllib.error.HTTPError(
+                        url, resposta.status, f"brapi HTTP {resposta.status}",
+                        hdrs=None, fp=None)
+                dados = json.load(resposta)
+            if not isinstance(dados, dict):
+                raise ValueError("resposta brapi inválida")
+            return dados
+        except Exception as exc:
+            if not _erro_brapi_tentavel(exc) or tentativa == TENTATIVAS_BRAPI - 1:
+                raise
+            ultimo_erro = exc
+            dormir(ESPERAS_BRAPI_SEGUNDOS[tentativa])
+    raise ultimo_erro  # inalcançável: a última tentativa sempre propaga
 
 
-def _conferir_pregao(ticker, referencia, *, token=None, abrir=urllib.request.urlopen):
-    dados = _json_get(BASE + "/quote/" + ticker, token=token, abrir=abrir)
+def _conferir_pregao(ticker, referencia, *, token=None, abrir=urllib.request.urlopen,
+                     dormir=None):
+    dados = _json_get(BASE + "/quote/" + ticker, token=token, abrir=abrir, dormir=dormir)
     cotacoes = dados.get("results") or []
     if not cotacoes or cotacoes[0].get("symbol") != ticker:
         raise ValueError(f"cotação de referência ausente: {ticker}")
@@ -49,13 +76,15 @@ def _conferir_pregao(ticker, referencia, *, token=None, abrir=urllib.request.url
     return cotacao
 
 
-def buscar_lote(referencia: date, *, token: str, abrir=urllib.request.urlopen):
+def buscar_lote(referencia: date, *, token: str, abrir=urllib.request.urlopen,
+                  dormir=None):
     """Até sete chamadas públicas e uma autenticada, sem consulta por ativo."""
     if not token:
         raise RuntimeError("BRAPI_TOKEN ausente para conferir a data dos FIIs")
     sentinelas = {
-        "PETR4": _conferir_pregao("PETR4", referencia, abrir=abrir),
-        "MXRF11": _conferir_pregao("MXRF11", referencia, token=token, abrir=abrir),
+        "PETR4": _conferir_pregao("PETR4", referencia, abrir=abrir, dormir=dormir),
+        "MXRF11": _conferir_pregao("MXRF11", referencia, token=token, abrir=abrir,
+                                   dormir=dormir),
     }
     ativos, cotacoes, vistos = set(), [], set()
     for subtipo, classe in SUBTIPOS.items():
@@ -63,7 +92,7 @@ def buscar_lote(referencia: date, *, token: str, abrir=urllib.request.urlopen):
         while True:
             url = BASE + "/quote/list?" + urllib.parse.urlencode(
                 {"subType": subtipo, "limit": 2000, "page": pagina})
-            dados = _json_get(url, abrir=abrir)
+            dados = _json_get(url, abrir=abrir, dormir=dormir)
             itens = dados.get("stocks")
             if not isinstance(itens, list) or dados.get("totalCount") is None:
                 raise ValueError(f"lista de {subtipo} sem cobertura verificável")

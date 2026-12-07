@@ -2,8 +2,42 @@
 from __future__ import annotations
 
 import json
-from datetime import date
+import math
+from datetime import date, datetime
+from decimal import Decimal
 from sqlalchemy import inspect, text
+
+
+def _para_json_seguro(valor):
+    """Converte valores para tipos serializáveis em JSON (jsonb do Neon).
+
+    O Neon devolve colunas ``numeric`` como ``Decimal`` e o Fundamentus
+    pode entregar NaN; nenhum dos dois serializa em ``json.dumps`` — e o
+    NaN ainda gera um literal inválido para o jsonb. A triagem nunca pode
+    morrer por causa da auditoria: Decimal vira float, NaN/infinito vira
+    null, datas viram ISO e escalares numpy (método ``.item()``) viram o
+    valor Python correspondente. Qualquer outro tipo vira string.
+    """
+    if valor is None or isinstance(valor, (str, bool, int)):
+        return valor
+    if isinstance(valor, Decimal):
+        numero = float(valor)
+        return numero if math.isfinite(numero) else None
+    if isinstance(valor, float):
+        return valor if math.isfinite(valor) else None
+    if isinstance(valor, (datetime, date)):
+        return valor.isoformat()
+    if isinstance(valor, dict):
+        return {str(chave): _para_json_seguro(item) for chave, item in valor.items()}
+    if isinstance(valor, (list, tuple)):
+        return [_para_json_seguro(item) for item in valor]
+    item = getattr(valor, "item", None)
+    if callable(item):
+        try:
+            return _para_json_seguro(item())
+        except Exception:
+            pass
+    return str(valor)
 
 
 def registrar(sessao, ticker, classe, referencia, elegivel, criterios, motivos,
@@ -32,8 +66,8 @@ def registrar(sessao, ticker, classe, referencia, elegivel, criterios, motivos,
           criterios=EXCLUDED.criterios,criado_em=NOW()
     """), {"ticker": str(ticker).upper(), "classe": str(classe).upper(),
            "referencia": referencia or date.today(), "score": score,
-           "elegivel": bool(elegivel), "motivos": json.dumps(motivos or [], ensure_ascii=False),
-           "criterios": json.dumps(criterios or {}, ensure_ascii=False), "fonte": fonte})
+           "elegivel": bool(elegivel), "motivos": json.dumps(_para_json_seguro(motivos or []), ensure_ascii=False),
+           "criterios": json.dumps(_para_json_seguro(criterios or {}), ensure_ascii=False), "fonte": fonte})
     return True
 
 
