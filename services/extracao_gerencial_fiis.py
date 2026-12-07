@@ -27,14 +27,16 @@ Regras anti-invenção (duras, sem exceção):
   sobrescreve um valor já existente na planilha ou no Neon.
 * A extração só acontece quando chega um relatório gerencial NOVO
   (dedup por ``id_b3`` do documento). Não há reextração semanal.
-* Trava de fundo de papel (``eh_fundo_papel``): antes de qualquer
-  chamada de IA, o tipo do FII (coluna B do BD_FIIs ou segmentos do
-  fluxo de documentos) é verificado. Fundo de papel não tem imóveis
-  nem inquilinos, então WALT/inquilinos não existem para ele: a
-  extração é ignorada (status ``FUNDO_PAPEL``), sem chamada de IA e
-  sem escrita no Neon; K e J recebem "N/A — fundo de papel" só onde
-  ainda está "Pendente de IA". Tipo desconhecido/ilegível é fail-open
-  (extrai normalmente).
+* Trava de fundo de papel POR CAMPO (``eh_fundo_papel``): antes de
+  qualquer chamada de IA, o tipo do FII (coluna B do BD_FIIs ou
+  segmentos do fluxo de documentos) é verificado. Fundo de papel não
+  tem imóveis nem inquilinos, então WALT, inquilinos e vacância não
+  existem para ele: esses campos são pulados SEM chamada de IA
+  (``null`` + "N/A — fundo de papel" em K e J, só onde ainda está
+  "Pendente de IA"). A alavancagem EXISTE em fundo de papel e é
+  extraída com uma única chamada de IA de prompt reduzido (só
+  alavancagem), para gastar o mínimo de tokens. Tipo
+  desconhecido/ilegível é fail-open (extrai tudo normalmente).
 
 Destinos:
 
@@ -93,6 +95,16 @@ TIPOS_FUNDO_PAPEL = frozenset({
 
 AVISO_SEM_DADO = "Não informado no gerencial"
 AVISO_PAPEL = "N/A — fundo de papel"
+
+# Campos que não se aplicam a fundo de papel: pulados sem chamada de IA.
+# A alavancagem NÃO está aqui — ela existe em fundo de papel e é
+# extraída com prompt reduzido (ver montar_prompt_alavancagem).
+CAMPOS_NAO_APLICAVEIS_PAPEL = (
+    "walt_anos",
+    "inquilinos",
+    "vacancia_fisica_pct",
+    "vacancia_financeira_pct",
+)
 
 SYSTEM_PROMPT = (
     "Você é um analista financeiro sênior especializado em Fundos "
@@ -153,6 +165,42 @@ REGRAS (o descumprimento invalida a extração):
    curto do relatório que contenha esse número. Sem trecho literal, o
    campo é tratado como não informado.
 7. data_referencia é a data de referência do relatório (AAAA-MM-DD) ou
+   null se não for possível determinar.
+"""
+
+
+def montar_prompt_alavancagem(ticker: str, texto: str) -> str:
+    """Prompt reduzido: SOMENTE alavancagem, para fundo de papel.
+
+    WALT, inquilinos e vacância não existem em fundo de papel e nem são
+    pedidos — a resposta é curta e gasta o mínimo de tokens.
+    """
+    return f"""Analise o relatório gerencial do FII {ticker} abaixo e extraia
+SOMENTE a alavancagem declarada, no JSON da estrutura obrigatória.
+Responda SOMENTE o JSON. NÃO extraia WALT, inquilinos ou vacância:
+esses dados não se aplicam a fundo de papel.
+
+TEXTO DO RELATÓRIO:
+{texto}
+
+ESTRUTURA OBRIGATÓRIA:
+{{
+  "alavancagem_pct": null,
+  "data_referencia": "2026-10-31",
+  "evidencias": [{{"campo": "alavancagem_pct", "trecho": "trecho literal curto do relatório"}}],
+  "campos_nao_informados": ["alavancagem_pct"],
+  "observacao": ""
+}}
+
+REGRAS (o descumprimento invalida a extração):
+1. NUNCA invente ou estime. alavancagem_pct é o % declarado no relatório
+   (dívida/PL, LTV ou compromissadas/PL, conforme o relatório declarar).
+   Não calcule a partir de balanço nem do informe mensal: se não estiver
+   declarado, é null e o campo vai para campos_nao_informados.
+2. Para a alavancagem preenchida, inclua em evidencias um trecho LITERAL
+   curto do relatório que contenha esse número. Sem trecho literal, o
+   campo é tratado como não informado.
+3. data_referencia é a data de referência do relatório (AAAA-MM-DD) ou
    null se não for possível determinar.
 """
 
@@ -517,6 +565,161 @@ def extrair_dados_gerencial_dupla(
     return dados_1, metadados
 
 
+def _validar_alavancagem(bruto: dict, texto_fonte: str) -> tuple[dict, list[str]]:
+    """Valida a extração reduzida (só alavancagem). Campo sem prova vira null."""
+    bruto = bruto or {}
+    dados = {
+        "alavancagem_pct": _normalizar_numero(bruto.get("alavancagem_pct")),
+        "data_referencia": str(bruto.get("data_referencia") or "").strip() or None,
+        "evidencias": [],
+        "campos_nao_informados": [],
+        "observacao": str(bruto.get("observacao") or "").strip(),
+    }
+    for item in bruto.get("evidencias") or []:
+        if not isinstance(item, dict):
+            continue
+        campo = str(item.get("campo") or "").strip()
+        trecho = str(item.get("trecho") or "").strip()
+        if campo and trecho:
+            dados["evidencias"].append({"campo": campo, "trecho": trecho})
+    for campo in bruto.get("campos_nao_informados") or []:
+        campo = str(campo or "").strip()
+        if campo and campo not in dados["campos_nao_informados"]:
+            dados["campos_nao_informados"].append(campo)
+    problemas: list[str] = []
+    valor = dados["alavancagem_pct"]
+    if valor is None:
+        if "alavancagem_pct" not in dados["campos_nao_informados"]:
+            dados["campos_nao_informados"].append("alavancagem_pct")
+    elif not (0.0 <= valor <= ALAVANCAGEM_MAX_PCT):
+        dados["alavancagem_pct"] = None
+        if "alavancagem_pct" not in dados["campos_nao_informados"]:
+            dados["campos_nao_informados"].append("alavancagem_pct")
+        problemas.append("alavancagem_pct: fora da faixa 0–200%")
+    else:
+        trecho = _evidencia_de(dados, "alavancagem_pct")
+        texto_norm = _normalizar_texto(texto_fonte or "")
+        if not trecho:
+            dados["alavancagem_pct"] = None
+            dados["campos_nao_informados"].append("alavancagem_pct")
+            problemas.append("alavancagem_pct: sem trecho de evidência literal")
+        elif _normalizar_texto(trecho) not in texto_norm:
+            dados["alavancagem_pct"] = None
+            dados["campos_nao_informados"].append("alavancagem_pct")
+            problemas.append(
+                "alavancagem_pct: trecho de evidência não existe no texto-fonte"
+            )
+        elif not _valor_em_trecho(valor, trecho):
+            dados["alavancagem_pct"] = None
+            dados["campos_nao_informados"].append("alavancagem_pct")
+            problemas.append(
+                "alavancagem_pct: trecho de evidência não contém o número informado"
+            )
+    return dados, problemas
+
+
+def _extrair_alavancagem_uma_passada(texto: str, ticker: str, analisar=None) -> dict:
+    """Uma extração reduzida (só alavancagem) pela IA real."""
+    if analisar is None:
+        from modules.module_ia import analisar_fatos_com_ia
+
+        analisar = analisar_fatos_com_ia
+    prompt = montar_prompt_alavancagem(ticker, texto[:LIMITE_TEXTO_PROMPT])
+    resposta = analisar(
+        prompt,
+        system_prompt=SYSTEM_PROMPT,
+        response_format={"type": "json_object"},
+        falhar_se_indisponivel=True,
+    )
+    bruto = _limpar_json_resposta(resposta)
+    dados, problemas = _validar_alavancagem(bruto, texto)
+    if problemas:
+        logger.warning(
+            "Extração de alavancagem %s com problemas: %s",
+            ticker, "; ".join(problemas),
+        )
+    return dados
+
+
+def comparar_alavancagem(primeira: dict, segunda: dict) -> tuple[bool, list[str]]:
+    """Compara duas extrações reduzidas de alavancagem."""
+    divergencias: list[str] = []
+    if not _numeros_iguais(
+        primeira.get("alavancagem_pct"), segunda.get("alavancagem_pct"),
+        TOLERANCIA_PCT,
+    ):
+        divergencias.append(
+            f"alavancagem_pct: {primeira.get('alavancagem_pct')} vs {segunda.get('alavancagem_pct')}"
+        )
+    data_1 = str(primeira.get("data_referencia") or "")[:7]
+    data_2 = str(segunda.get("data_referencia") or "")[:7]
+    if data_1 and data_2 and data_1 != data_2:
+        divergencias.append(f"data_referencia: {data_1} vs {data_2}")
+    return (not divergencias), divergencias
+
+
+def extrair_alavancagem_dupla(
+    texto: str, ticker: str, analisar_dupla=None
+) -> tuple[dict, dict]:
+    """Duas extrações reduzidas independentes (só alavancagem).
+
+    Retorna ``(extracao_reduzida, metadados)`` com o mesmo formato de
+    ``extrair_dados_gerencial_dupla``. Em divergência, a extração
+    devolvida é a primeira, mas NÃO deve ser gravada — o chamador decide.
+    """
+    if analisar_dupla is None:
+        from modules.module_ia import analisar_fatos_com_dupla_ia
+
+        analisar_dupla = analisar_fatos_com_dupla_ia
+    prompt = montar_prompt_alavancagem(ticker, texto[:LIMITE_TEXTO_PROMPT])
+    primeira, segunda = analisar_dupla(
+        prompt,
+        system_prompt=SYSTEM_PROMPT,
+        response_format={"type": "json_object"},
+    )
+    dados_1, _ = _validar_alavancagem(
+        _limpar_json_resposta(primeira[0]), texto
+    )
+    dados_2, _ = _validar_alavancagem(
+        _limpar_json_resposta(segunda[0]), texto
+    )
+    acordo, divergencias = comparar_alavancagem(dados_1, dados_2)
+    metadados = {
+        "status": STATUS_CONCORDANTE if acordo else STATUS_DIVERGENTE,
+        "divergencias": divergencias,
+        "provedor_1": primeira[1],
+        "modelo_1": primeira[2],
+        "provedor_2": segunda[1],
+        "modelo_2": segunda[2],
+    }
+    return dados_1, metadados
+
+
+def _montar_extracao_papel(reduzida: dict, tipo_fundo=None) -> dict:
+    """Extração canônica de fundo de papel: só a alavancagem vem da IA.
+
+    WALT, inquilinos e vacância são null — nunca passam pela IA.
+    ``fundo_papel`` True faz K/J virarem o aviso na planilha e impede
+    qualquer escrita de WALT no Neon.
+    """
+    return {
+        "walt_anos": None,
+        "alavancagem_pct": reduzida.get("alavancagem_pct"),
+        "inquilinos": [],
+        "vacancia_fisica_pct": None,
+        "vacancia_financeira_pct": None,
+        "prazo_medio_carteira_cri_anos": None,
+        "fundo_papel": True,
+        "data_referencia": reduzida.get("data_referencia"),
+        "evidencias": reduzida.get("evidencias") or [],
+        "campos_nao_informados": list(reduzida.get("campos_nao_informados") or []),
+        "campos_pulados_papel": list(CAMPOS_NAO_APLICAVEIS_PAPEL),
+        "observacao": reduzida.get("observacao") or "",
+        "extracao_parcial_papel": True,
+        "tipo_fundo": tipo_fundo,
+    }
+
+
 def _fmt_numero(valor: float) -> str:
     """pt-BR com até 2 decimais, sem zeros à direita ("4", "4,47", "19,19")."""
     texto = f"{round(float(valor), 2):.2f}".replace(".", ",")
@@ -656,6 +859,57 @@ def aplicar_aviso_fundo_papel(planilha, ticker: str) -> dict:
     return {"ticker": ticker, "linha": linha, "gravados": gravados}
 
 
+def _aplicar_alavancagem_planilha(planilha, ticker: str, alavancagem_pct) -> dict:
+    """Grava só a coluna L (alavancagem), sem apagar valor válido.
+
+    Valor presente grava o %; ausente grava "Não informado no gerencial".
+    Só escreve quando a célula ainda não tem valor válido.
+    """
+    ticker = str(ticker or "").strip().upper()
+    aba = planilha.worksheet("BD_FIIs")
+    tickers = [str(t).strip().upper() for t in aba.col_values(1)[1:]]
+    if ticker not in tickers:
+        return {"ticker": ticker, "gravados": {}, "motivo": "ticker ausente em BD_FIIs"}
+    linha = tickers.index(ticker) + 2
+    try:
+        atual = aba.cell(linha, 12).value
+    except Exception:
+        atual = None
+    if _celula_tem_valor(atual):
+        return {"ticker": ticker, "linha": linha, "gravados": {}}
+    novo = (
+        f"{_fmt_numero(alavancagem_pct)}%"
+        if alavancagem_pct is not None
+        else AVISO_SEM_DADO
+    )
+    aba.batch_update([{"range": f"L{linha}", "values": [[novo]]}])
+    return {"ticker": ticker, "linha": linha, "gravados": {"L": novo}}
+
+
+def _aplicar_extracao_papel_planilha(planilha, ticker: str, extracao: dict) -> dict:
+    """Persistência do caminho parcial de fundo de papel em BD_FIIs.
+
+    K e J recebem "N/A — fundo de papel" só onde ainda está "Pendente
+    de IA" (``aplicar_aviso_fundo_papel``); L recebe a alavancagem
+    extraída (ou o aviso de ausência). H nunca é tocada: vacância não
+    se aplica a fundo de papel.
+    """
+    aviso = aplicar_aviso_fundo_papel(planilha, ticker)
+    alavancagem = _aplicar_alavancagem_planilha(
+        planilha, ticker, (extracao or {}).get("alavancagem_pct")
+    )
+    gravados = {**aviso.get("gravados", {}), **alavancagem.get("gravados", {})}
+    linha = aviso.get("linha", alavancagem.get("linha"))
+    if gravados:
+        _registrar_log(
+            planilha,
+            ticker,
+            "Extração gerencial (fundo de papel, só alavancagem): "
+            + ", ".join(f"{c}={v}" for c, v in gravados.items()),
+        )
+    return {"ticker": ticker, "linha": linha, "gravados": gravados}
+
+
 def ja_tem_extracao(resumo_ia, documento_id_b3: str) -> bool:
     """Dedup: o documento já teve extração concordante registrada?"""
     if isinstance(resumo_ia, str):
@@ -694,12 +948,13 @@ def processar_extracao_gerencial(
     resultante (com status) deve ser mesclada em ``resumo_ia`` do documento
     pelo chamador, sob a chave ``extracao_gerencial_dados``.
 
-    Trava de fundo de papel: se ``tipo_fundo`` (ou a coluna B do BD_FIIs,
-    quando a planilha está disponível) identifica um fundo de papel, a
-    extração é ignorada ANTES de qualquer chamada de IA (status
-    ``FUNDO_PAPEL``), sem escrita no Neon; K e J recebem "N/A — fundo de
-    papel" só onde ainda está "Pendente de IA". Tipo desconhecido é
-    fail-open e extrai normalmente.
+    Trava de fundo de papel POR CAMPO: se ``tipo_fundo`` (ou a coluna B
+    do BD_FIIs, quando a planilha está disponível) identifica um fundo
+    de papel, WALT, inquilinos e vacância são pulados SEM chamada de IA
+    (status ``FUNDO_PAPEL``) e só a alavancagem é extraída, com prompt
+    reduzido e dupla checagem; K e J recebem "N/A — fundo de papel" só
+    onde ainda está "Pendente de IA" e L recebe a alavancagem. Tipo
+    desconhecido é fail-open e extrai tudo normalmente.
     """
     from modules.module_ia import IAIndisponivelError
 
@@ -728,55 +983,77 @@ def processar_extracao_gerencial(
                 "Não foi possível resolver o tipo do FII %s: %s", ticker, erro
             )
             tipo_fundo = None
-    if eh_fundo_papel(tipo_fundo):
-        resultado["status"] = STATUS_FUNDO_PAPEL
-        resultado["extracao"] = {
-            "fundo_papel": True,
-            "tipo_fundo": tipo_fundo,
-            "documento_id_b3": str(documento_id_b3 or ""),
-            "fonte_documento": nome_documento,
-            "url_pdf": url_pdf,
-        }
-        if planilha is not None:
-            try:
-                resultado["planilha"] = aplicar_aviso_fundo_papel(planilha, ticker)
-            except Exception as erro:
-                logger.warning(
-                    "Falha ao anotar fundo de papel %s na planilha: %s",
-                    ticker, erro, exc_info=True,
-                )
-                resultado["problemas"].append(f"planilha: {type(erro).__name__}")
-        return resultado
+    eh_papel = eh_fundo_papel(tipo_fundo)
     if not (texto or "").strip():
         resultado["status"] = STATUS_CHECAGEM_UNICA
         resultado["problemas"] = ["texto do relatório vazio — nada extraído"]
         return resultado
 
-    try:
-        extracao, metadados = extrair_dados_gerencial_dupla(
-            texto, ticker, analisar_dupla=analisar_dupla
-        )
-    except IAIndisponivelError:
-        # Só um provedor disponível: extrai uma vez, mas NÃO grava —
-        # vai para revisão humana em vez de virar dado oficial.
-        logger.warning("Dupla IA indisponível para %s; extração única sem gravação", ticker)
+    if eh_papel:
+        # Caminho parcial: WALT, inquilinos e vacância não se aplicam a
+        # fundo de papel e são pulados SEM chamada de IA. Só a
+        # alavancagem é extraída, com prompt reduzido e dupla checagem.
         try:
-            extracao = _extrair_uma_passada(texto, ticker, analisar=analisar)
+            reduzida, metadados = extrair_alavancagem_dupla(
+                texto, ticker, analisar_dupla=analisar_dupla
+            )
+        except IAIndisponivelError:
+            # Só um provedor disponível: extrai uma vez, mas NÃO grava —
+            # vai para revisão humana em vez de virar dado oficial.
+            logger.warning(
+                "Dupla IA indisponível para %s; extração única de alavancagem sem gravação",
+                ticker,
+            )
+            try:
+                reduzida = _extrair_alavancagem_uma_passada(
+                    texto, ticker, analisar=analisar
+                )
+            except Exception as erro:
+                resultado["status"] = STATUS_CHECAGEM_UNICA
+                resultado["problemas"] = [f"IA indisponível: {type(erro).__name__}"]
+                return resultado
+            resultado.update(
+                status=STATUS_CHECAGEM_UNICA,
+                extracao=_montar_extracao_papel(reduzida, tipo_fundo),
+                problemas=["segunda checagem de IA indisponível — aguardar revisão"],
+            )
+            resultado["extracao"].update(
+                documento_id_b3=str(documento_id_b3 or ""),
+                fonte_documento=nome_documento,
+                url_pdf=url_pdf,
+            )
+            return resultado
         except Exception as erro:
             resultado["status"] = STATUS_CHECAGEM_UNICA
-            resultado["problemas"] = [f"IA indisponível: {type(erro).__name__}"]
+            resultado["problemas"] = [f"falha na extração: {type(erro).__name__}: {erro}"]
             return resultado
-        resultado.update(
-            status=STATUS_CHECAGEM_UNICA,
-            extracao={**extracao, "documento_id_b3": str(documento_id_b3 or ""),
-                      "fonte_documento": nome_documento, "url_pdf": url_pdf},
-            problemas=["segunda checagem de IA indisponível — aguardar revisão"],
-        )
-        return resultado
-    except Exception as erro:
-        resultado["status"] = STATUS_CHECAGEM_UNICA
-        resultado["problemas"] = [f"falha na extração: {type(erro).__name__}: {erro}"]
-        return resultado
+        extracao = _montar_extracao_papel(reduzida, tipo_fundo)
+    else:
+        try:
+            extracao, metadados = extrair_dados_gerencial_dupla(
+                texto, ticker, analisar_dupla=analisar_dupla
+            )
+        except IAIndisponivelError:
+            # Só um provedor disponível: extrai uma vez, mas NÃO grava —
+            # vai para revisão humana em vez de virar dado oficial.
+            logger.warning("Dupla IA indisponível para %s; extração única sem gravação", ticker)
+            try:
+                extracao = _extrair_uma_passada(texto, ticker, analisar=analisar)
+            except Exception as erro:
+                resultado["status"] = STATUS_CHECAGEM_UNICA
+                resultado["problemas"] = [f"IA indisponível: {type(erro).__name__}"]
+                return resultado
+            resultado.update(
+                status=STATUS_CHECAGEM_UNICA,
+                extracao={**extracao, "documento_id_b3": str(documento_id_b3 or ""),
+                          "fonte_documento": nome_documento, "url_pdf": url_pdf},
+                problemas=["segunda checagem de IA indisponível — aguardar revisão"],
+            )
+            return resultado
+        except Exception as erro:
+            resultado["status"] = STATUS_CHECAGEM_UNICA
+            resultado["problemas"] = [f"falha na extração: {type(erro).__name__}: {erro}"]
+            return resultado
 
     extracao = {
         **extracao,
@@ -789,7 +1066,7 @@ def processar_extracao_gerencial(
     if metadados.get("status") == STATUS_DIVERGENTE:
         resultado["status"] = STATUS_DIVERGENTE
         return resultado
-    resultado["status"] = STATUS_CONCORDANTE
+    resultado["status"] = STATUS_FUNDO_PAPEL if eh_papel else STATUS_CONCORDANTE
 
     if planilha is None and abrir_planilha is not None:
         try:
@@ -799,9 +1076,14 @@ def processar_extracao_gerencial(
             planilha = None
     if planilha is not None:
         try:
-            resultado["planilha"] = aplicar_extracao_planilha(
-                planilha, ticker, extracao, atualizar_vacancia=atualizar_vacancia
-            )
+            if eh_papel:
+                resultado["planilha"] = _aplicar_extracao_papel_planilha(
+                    planilha, ticker, extracao
+                )
+            else:
+                resultado["planilha"] = aplicar_extracao_planilha(
+                    planilha, ticker, extracao, atualizar_vacancia=atualizar_vacancia
+                )
         except Exception as erro:
             logger.warning("Falha ao gravar %s na planilha: %s", ticker, erro, exc_info=True)
             resultado["problemas"].append(f"planilha: {type(erro).__name__}")
