@@ -845,8 +845,8 @@ def rotina_processar_pendentes(documento_id: int | None = None, ticker: str | No
                                         abrir_planilha=_abrir_planilha,
                                         resumo_ia_existente=doc_db.resumo_ia,
                                         # Segmentos do resumo do gerencial: fundo de
-                                        # papel é ignorado antes de qualquer
-                                        # chamada de IA (trava de fundo de papel).
+                                        # papel pula WALT/inquilinos/vacância sem IA
+                                        # e extrai só a alavancagem (trava por campo).
                                         tipo_fundo=(extracao or {}).get("segmentos"),
                                     )
                                     doc_db.resumo_ia = _mesclar_resumo_ia(
