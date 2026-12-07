@@ -789,6 +789,7 @@ def rotina_processar_pendentes(documento_id: int | None = None, ticker: str | No
 
                     if "gerencial" in nome_limpo.lower() or "fato" in nome_limpo.lower():
                         print(f"🧠 Sugando texto profundo do PDF para a IA...")
+                        extracao = None
                         try:
                             with open(temp_filename, "rb") as arquivo_pdf:
                                 doc_db.texto_extraido = extrair_texto_rag(arquivo_pdf.read())
@@ -817,6 +818,56 @@ def rotina_processar_pendentes(documento_id: int | None = None, ticker: str | No
                                     )
                             except Exception:
                                 logger.warning("Auditoria de completude do FII %s indisponível", ticker, exc_info=True)
+                            # Extração estruturada (WALT, alavancagem, inquilinos,
+                            # vacância) por dupla checagem de IA, somente para
+                            # relatório gerencial NOVO. Não reextrai documento
+                            # já processado (dedup por id_b3) e nunca derruba
+                            # o processamento do documento se a extração falhar.
+                            if "gerencial" in nome_limpo.lower():
+                                try:
+                                    from services.extracao_gerencial_fiis import (
+                                        processar_extracao_gerencial,
+                                    )
+
+                                    def _abrir_planilha():
+                                        from modules.utils import conectar_gspread
+
+                                        return conectar_gspread().open_by_url(
+                                            config.SPREADSHEET_URL
+                                        )
+
+                                    resultado_extracao = processar_extracao_gerencial(
+                                        ticker,
+                                        doc_db.texto_extraido or texto_pdf,
+                                        id_doc,
+                                        nome_limpo,
+                                        url_pdf=link_gerado,
+                                        abrir_planilha=_abrir_planilha,
+                                        resumo_ia_existente=doc_db.resumo_ia,
+                                        # Segmentos do resumo do gerencial: fundo de
+                                        # papel pula WALT/inquilinos/vacância sem IA
+                                        # e extrai só a alavancagem (trava por campo).
+                                        tipo_fundo=(extracao or {}).get("segmentos"),
+                                    )
+                                    doc_db.resumo_ia = _mesclar_resumo_ia(
+                                        doc_db.resumo_ia,
+                                        {"extracao_gerencial_dados": {
+                                            "documento_id_b3": resultado_extracao.get("documento_id_b3"),
+                                            "status": resultado_extracao.get("status"),
+                                            "extracao": resultado_extracao.get("extracao"),
+                                            "divergencias": resultado_extracao.get("divergencias") or [],
+                                            "problemas": resultado_extracao.get("problemas") or [],
+                                        }},
+                                    )
+                                    print(
+                                        f"🧾 Extração gerencial {ticker}: "
+                                        f"{resultado_extracao.get('status')}"
+                                    )
+                                except Exception:
+                                    logger.warning(
+                                        "Extração gerencial do FII %s indisponível",
+                                        ticker, exc_info=True,
+                                    )
                         except Exception as e:
                             print(f"⚠️ Erro ao extrair RAG ({type(e).__name__}). Plano B (PyPDF2)...")
                             doc_db.texto_extraido = _compactar_texto_rag(texto_pdf)
