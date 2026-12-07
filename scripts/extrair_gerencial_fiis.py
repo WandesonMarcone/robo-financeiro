@@ -63,7 +63,7 @@ def executar(ticker=None, documento_id=None, limite=20, com_planilha=True, com_n
     planilha = None
     if com_planilha:
         planilha = _abrir_planilha()
-    resumo = {"processados": 0, "gravados": 0, "divergentes": 0, "pulados": 0, "erros": 0, "ignorados_papel": 0, "itens": []}
+    resumo = {"processados": 0, "gravados": 0, "divergentes": 0, "pulados": 0, "erros": 0, "papel_parcial": 0, "papel_alavancagem_extraida": 0, "itens": []}
     tipos_por_ticker = {}
     try:
         docs = _selecionar_pendentes(session, ticker, documento_id, limite)
@@ -73,11 +73,13 @@ def executar(ticker=None, documento_id=None, limite=20, com_planilha=True, com_n
                 resumo["pulados"] += 1
                 resumo["itens"].append({"ticker": ticker_doc, "documento_id_b3": doc.id_b3, "status": STATUS_JA_PROCESSADO})
                 continue
-            # Trava de fundo de papel na seleção: o tipo vem da coluna B
-            # do BD_FIIs. Fundo de papel não passa pela IA (a trava também
-            # existe dentro de processar_extracao_gerencial, como rede de
-            # segurança); sem planilha o tipo é desconhecido e extrai
-            # normalmente (fail-open).
+            # Trava de fundo de papel POR CAMPO na seleção: o tipo vem
+            # da coluna B do BD_FIIs. Fundo de papel não é ignorado
+            # inteiro: WALT/inquilinos/vacância são pulados sem IA e só
+            # a alavancagem é extraída (a trava também existe dentro de
+            # processar_extracao_gerencial, como rede de segurança); sem
+            # planilha o tipo é desconhecido e extrai tudo normalmente
+            # (fail-open).
             if ticker_doc not in tipos_por_ticker:
                 tipos_por_ticker[ticker_doc] = (
                     tipo_fundo_da_planilha(planilha, ticker_doc)
@@ -115,7 +117,13 @@ def executar(ticker=None, documento_id=None, limite=20, com_planilha=True, com_n
             if resultado.get("status") == STATUS_CONCORDANTE:
                 resumo["gravados"] += 1
             elif resultado.get("status") == STATUS_FUNDO_PAPEL:
-                resumo["ignorados_papel"] += 1
+                # Fundo de papel não é "ignorado": os campos que não se
+                # aplicam são pulados e a alavancagem é extraída.
+                resumo["papel_parcial"] += 1
+                if (resultado.get("extracao") or {}).get("alavancagem_pct") is not None:
+                    resumo["papel_alavancagem_extraida"] += 1
+                if (resultado.get("planilha") or {}).get("gravados"):
+                    resumo["gravados"] += 1
             elif resultado.get("status") == "DIVERGENTE":
                 resumo["divergentes"] += 1
             resumo["itens"].append({
