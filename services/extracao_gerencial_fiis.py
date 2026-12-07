@@ -27,6 +27,14 @@ Regras anti-invenção (duras, sem exceção):
   sobrescreve um valor já existente na planilha ou no Neon.
 * A extração só acontece quando chega um relatório gerencial NOVO
   (dedup por ``id_b3`` do documento). Não há reextração semanal.
+* Trava de fundo de papel (``eh_fundo_papel``): antes de qualquer
+  chamada de IA, o tipo do FII (coluna B do BD_FIIs ou segmentos do
+  fluxo de documentos) é verificado. Fundo de papel não tem imóveis
+  nem inquilinos, então WALT/inquilinos não existem para ele: a
+  extração é ignorada (status ``FUNDO_PAPEL``), sem chamada de IA e
+  sem escrita no Neon; K e J recebem "N/A — fundo de papel" só onde
+  ainda está "Pendente de IA". Tipo desconhecido/ilegível é fail-open
+  (extrai normalmente).
 
 Destinos:
 
@@ -68,6 +76,20 @@ STATUS_CONCORDANTE = "CONCORDANTE"
 STATUS_DIVERGENTE = "DIVERGENTE"
 STATUS_CHECAGEM_UNICA = "CHECAGEM_UNICA"
 STATUS_JA_PROCESSADO = "JA_PROCESSADO"
+STATUS_FUNDO_PAPEL = "FUNDO_PAPEL"
+
+# Tipos de FII que são de papel, após normalização (sem acento,
+# minúsculas, espaços ao redor de "/" removidos). A trava é por tipo
+# EXATO: "papel/tijolo" ou "misto" NÃO é papel (fundo misto tem
+# inquilinos) e cai no fail-open, extraindo normalmente.
+TIPOS_FUNDO_PAPEL = frozenset({
+    "papel",
+    "papel/cri",
+    "cri",
+    "titulos e valores mobiliarios",
+    "fundo de papel",
+    "papel cri",
+})
 
 AVISO_SEM_DADO = "Não informado no gerencial"
 AVISO_PAPEL = "N/A — fundo de papel"
@@ -138,6 +160,62 @@ REGRAS (o descumprimento invalida a extração):
 def _normalizar_texto(texto: str) -> str:
     bruto = unicodedata.normalize("NFKC", str(texto or ""))
     return " ".join(bruto.split()).strip().lower()
+
+
+def _sem_acentos(texto: str) -> str:
+    decomposicao = unicodedata.normalize("NFKD", texto)
+    return "".join(c for c in decomposicao if unicodedata.category(c) != "Mn")
+
+
+def _normalizar_tipo_fundo(tipo) -> str | None:
+    """Tipo normalizado para comparação exata, ou None se vazio."""
+    if tipo is None:
+        return None
+    texto = _sem_acentos(str(tipo)).lower().strip()
+    texto = re.sub(r"\s+", " ", texto)
+    texto = re.sub(r"\s*/\s*", "/", texto)
+    return texto or None
+
+
+def eh_fundo_papel(tipo) -> bool:
+    """True só quando o tipo identifica um fundo de papel.
+
+    Aceita a string do tipo (coluna B do BD_FIIs) ou a lista de
+    segmentos do fluxo de documentos. Lista só é papel quando TODOS
+    os segmentos são de papel — fundo misto extrai normalmente.
+    Tipo desconhecido/ilegível é fail-open: retorna False.
+    """
+    if tipo is None:
+        return False
+    if isinstance(tipo, (list, tuple, set)):
+        normalizados = [
+            item for item in (_normalizar_tipo_fundo(item) for item in tipo)
+            if item
+        ]
+        return bool(normalizados) and all(
+            item in TIPOS_FUNDO_PAPEL for item in normalizados
+        )
+    normalizado = _normalizar_tipo_fundo(tipo)
+    return normalizado in TIPOS_FUNDO_PAPEL if normalizado else False
+
+
+def tipo_fundo_da_planilha(planilha, ticker: str) -> str | None:
+    """Tipo do FII na coluna B do BD_FIIs. None se ausente/ilegível."""
+    ticker = str(ticker or "").strip().upper()
+    try:
+        aba = planilha.worksheet("BD_FIIs")
+        tickers = [str(t).strip().upper() for t in aba.col_values(1)[1:]]
+        if ticker not in tickers:
+            return None
+        linha = tickers.index(ticker) + 2
+        valor = aba.cell(linha, 2).value
+        return str(valor).strip() or None
+    except Exception:
+        logger.warning(
+            "Não foi possível ler o tipo do FII %s na planilha",
+            ticker, exc_info=True,
+        )
+        return None
 
 
 def _normalizar_numero(valor):
@@ -545,6 +623,39 @@ def aplicar_extracao_planilha(
     return {"ticker": ticker, "linha": linha, "gravados": gravados}
 
 
+def aplicar_aviso_fundo_papel(planilha, ticker: str) -> dict:
+    """Escreve "N/A — fundo de papel" em K e J, só onde está "Pendente de IA".
+
+    Não toca em célula com valor válido nem em célula vazia: o aviso só
+    limpa a pendência. Não escreve em L (alavancagem) nem em H.
+    """
+    ticker = str(ticker or "").strip().upper()
+    aba = planilha.worksheet("BD_FIIs")
+    tickers = [str(t).strip().upper() for t in aba.col_values(1)[1:]]
+    if ticker not in tickers:
+        return {"ticker": ticker, "gravados": {}, "motivo": "ticker ausente em BD_FIIs"}
+    linha = tickers.index(ticker) + 2
+    atualizacoes = []
+    gravados = {}
+    for coluna in ("K", "J"):
+        try:
+            atual = aba.cell(linha, {"K": 11, "J": 10}[coluna]).value
+        except Exception:
+            atual = None
+        if str(atual or "").strip() == "Pendente de IA":
+            atualizacoes.append({"range": f"{coluna}{linha}", "values": [[AVISO_PAPEL]]})
+            gravados[coluna] = AVISO_PAPEL
+    if atualizacoes:
+        aba.batch_update(atualizacoes)
+    _registrar_log(
+        planilha,
+        ticker,
+        "Fundo de papel: "
+        + (", ".join(f"{c}={v}" for c, v in gravados.items()) if gravados else "nada a atualizar"),
+    )
+    return {"ticker": ticker, "linha": linha, "gravados": gravados}
+
+
 def ja_tem_extracao(resumo_ia, documento_id_b3: str) -> bool:
     """Dedup: o documento já teve extração concordante registrada?"""
     if isinstance(resumo_ia, str):
@@ -557,7 +668,7 @@ def ja_tem_extracao(resumo_ia, documento_id_b3: str) -> bool:
     anterior = resumo_ia.get("extracao_gerencial_dados") or {}
     return (
         str(anterior.get("documento_id_b3") or "") == str(documento_id_b3 or "")
-        and anterior.get("status") == STATUS_CONCORDANTE
+        and anterior.get("status") in (STATUS_CONCORDANTE, STATUS_FUNDO_PAPEL)
     )
 
 
@@ -574,6 +685,7 @@ def processar_extracao_gerencial(
     resumo_ia_existente=None,
     analisar_dupla=None,
     analisar=None,
+    tipo_fundo=None,
 ) -> dict:
     """Orquestra extração dupla -> validação -> persistência (Sheets/Neon).
 
@@ -581,6 +693,13 @@ def processar_extracao_gerencial(
     registra o problema no resultado e o chamador decide. A extração
     resultante (com status) deve ser mesclada em ``resumo_ia`` do documento
     pelo chamador, sob a chave ``extracao_gerencial_dados``.
+
+    Trava de fundo de papel: se ``tipo_fundo`` (ou a coluna B do BD_FIIs,
+    quando a planilha está disponível) identifica um fundo de papel, a
+    extração é ignorada ANTES de qualquer chamada de IA (status
+    ``FUNDO_PAPEL``), sem escrita no Neon; K e J recebem "N/A — fundo de
+    papel" só onde ainda está "Pendente de IA". Tipo desconhecido é
+    fail-open e extrai normalmente.
     """
     from modules.module_ia import IAIndisponivelError
 
@@ -597,6 +716,36 @@ def processar_extracao_gerencial(
     }
     if ja_tem_extracao(resumo_ia_existente, documento_id_b3):
         resultado["status"] = STATUS_JA_PROCESSADO
+        return resultado
+    if tipo_fundo is None and (planilha is not None or abrir_planilha is not None):
+        try:
+            planilha_para_tipo = planilha if planilha is not None else abrir_planilha()
+            tipo_fundo = tipo_fundo_da_planilha(planilha_para_tipo, ticker)
+            if planilha is None:
+                planilha = planilha_para_tipo
+        except Exception as erro:
+            logger.warning(
+                "Não foi possível resolver o tipo do FII %s: %s", ticker, erro
+            )
+            tipo_fundo = None
+    if eh_fundo_papel(tipo_fundo):
+        resultado["status"] = STATUS_FUNDO_PAPEL
+        resultado["extracao"] = {
+            "fundo_papel": True,
+            "tipo_fundo": tipo_fundo,
+            "documento_id_b3": str(documento_id_b3 or ""),
+            "fonte_documento": nome_documento,
+            "url_pdf": url_pdf,
+        }
+        if planilha is not None:
+            try:
+                resultado["planilha"] = aplicar_aviso_fundo_papel(planilha, ticker)
+            except Exception as erro:
+                logger.warning(
+                    "Falha ao anotar fundo de papel %s na planilha: %s",
+                    ticker, erro, exc_info=True,
+                )
+                resultado["problemas"].append(f"planilha: {type(erro).__name__}")
         return resultado
     if not (texto or "").strip():
         resultado["status"] = STATUS_CHECAGEM_UNICA
