@@ -1,0 +1,54 @@
+name: Extração gerencial — backfill manual (TESTE TEMPORÁRIO)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tickers:
+        description: Tickers separados por vírgula (ex.: GGRC11,TRXF11,GARE11)
+        required: true
+        default: 'GGRC11,TRXF11,GARE11'
+      limite:
+        description: Limite de documentos por ticker
+        required: false
+        default: '5'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: extracao-gerencial-backfill
+  cancel-in-progress: false
+
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      GOOGLE_CREDS: ${{ secrets.GOOGLE_CREDENTIALS }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_ADMIN_ID: ${{ secrets.TELEGRAM_ADMIN_ID }}
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Instalar dependências
+        run: pip install -r requirements.txt
+      - name: Criar credencial temporária do Google
+        shell: python
+        run: |
+          import os
+          with open('credenciais.json', 'w', encoding='utf-8') as arquivo:
+              arquivo.write(os.environ['GOOGLE_CREDS'])
+      - name: Extrair gerencial (backfill)
+        run: |
+          IFS=',' read -ra TICKERS <<< "${{ inputs.tickers }}"
+          for ticker in "${TICKERS[@]}"; do
+            ticker="$(echo "$ticker" | tr -d ' ')"
+            echo "=== $ticker ==="
+            python -m scripts.extrair_gerencial_fiis --ticker "$ticker" --limite "${{ inputs.limite || '5' }}"
+          done
