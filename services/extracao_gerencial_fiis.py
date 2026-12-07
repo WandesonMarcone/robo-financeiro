@@ -22,7 +22,12 @@ Regras anti-invenção (duras, sem exceção):
   ``prazo_medio_carteira_cri_anos`` e ``walt_anos`` fica ``null``.
 * Dupla checagem (mesmo padrão da classificação de documentos de FIIs):
   duas IAs independentes extraem o mesmo relatório. Se divergirem além
-  da tolerância, NADA é gravado e o caso vai para revisão.
+  da tolerância, NADA é gravado e o caso vai para revisão. Os nomes de
+  inquilinos são comparados pela forma normalizada (``Grupo Carrefour``
+  = "carrefour" = "CARREFOUR S.A."): só a variação de escrita não
+  diverge, e o nome gravado é a forma canônica ("Carrefour"). A
+  divergência é visível sem acesso ao Neon: vai para o log da run, para
+  o GITHUB_STEP_SUMMARY e para o BD_Logs (ver ``registrar_divergencia``).
 * Não se apaga valor válido por ausência: campo ``null`` nunca
   sobrescreve um valor já existente na planilha ou no Neon.
 * A extração só acontece quando chega um relatório gerencial NOVO
@@ -55,6 +60,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import unicodedata
 from datetime import datetime
@@ -225,6 +231,63 @@ def _normalizar_tipo_fundo(tipo) -> str | None:
     return texto or None
 
 
+# Sufixo societário no fim do nome do inquilino, com ou sem pontuação
+# ("S.A.", "S/A", "Ltda."). Aceita a variante espaçada ("S. A.") porque
+# a pontuação só é removida depois da comparação.
+_REGEX_SUFIXO_SOCIETARIO = re.compile(
+    r"\s*\b(s\.?\s*a\.?|s/a|ltda\.?|eireli|me|epp)\s*$", re.IGNORECASE
+)
+# Conectivos que ficam minúsculos no nome canônico ("Pão de Açúcar").
+_CONECTIVOS_NOME = frozenset({"de", "do", "da", "dos", "das", "e"})
+
+
+def normalizar_nome_inquilino(nome) -> str:
+    """Chave de comparação de um nome de inquilino.
+
+    Minúsculas, sem acentos, sem pontuação, sem o prefixo "grupo" e sem
+    sufixos societários ("S.A.", "Ltda" etc.). "Grupo Carrefour",
+    "CARREFOUR" e "carrefour s.a." viram a mesma chave: "carrefour".
+    Nomes realmente diferentes continuam diferentes.
+    """
+    texto = _sem_acentos(str(nome or "")).lower()
+    texto = re.sub(r"\s+", " ", texto).strip()
+    texto = re.sub(r"^grupo\s+", "", texto)
+    for _ in range(3):
+        novo = _REGEX_SUFIXO_SOCIETARIO.sub("", texto).strip()
+        if novo == texto:
+            break
+        texto = novo
+    texto = re.sub(r"[^a-z0-9 ]", " ", texto)
+    return re.sub(r"\s+", " ", texto).strip()
+
+
+def nome_canonico_inquilino(nome) -> str:
+    """Nome canônico para gravação (planilha/Neon): sem "grupo" nem sufixos.
+
+    Preserva acentos e a forma do nome ("Grupo Carrefour" -> "Carrefour",
+    "carrefour" -> "Carrefour"). Siglas — palavras curtas todas em
+    maiúsculas no original — são preservadas ("GPA", "BAT").
+    """
+    texto = re.sub(r"\s+", " ", str(nome or "")).strip()
+    texto = re.sub(r"^grupo\s+", "", texto, flags=re.IGNORECASE)
+    for _ in range(3):
+        novo = _REGEX_SUFIXO_SOCIETARIO.sub("", texto).strip()
+        if novo == texto:
+            break
+        texto = novo
+    if not texto:
+        return ""
+    palavras = []
+    for indice, palavra in enumerate(texto.split(" ")):
+        if palavra.isupper() and len(palavra) <= 4:
+            palavras.append(palavra)  # sigla: GPA, BAT
+        elif indice > 0 and palavra.lower() in _CONECTIVOS_NOME:
+            palavras.append(palavra.lower())
+        else:
+            palavras.append(palavra.capitalize())
+    return " ".join(palavras)
+
+
 def eh_fundo_papel(tipo) -> bool:
     """True só quando o tipo identifica um fundo de papel.
 
@@ -308,7 +371,10 @@ def _normalizar_extracao(bruto: dict) -> dict:
     for item in bruto.get("inquilinos") or []:
         if not isinstance(item, dict):
             continue
-        nome = str(item.get("nome") or "").strip()
+        # O nome gravado é a forma canônica ("Grupo Carrefour" ->
+        # "Carrefour"): a comparação da dupla checagem usa a mesma
+        # forma, então variações de escrita não viram divergência.
+        nome = nome_canonico_inquilino(item.get("nome"))
         if not nome:
             continue
         inquilinos.append(
@@ -503,23 +569,30 @@ def comparar_extracoes(primeira: dict, segunda: dict) -> tuple[bool, list[str]]:
         divergencias.append(
             f"fundo_papel: {primeira.get('fundo_papel')} vs {segunda.get('fundo_papel')}"
         )
-    nomes_1 = {re.sub(r"\s+", " ", str(i.get("nome") or "").strip().lower()) for i in primeira.get("inquilinos") or []}
-    nomes_2 = {re.sub(r"\s+", " ", str(i.get("nome") or "").strip().lower()) for i in segunda.get("inquilinos") or []}
+    # Inquilinos são comparados pela chave normalizada: "Grupo Carrefour",
+    # "CARREFOUR" e "carrefour s.a." são o mesmo inquilino. O % da receita
+    # é comparado por essa mesma chave.
+    nomes_1 = {normalizar_nome_inquilino(i.get("nome")) for i in primeira.get("inquilinos") or []}
+    nomes_2 = {normalizar_nome_inquilino(i.get("nome")) for i in segunda.get("inquilinos") or []}
+    nomes_1.discard("")
+    nomes_2.discard("")
     if nomes_1 != nomes_2:
         divergencias.append(f"inquilinos: {sorted(nomes_1)} vs {sorted(nomes_2)}")
     else:
         mapa_2 = {
-            re.sub(r"\s+", " ", str(i.get("nome") or "").strip().lower()): i.get("pct_receita")
+            normalizar_nome_inquilino(i.get("nome")): i.get("pct_receita")
             for i in segunda.get("inquilinos") or []
         }
         for item in primeira.get("inquilinos") or []:
-            nome = re.sub(r"\s+", " ", str(item.get("nome") or "").strip().lower())
+            chave = normalizar_nome_inquilino(item.get("nome"))
+            if not chave:
+                continue
             if not _numeros_iguais(
-                item.get("pct_receita"), mapa_2.get(nome), TOLERANCIA_INQUILINO_PCT
+                item.get("pct_receita"), mapa_2.get(chave), TOLERANCIA_INQUILINO_PCT
             ):
                 divergencias.append(
-                    f"inquilinos[{item.get('nome')}]: "
-                    f"{item.get('pct_receita')} vs {mapa_2.get(nome)}"
+                    f"inquilinos[{nome_canonico_inquilino(item.get('nome'))}]: "
+                    f"{item.get('pct_receita')} vs {mapa_2.get(chave)}"
                 )
     data_1 = str(primeira.get("data_referencia") or "")[:7]
     data_2 = str(segunda.get("data_referencia") or "")[:7]
@@ -779,6 +852,56 @@ def _registrar_log(planilha, ticker: str, mensagem: str) -> None:
         )
     except Exception:
         logger.warning("Não foi possível gravar BD_Logs para %s", ticker, exc_info=True)
+
+
+def registrar_divergencia(ticker: str, divergencias, planilha=None, abrir_planilha=None) -> str:
+    """Deixa a divergência da dupla checagem visível fora do Neon.
+
+    (a) imprime no log da run e no logger; (b) anexa ao
+    GITHUB_STEP_SUMMARY quando a variável existe (só há resumo em run
+    de GitHub Actions); (c) registra no BD_Logs, reaproveitando
+    ``_registrar_log``. Nenhum canal derruba o chamador: falha de um
+    deles só gera aviso no log. Retorna o texto registrado.
+    """
+    linhas = [f"Divergência na dupla checagem — {ticker} (nada foi gravado):"]
+    for item in divergencias or []:
+        linhas.append(f"  - {item}")
+    if not divergencias:
+        linhas.append("  - (sem detalhes)")
+    texto = "\n".join(linhas)
+    logger.warning("%s", texto)
+    print(texto)
+    resumo_github = os.environ.get("GITHUB_STEP_SUMMARY")
+    if resumo_github:
+        try:
+            with open(resumo_github, "a", encoding="utf-8") as arquivo:
+                arquivo.write(f"### ⚠️ Divergência na dupla checagem — {ticker}\n\n")
+                for item in divergencias or []:
+                    arquivo.write(f"- `{item}`\n")
+                arquivo.write("\nNada foi gravado.\n")
+        except Exception:
+            logger.warning(
+                "Não foi possível escrever GITHUB_STEP_SUMMARY para %s",
+                ticker, exc_info=True,
+            )
+    planilha_para_log = planilha
+    if planilha_para_log is None and abrir_planilha is not None:
+        try:
+            planilha_para_log = abrir_planilha()
+        except Exception:
+            logger.warning(
+                "Não foi possível abrir a planilha para registrar a divergência de %s",
+                ticker, exc_info=True,
+            )
+            planilha_para_log = None
+    if planilha_para_log is not None:
+        _registrar_log(
+            planilha_para_log,
+            ticker,
+            "Divergência na dupla checagem (nada gravado): "
+            + "; ".join(str(d) for d in (divergencias or [])),
+        )
+    return texto
 
 
 def aplicar_extracao_planilha(
@@ -1065,6 +1188,12 @@ def processar_extracao_gerencial(
     resultado["divergencias"] = metadados.get("divergencias") or []
     if metadados.get("status") == STATUS_DIVERGENTE:
         resultado["status"] = STATUS_DIVERGENTE
+        # A divergência precisa ser visível sem acesso ao Neon: log da
+        # run, GITHUB_STEP_SUMMARY e BD_Logs (ver registrar_divergencia).
+        registrar_divergencia(
+            ticker, resultado["divergencias"],
+            planilha=planilha, abrir_planilha=abrir_planilha,
+        )
         return resultado
     resultado["status"] = STATUS_FUNDO_PAPEL if eh_papel else STATUS_CONCORDANTE
 
