@@ -132,6 +132,9 @@ def executar(ticker=None, documento_id=None, limite=20, com_planilha=True, com_n
                 "status": resultado.get("status"),
                 "planilha": bool((resultado.get("planilha") or {}).get("gravados")),
                 "neon": bool((resultado.get("neon") or {}).get("atualizado")),
+                # As divergências vão para o resumo impresso da run, para
+                # serem visíveis sem acesso ao Neon.
+                "divergencias": resultado.get("divergencias") or [],
             })
     finally:
         session.close()
