@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tickers:
-        description: Tickers separados por vírgula (ex.: GGRC11,TRXF11,GARE11)
+        description: 'Tickers separados por vírgula, ex. GGRC11,TRXF11,GARE11'
         required: true
         default: 'GGRC11,TRXF11,GARE11'
       limite:
