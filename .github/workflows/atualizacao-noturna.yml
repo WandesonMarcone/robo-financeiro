@@ -65,7 +65,6 @@ jobs:
           for ciclo in $(seq 1 "${ciclos}"); do
             python atualizador_ciclico.py --limite-total "${{ inputs.limite_total || '30' }}" --orcamento-segundos 180 --pausa-segundos 2 --arquivo-resultado "$resultados"
           done
-          python -m scripts.persistir_fechamento_eod
           python -m scripts.auditar_cobertura_noturna --max-atraso-dias 1
           python -m scripts.corrigir_taxonomia_fiis --usar-contingencia
           if grep -qx 'status=PARCIAL' "$resultados"; then
@@ -74,6 +73,21 @@ jobs:
           else
             echo "status=ok" >> "$GITHUB_OUTPUT"
           fi
+      # O fechamento EOD roda em step próprio: quando não há pregão a
+      # persistir (ex.: run atrasada para o fim de semana), ele não pode
+      # invalidar o ciclo — que já gravou os tickers — nem bloquear
+      # ETFs/BDRs e alertas. A falha continua sendo avisada ao admin.
+      - name: Persistir fechamento EOD
+        id: persistir_eod
+        continue-on-error: true
+        run: python -m scripts.persistir_fechamento_eod
+      - name: Notificar EOD não persistido
+        if: steps.persistir_eod.outcome == 'failure'
+        continue-on-error: true
+        env:
+          FALHA_PARCIAL: 'true'
+          ETAPA_FALHA: 'persistir_fechamento_eod: fechamento sem pregão confirmado ou snapshot não gravado'
+        run: python -m scripts.notificar_falha_workflow
       - name: Atualizar ETFs e BDRs
         run: |
           python -m scripts.coletar_etfs_bdrs --tipo ETF --limite 60 --sem-notificacoes
