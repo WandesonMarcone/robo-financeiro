@@ -178,6 +178,62 @@ def persistir_snapshots(payloads_acoes, payloads_fiis, data_referencia, session_
         sessao.close()
 
 
+def persistir_extracao_gerencial_fii(
+    ticker, walt=None, alavancagem=None, fonte=None, url_origem=None,
+    session_factory=None,
+):
+    """Atualiza WALT/alavancagem do relatório gerencial no Neon.
+
+    Escreve somente na linha MAIS RECENTE já existente de ``snapshots_fiis``
+    do FII (nunca cria linha nova) e somente os campos não nulos — um dado
+    ausente no gerencial nunca apaga um valor válido. Inquilinos e vacância
+    não têm coluna em ``snapshots_fiis`` e não entram aqui.
+    """
+    from datetime import datetime
+
+    fabrica = session_factory or obter_session_factory()
+    ticker = str(ticker or "").strip().upper()
+    sessao = fabrica()
+    try:
+        ativo_id = sessao.execute(
+            select(Ativo.id).where(Ativo.ticker == ticker)
+        ).scalar_one_or_none()
+        if ativo_id is None:
+            return {"ticker": ticker, "atualizado": False, "motivo": "ticker sem cadastro em ativos"}
+        registro = sessao.execute(
+            select(SnapshotFii)
+            .where(SnapshotFii.ativo_id == ativo_id)
+            .order_by(SnapshotFii.data_referencia.desc())
+            .limit(1)
+        ).scalar_one_or_none()
+        if registro is None:
+            return {"ticker": ticker, "atualizado": False, "motivo": "sem snapshot_fiis para o ticker"}
+        if walt is None and alavancagem is None:
+            return {"ticker": ticker, "atualizado": False, "motivo": "nenhum valor para persistir"}
+        if walt is not None:
+            registro.walt = walt
+        if alavancagem is not None:
+            registro.alavancagem = alavancagem
+        if fonte:
+            registro.fonte = fonte
+        if url_origem:
+            registro.url_origem = url_origem
+        registro.data_coleta = datetime.now()
+        sessao.commit()
+        return {
+            "ticker": ticker,
+            "atualizado": True,
+            "data_referencia": registro.data_referencia.isoformat(),
+            "walt": registro.walt,
+            "alavancagem": registro.alavancagem,
+        }
+    except Exception:
+        sessao.rollback()
+        raise
+    finally:
+        sessao.close()
+
+
 def _normalizar_tipo(tipo):
     return str(getattr(tipo, "value", tipo) or "").upper()
 
