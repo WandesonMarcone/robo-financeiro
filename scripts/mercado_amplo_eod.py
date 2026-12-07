@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import urllib.error
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
@@ -72,7 +73,32 @@ def reservar_consulta(sessao, hoje, referencia):
         raise RuntimeError("teto de duas tentativas brapi por dia atingido")
     sessao.execute(text("UPDATE mercado_consultas_brapi SET tentativas=tentativas+1 WHERE dia=:dia"),
                    {"dia": hoje})
-    sessao.commit()  # reserva permanece mesmo quando a chamada remota falha
+    sessao.commit()  # a reserva é devolvida por reembolsar_consulta se a fonte falhar
+
+
+def _falha_sem_resposta(exc):
+    """True quando a Brapi falhou antes de devolver uma resposta utilizável."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code == 429 or exc.code >= 500
+    if isinstance(exc, urllib.error.URLError):
+        return True
+    if isinstance(exc, TimeoutError):
+        return True
+    return isinstance(exc, RuntimeError) and str(exc).startswith("brapi HTTP")
+
+
+def reembolsar_consulta(sessao, hoje):
+    """Devolve uma tentativa quando a Brapi falha antes de responder.
+
+    A reserva é feita antes da chamada remota para serializar as execuções;
+    sem reembolso, duas falhas transitórias consumiriam o teto de 2/dia e
+    bloqueariam qualquer nova tentativa no mesmo dia. Nunca zera abaixo de 0.
+    """
+    sessao.execute(text(
+        "UPDATE mercado_consultas_brapi SET tentativas = CASE "
+        "WHEN tentativas > 0 THEN tentativas - 1 ELSE 0 END WHERE dia=:dia"),
+        {"dia": hoje})
+    sessao.commit()
 
 
 def carregar_cotacoes(sessao, referencia):
@@ -141,7 +167,14 @@ def main():
             if not token:
                 raise RuntimeError("BRAPI_TOKEN ausente")
             reservar_consulta(sessao, hoje, referencia)
-            ativos, cotacoes = buscar_lote(referencia, token=token)
+            try:
+                ativos, cotacoes = buscar_lote(referencia, token=token)
+            except Exception as exc:
+                # A fonte falhou antes de responder: a tentativa não foi
+                # consumida, então devolve a reserva para não bloquear o dia.
+                if _falha_sem_resposta(exc):
+                    reembolsar_consulta(sessao, hoje)
+                raise
             minimos = {c: int(os.environ.get(f"MARKET_MIN_{c}") or n)
                        for c, n in (("ACAO", 300), ("FII", 250))}
             if any(n < 1 for n in minimos.values()):
