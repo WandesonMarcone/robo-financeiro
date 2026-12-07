@@ -10,14 +10,19 @@ import unittest
 from unittest import mock
 
 from services.extracao_gerencial_fiis import (
+    AVISO_PAPEL,
     STATUS_CONCORDANTE,
     STATUS_DIVERGENTE,
+    STATUS_FUNDO_PAPEL,
+    aplicar_aviso_fundo_papel,
     aplicar_extracao_planilha,
     comparar_extracoes,
+    eh_fundo_papel,
     extrair_dados_gerencial_dupla,
     formatar_para_planilha,
     ja_tem_extracao,
     processar_extracao_gerencial,
+    tipo_fundo_da_planilha,
     validar_extracao,
 )
 
@@ -263,6 +268,146 @@ class TestFormatacaoEPlanilha(unittest.TestCase):
         self.assertNotIn("H", sem_flag["gravados"])
         com_flag = aplicar_extracao_planilha(planilha, "XPML11", extracao, atualizar_vacancia=True)
         self.assertEqual(com_flag["gravados"]["H"], "5,3%")
+
+
+class TestTravaFundoPapel(unittest.TestCase):
+    def test_eh_fundo_papel_tipos(self):
+        for tipo in (
+            "Papel", "PAPEL", "papel/cri", "Papel / CRI", "CRI",
+            "Títulos e Valores Mobiliários", "Títulos e Valores Mobiliários ",
+            "Fundo de Papel", "papel cri",
+        ):
+            with self.subTest(tipo=tipo):
+                self.assertTrue(eh_fundo_papel(tipo), tipo)
+        for tipo in (
+            "Tijolo", "Logística", "Papel/Tijolo", "Misto", "Híbrido",
+            "Shopping", "Recebíveis", None, "", "  ",
+        ):
+            with self.subTest(tipo=tipo):
+                self.assertFalse(eh_fundo_papel(tipo), tipo)
+
+    def test_eh_fundo_papel_segmentos(self):
+        self.assertTrue(eh_fundo_papel(["Papel"]))
+        self.assertTrue(eh_fundo_papel(["Títulos e Valores Mobiliários"]))
+        self.assertTrue(eh_fundo_papel(["Papel", "CRI"]))
+        self.assertFalse(eh_fundo_papel(["Papel", "Tijolo"]))
+        self.assertFalse(eh_fundo_papel(["Logística"]))
+        self.assertFalse(eh_fundo_papel([]))
+
+    def test_papel_zero_chamadas_ia_e_aviso_na_planilha(self):
+        planilha = FakePlanilha(
+            ["MXRF11"],
+            {(2, 11): "Pendente de IA", (2, 10): "Pendente de IA",
+             (2, 12): "Pendente de IA"},
+        )
+        dupla = mock.Mock(side_effect=AssertionError("IA não deve ser chamada"))
+        with mock.patch("modules.module_ia.analisar_fatos_com_dupla_ia", dupla):
+            resultado = processar_extracao_gerencial(
+                "MXRF11", TEXTO_MXRF11, "555", "Relatório Gerencial",
+                planilha=planilha,
+                session_factory=mock.Mock(side_effect=AssertionError("neon não deve ser chamado")),
+                tipo_fundo="Papel",
+            )
+        dupla.assert_not_called()
+        self.assertEqual(resultado["status"], STATUS_FUNDO_PAPEL)
+        self.assertIsNone(resultado["neon"])
+        self.assertTrue(resultado["extracao"]["fundo_papel"])
+        self.assertEqual(resultado["planilha"]["gravados"]["K"], AVISO_PAPEL)
+        self.assertEqual(resultado["planilha"]["gravados"]["J"], AVISO_PAPEL)
+        # L (alavancagem) não é tocada pela trava de papel.
+        self.assertNotIn("L", resultado["planilha"]["gravados"])
+        self.assertEqual(planilha._aba._valores[(2, 12)], "Pendente de IA")
+
+    def test_papel_nao_sobrescreve_valor_valido(self):
+        planilha = FakePlanilha(
+            ["MXRF11"],
+            {(2, 11): "4,47 anos", (2, 10): "Empresa X 10%"},
+        )
+        resultado = processar_extracao_gerencial(
+            "MXRF11", TEXTO_MXRF11, "555", "Relatório Gerencial",
+            planilha=planilha, tipo_fundo="Papel",
+        )
+        self.assertEqual(resultado["status"], STATUS_FUNDO_PAPEL)
+        self.assertEqual(resultado["planilha"]["gravados"], {})
+        self.assertEqual(planilha._aba.updates, [])
+
+    def test_tipo_resolvido_da_planilha_sem_ia(self):
+        planilha = FakePlanilha(
+            ["MXRF11"],
+            {(2, 2): "Papel", (2, 11): "Pendente de IA", (2, 10): "Pendente de IA"},
+        )
+        self.assertEqual(tipo_fundo_da_planilha(planilha, "MXRF11"), "Papel")
+        dupla = mock.Mock(side_effect=AssertionError("IA não deve ser chamada"))
+        with mock.patch("modules.module_ia.analisar_fatos_com_dupla_ia", dupla):
+            resultado = processar_extracao_gerencial(
+                "MXRF11", TEXTO_MXRF11, "555", "Relatório Gerencial",
+                planilha=planilha,
+            )
+        dupla.assert_not_called()
+        self.assertEqual(resultado["status"], STATUS_FUNDO_PAPEL)
+        self.assertEqual(resultado["planilha"]["gravados"]["K"], AVISO_PAPEL)
+
+    def test_tijolo_extrai_normalmente(self):
+        payload = _json_ia(
+            walt_anos=11.01,
+            evidencias=[{"campo": "walt_anos", "trecho": "WALT de 11,01 anos"}],
+        )
+        planilha = FakePlanilha(["TRXF11"], {(2, 11): "Pendente de IA"})
+        with mock.patch("modules.module_ia.analisar_fatos_com_dupla_ia", _dupla_igual(payload)):
+            resultado = processar_extracao_gerencial(
+                "TRXF11", TEXTO_TRXF11, "777", "Relatório Gerencial",
+                planilha=planilha, session_factory=None, tipo_fundo="Tijolo",
+            )
+        self.assertEqual(resultado["status"], STATUS_CONCORDANTE)
+        self.assertEqual(resultado["planilha"]["gravados"]["K"], "11,01 anos")
+
+    def test_tipo_desconhecido_extrai_normalmente(self):
+        payload = _json_ia(
+            walt_anos=11.01,
+            evidencias=[{"campo": "walt_anos", "trecho": "WALT de 11,01 anos"}],
+        )
+        planilha = FakePlanilha(["TRXF11"], {(2, 11): "Pendente de IA"})
+        with mock.patch("modules.module_ia.analisar_fatos_com_dupla_ia", _dupla_igual(payload)) as dupla:
+            resultado = processar_extracao_gerencial(
+                "TRXF11", TEXTO_TRXF11, "777", "Relatório Gerencial",
+                planilha=planilha, session_factory=None, tipo_fundo=None,
+            )
+        dupla.assert_called()
+        self.assertEqual(resultado["status"], STATUS_CONCORDANTE)
+
+    def test_segmentos_mistos_nao_sao_papel(self):
+        payload = _json_ia(
+            walt_anos=11.01,
+            evidencias=[{"campo": "walt_anos", "trecho": "WALT de 11,01 anos"}],
+        )
+        with mock.patch("modules.module_ia.analisar_fatos_com_dupla_ia", _dupla_igual(payload)) as dupla:
+            resultado = processar_extracao_gerencial(
+                "TRXF11", TEXTO_TRXF11, "777", "Relatório Gerencial",
+                planilha=None, session_factory=None,
+                tipo_fundo=["Papel", "Tijolo"],
+            )
+        dupla.assert_called()
+        self.assertEqual(resultado["status"], STATUS_CONCORDANTE)
+
+    def test_fundo_papel_ja_processado_nao_reextrai(self):
+        resumo = {"extracao_gerencial_dados": {"documento_id_b3": "555", "status": "FUNDO_PAPEL"}}
+        self.assertTrue(ja_tem_extracao(resumo, "555"))
+        with mock.patch("modules.module_ia.analisar_fatos_com_dupla_ia") as dupla:
+            resultado = processar_extracao_gerencial(
+                "MXRF11", TEXTO_MXRF11, "555", "Relatório Gerencial",
+                resumo_ia_existente=resumo, tipo_fundo="Papel",
+            )
+        dupla.assert_not_called()
+        self.assertEqual(resultado["status"], "JA_PROCESSADO")
+
+    def test_aplicar_aviso_so_onde_esta_pendente(self):
+        planilha = FakePlanilha(
+            ["MXRF11"],
+            {(2, 11): "Pendente de IA", (2, 10): "Não informado / Não aplicável"},
+        )
+        resultado = aplicar_aviso_fundo_papel(planilha, "MXRF11")
+        self.assertEqual(resultado["gravados"], {"K": AVISO_PAPEL})
+        self.assertEqual(planilha._aba._valores[(2, 10)], "Não informado / Não aplicável")
 
 
 class TestOrquestracao(unittest.TestCase):
