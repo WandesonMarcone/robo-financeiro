@@ -789,6 +789,7 @@ def rotina_processar_pendentes(documento_id: int | None = None, ticker: str | No
 
                     if "gerencial" in nome_limpo.lower() or "fato" in nome_limpo.lower():
                         print(f"🧠 Sugando texto profundo do PDF para a IA...")
+                        extracao = None
                         try:
                             with open(temp_filename, "rb") as arquivo_pdf:
                                 doc_db.texto_extraido = extrair_texto_rag(arquivo_pdf.read())
@@ -843,6 +844,10 @@ def rotina_processar_pendentes(documento_id: int | None = None, ticker: str | No
                                         url_pdf=link_gerado,
                                         abrir_planilha=_abrir_planilha,
                                         resumo_ia_existente=doc_db.resumo_ia,
+                                        # Segmentos do resumo do gerencial: fundo de
+                                        # papel é ignorado antes de qualquer
+                                        # chamada de IA (trava de fundo de papel).
+                                        tipo_fundo=(extracao or {}).get("segmentos"),
                                     )
                                     doc_db.resumo_ia = _mesclar_resumo_ia(
                                         doc_db.resumo_ia,
