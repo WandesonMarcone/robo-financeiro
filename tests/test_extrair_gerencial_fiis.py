@@ -3,11 +3,12 @@
 A IA é sempre mockada — nenhum teste chama provedor real nem escreve em
 Sheets/Neon de produção. A sessão do banco e a planilha são falsas.
 """
+import json
 import unittest
 from unittest import mock
 
 from scripts.extrair_gerencial_fiis import executar
-from services.extracao_gerencial_fiis import AVISO_PAPEL
+from services.extracao_gerencial_fiis import AVISO_PAPEL, AVISO_SEM_DADO
 
 
 class FakeCelula:
@@ -70,25 +71,86 @@ def _sessao_com_docs(docs):
     return sessao
 
 
+def _json_alavancagem(**campos):
+    base = {
+        "alavancagem_pct": None,
+        "data_referencia": "2026-10-31",
+        "evidencias": [],
+        "campos_nao_informados": [],
+        "observacao": "",
+    }
+    base.update(campos)
+    return json.dumps(base, ensure_ascii=False)
+
+
+def _dupla_reduzida(json_str):
+    """Mock da dupla IA que FALHA se o prompt pedir mais que alavancagem."""
+    def _chamar(prompt, **kwargs):
+        assert "alavancagem_pct" in prompt, "prompt reduzido deve pedir alavancagem"
+        # O prompt pode CITAR os campos para dizer que NÃO devem ser
+        # extraídos; o que não pode é pedi-los como campos do JSON.
+        for proibido in ('"walt_anos"', '"inquilinos"', '"vacancia_fisica_pct"',
+                         '"vacancia_financeira_pct"'):
+            assert proibido not in prompt, f"prompt reduzido não deve pedir {proibido}"
+        return ((json_str, "groq", "m1"), (json_str, "openrouter", "m2"))
+    return mock.Mock(side_effect=_chamar)
+
+
 class TestBackfillFundoPapel(unittest.TestCase):
-    def test_backfill_pula_papel_sem_ia(self):
+    def test_backfill_papel_extracao_parcial_so_alavancagem(self):
+        # Fundo de papel não é ignorado inteiro: WALT/inquilinos/vacância
+        # são pulados sem IA e só a alavancagem é extraída.
         planilha = FakePlanilha(
             ["MXRF11"],
-            {(2, 2): "Papel", (2, 11): "Pendente de IA", (2, 10): "Pendente de IA"},
+            {(2, 2): "Papel", (2, 11): "Pendente de IA", (2, 10): "Pendente de IA",
+             (2, 12): "Pendente de IA"},
         )
-        sessao = _sessao_com_docs([FakeDoc("MXRF11", "555")])
-        dupla = mock.Mock(side_effect=AssertionError("IA não deve ser chamada"))
+        doc = FakeDoc("MXRF11", "555")
+        doc.texto_extraido = (
+            "Relatório Gerencial MXRF11 outubro de 2026. Fundo imobiliário "
+            "de papel: CRIs 73,5% da carteira. "
+            "Alavancagem de 15,2% do patrimônio líquido."
+        )
+        sessao = _sessao_com_docs([doc])
+        payload = _json_alavancagem(
+            alavancagem_pct=15.2,
+            evidencias=[{"campo": "alavancagem_pct", "trecho": "Alavancagem de 15,2% do patrimônio líquido"}],
+        )
         with mock.patch("scripts.extrair_gerencial_fiis.SessionDB", return_value=sessao), \
              mock.patch("scripts.extrair_gerencial_fiis._abrir_planilha", return_value=planilha), \
-             mock.patch("modules.module_ia.analisar_fatos_com_dupla_ia", dupla):
+             mock.patch("modules.module_ia.analisar_fatos_com_dupla_ia", _dupla_reduzida(payload)) as dupla:
             resumo = executar(ticker="MXRF11", limite=5)
-        dupla.assert_not_called()
-        self.assertEqual(resumo["ignorados_papel"], 1)
+        dupla.assert_called_once()
+        self.assertEqual(resumo["papel_parcial"], 1)
+        self.assertEqual(resumo["papel_alavancagem_extraida"], 1)
         self.assertEqual(resumo["processados"], 1)
-        self.assertEqual(resumo["gravados"], 0)
+        self.assertEqual(resumo["gravados"], 1)
+        self.assertNotIn("ignorados_papel", resumo)
         self.assertEqual(resumo["itens"][0]["status"], "FUNDO_PAPEL")
         self.assertEqual(planilha._aba._valores[(2, 11)], AVISO_PAPEL)
         self.assertEqual(planilha._aba._valores[(2, 10)], AVISO_PAPEL)
+        self.assertEqual(planilha._aba._valores[(2, 12)], "15,2%")
+
+    def test_backfill_papel_sem_alavancagem(self):
+        planilha = FakePlanilha(
+            ["MXRF11"],
+            {(2, 2): "Papel", (2, 11): "Pendente de IA", (2, 10): "Pendente de IA",
+             (2, 12): "Pendente de IA"},
+        )
+        sessao = _sessao_com_docs([FakeDoc("MXRF11", "555")])
+        payload = _json_alavancagem(
+            alavancagem_pct=None, campos_nao_informados=["alavancagem_pct"],
+        )
+        with mock.patch("scripts.extrair_gerencial_fiis.SessionDB", return_value=sessao), \
+             mock.patch("scripts.extrair_gerencial_fiis._abrir_planilha", return_value=planilha), \
+             mock.patch("modules.module_ia.analisar_fatos_com_dupla_ia", _dupla_reduzida(payload)):
+            resumo = executar(ticker="MXRF11", limite=5)
+        self.assertEqual(resumo["papel_parcial"], 1)
+        self.assertEqual(resumo["papel_alavancagem_extraida"], 0)
+        self.assertEqual(resumo["itens"][0]["status"], "FUNDO_PAPEL")
+        self.assertEqual(planilha._aba._valores[(2, 11)], AVISO_PAPEL)
+        self.assertEqual(planilha._aba._valores[(2, 10)], AVISO_PAPEL)
+        self.assertEqual(planilha._aba._valores[(2, 12)], AVISO_SEM_DADO)
 
     def test_backfill_sem_planilha_extrai_papel_por_fail_open(self):
         # Sem planilha não há como saber o tipo: extrai normalmente.
@@ -105,7 +167,8 @@ class TestBackfillFundoPapel(unittest.TestCase):
              mock.patch("modules.module_ia.analisar_fatos_com_dupla_ia", dupla):
             resumo = executar(ticker="MXRF11", limite=5, com_planilha=False, com_neon=False)
         dupla.assert_called()
-        self.assertEqual(resumo["ignorados_papel"], 0)
+        self.assertEqual(resumo["papel_parcial"], 0)
+        self.assertEqual(resumo["papel_alavancagem_extraida"], 0)
         self.assertEqual(resumo["itens"][0]["status"], "CONCORDANTE")
 
 
