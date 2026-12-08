@@ -28,7 +28,9 @@ exceções que SÃO do robô e estão no ledger: as views
 Após o backfill de 08/12/2026, o ledger tem **38 linhas**: a linha antiga
 `5b_snapshots_mercado` (de 20/08/2026, do esquema de nomes anterior às
 migrations numeradas) + 37 migrations verificadas uma a uma contra o
-banco real (0001–0035, incluindo as 8 dos números duplicados).
+banco real (0001–0035, incluindo as 8 dos números duplicados). O diretório
+`migrations/versions/` tem **31 arquivos** — a 0011 foi removida do repo
+em 08/12/2026 (ver abaixo) e as 0001–0006 não têm arquivo.
 
 **Atenção às datas:** a `aplicada_em` das 37 linhas do backfill é a data
 do backfill (08/12/2026), **não** a data real em que cada migration foi
@@ -60,7 +62,7 @@ migration é aplicado (nem o SQL, nem a linha no ledger). Requer
 `DATABASE_URL` (string de conexão do Neon). Testes: `tests/test_aplicar_migrations.py`
 e o job `migrations-postgres` em `.github/workflows/test-fluxos-isolados.yml`.
 
-## Casos pendentes (decisões do usuário)
+## Casos especiais (decisões do usuário)
 
 ### 0007 — lacuna conhecida
 Não existe arquivo nem referência em lugar nenhum do repo; o conteúdo é
@@ -68,14 +70,18 @@ desconhecido. **Fora do ledger de propósito.** Se um dia for preciso
 registrá-la, usar `'0007'` com a observação "conteúdo desconhecido,
 estado-base presumido aplicado" — sem inventar o que ela era.
 
-### 0011 — conscientemente não aplicada
+### 0011 — removida do repo em 08/12/2026
 O arquivo `0011_classificacoes_ativos.sql` criaria a tabela
 `classificacoes_ativos`, que **não existe** no banco e **nenhum código**
-do repo referencia. **Fora do ledger de propósito** — não registrar como
-aplicada uma coisa que não foi aplicada. Decisão pendente do usuário:
-aplicar agora (cria uma tabela vazia que ninguém usa), registrar como
-rejeitada/arquivada, ou apagar o arquivo do repo (via PR). Se ele
-escolher aplicar, a tabela deve ser criada ANTES de registrar no ledger.
+referencia — verificado em 08/12/2026 por busca de código em todos os
+repositórios do usuário (1 único resultado: o próprio arquivo) e por
+consulta ao `information_schema` do Neon. Por decisão do usuário, o
+arquivo foi **apagado do repo** em 08/12/2026 em vez de aplicado: criar
+uma tabela vazia que ninguém usa não tinha benefício, e manter o arquivo
+faria o `--check` do runner reportar uma migration pendente para sempre.
+O arquivo continua recuperável pelo histórico do Git (blob
+`6497c8ff15f3a6147589556a79e00678987a39b0`). **Fora do ledger de
+propósito** — não registrar como aplicada uma coisa que não foi aplicada.
 
 ## Ressalvas da reconciliação de 08/12/2026
 
