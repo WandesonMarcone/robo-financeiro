@@ -19,7 +19,7 @@ from services.qualidade_mercado_amplo import filtrar_por_oportunidade
 
 def importar(sessao, ativos, cotacoes, referencia, fonte, minimos):
     anterior = sessao.execute(text("""
-        SELECT classe,ticker FROM mercado_universo_eod WHERE classe IN ('ACAO','FII') AND data_referencia=(
+        SELECT classe,ticker FROM mercado_universo_eod WHERE classe IN ('ACAO','FII','ETF','BDR') AND data_referencia=(
             SELECT MAX(data_referencia) FROM mercado_cargas_eod WHERE data_referencia<:dia)
     """), {"dia": referencia}).all()
     contagens = verificar_cobertura(ativos, set(anterior), minimos)
@@ -179,7 +179,7 @@ def carregar_cotacoes(sessao, referencia):
         SELECT classe,ticker,data_referencia AS data,fechamento AS preco,
                variacao_dia,volume_financeiro_estimado AS volume
         FROM mercado_cotacoes_eod
-        WHERE classe IN ('ACAO','FII') AND data_referencia BETWEEN :inicio AND :fim
+        WHERE classe IN ('ACAO','FII','ETF','BDR') AND data_referencia BETWEEN :inicio AND :fim
     """), {"inicio": referencia - timedelta(days=12), "fim": referencia}).mappings().all()
     normalizadas = [{**dict(r), "data": date.fromisoformat(r["data"]) if isinstance(r["data"], str) else r["data"],
                      "preco": Decimal(str(r["preco"])), "variacao_dia": Decimal(str(r["variacao_dia"])),
@@ -190,7 +190,8 @@ def carregar_cotacoes(sessao, referencia):
     return atual, historico
 
 
-def executar_ranking(sessao, periodo, referencia, *, enviar=None, destino=None):
+def executar_ranking(sessao, periodo, referencia, *, enviar=None, destino=None,
+                     token_brapi=None):
     carga = sessao.execute(text("""SELECT data_referencia,instrumentos,cotacoes
         FROM mercado_cargas_eod WHERE data_referencia=:dia"""), {"dia": referencia}).first()
     if not carga or not carga[2]:
@@ -206,6 +207,10 @@ def executar_ranking(sessao, periodo, referencia, *, enviar=None, destino=None):
         top_n=None)
     registrar_eventos(sessao, eventos)
     qualificados, triagem = filtrar_por_oportunidade(sessao, eventos, referencia)
+    # O nome da empresa só é resolvido para quem vai ser notificado
+    # (poucos tickers por dia) e fica em cache no Neon.
+    from services.nomes_internacionais import anexar_nomes_internacionais
+    anexar_nomes_internacionais(sessao, qualificados, token=token_brapi)
     # A auditoria inclui também os ativos sem fundamentos, que não entram no envio.
     sessao.commit()
     enviados = 0
@@ -256,7 +261,7 @@ def main():
                     reembolsar_consulta(sessao, hoje)
                 raise
             minimos = {c: int(os.environ.get(f"MARKET_MIN_{c}") or n)
-                       for c, n in (("ACAO", 300), ("FII", 250))}
+                       for c, n in (("ACAO", 300), ("FII", 250), ("ETF", 150), ("BDR", 500))}
             if any(n < 1 for n in minimos.values()):
                 raise RuntimeError("mínimos por classe precisam ser configurados")
             print(importar(sessao, ativos, cotacoes, referencia, "BRAPI_LIST", minimos))
@@ -267,7 +272,8 @@ def main():
                 raise RuntimeError("fechamento indisponível ou desatualizado")
             from services.entrega_movimentos import enviar_telegram
             print(executar_ranking(sessao, args.modo, referencia, enviar=enviar_telegram,
-                                  destino=destino_administrativo()))
+                                  destino=destino_administrativo(),
+                                  token_brapi=os.environ.get("BRAPI_TOKEN", "")))
     finally:
         sessao.close()
 
