@@ -24,15 +24,19 @@ class MercadoAmploTest(unittest.TestCase):
                     variacao_dia=Decimal(str(mudanca)), data=dia or self.ref,
                     volume=Decimal(str(volume)))
 
-    def test_envia_todos_os_que_atingem_limite_sem_etf_bdr(self):
+    def test_envia_todos_os_que_atingem_limite_incluindo_etf_bdr(self):
+        """Radar unificado: ETF e BDR entram no ranking como ação e FII."""
         atual = [self.ponto('ACAO3', 'ACAO', 90, -10),
                  self.ponto('OUTR3', 'ACAO', 95, -5),
                  self.ponto('FIIR11', 'FII', 106, 6),
                  self.ponto('BAIX11', 'FII', 97, -3),
-                 self.ponto('IVVB11', 'ETF', 80, -20)]
+                 self.ponto('IVVB11', 'ETF', 80, -20),
+                 self.ponto('AAPL34', 'BDR', 50, 5)]
         eventos = calcular_ranking(atual, [], self.config, 'diario', self.ref, negocios_minimos=0)
         self.assertEqual({e['ticker'] for e in eventos},
-                         {'ACAO3', 'OUTR3', 'FIIR11', 'BAIX11'})
+                         {'ACAO3', 'OUTR3', 'FIIR11', 'BAIX11', 'IVVB11', 'AAPL34'})
+        self.assertEqual({e['classe'] for e in eventos},
+                         {'ACAO', 'FII', 'ETF', 'BDR'})
 
     def test_filtra_liquidez_e_incoerencia_de_preco(self):
         atual = [self.ponto('SEMV3', 'ACAO', 90, -10, volume=100),
@@ -55,40 +59,50 @@ class MercadoAmploTest(unittest.TestCase):
                                          'semanal', self.ref, negocios_minimos=0), [])
 
     def test_cobertura_e_importacao_idempotente(self):
-        ativos = {('ACAO', 'ACAO3'), ('FII', 'FIIR11')}
-        self.assertEqual(verificar_cobertura(ativos, set(), {'ACAO': 1, 'FII': 1}),
-                         {'ACAO': 1, 'FII': 1})
+        minimos = {'ACAO': 1, 'FII': 1, 'ETF': 1, 'BDR': 1}
+        ativos = {('ACAO', 'ACAO3'), ('FII', 'FIIR11'), ('ETF', 'IVVB11'), ('BDR', 'AAPL34')}
+        self.assertEqual(verificar_cobertura(ativos, set(), minimos),
+                         {'ACAO': 1, 'FII': 1, 'ETF': 1, 'BDR': 1})
         self.assertEqual(verificar_cobertura(ativos, ativos | {('ACAO', 'ACAO3F')},
-                                            {'ACAO': 1, 'FII': 1}), {'ACAO': 1, 'FII': 1})
+                                            minimos), {'ACAO': 1, 'FII': 1, 'ETF': 1, 'BDR': 1})
         with self.assertRaisesRegex(ValueError, 'abaixo do mínimo'):
-            verificar_cobertura(ativos, set(), {'ACAO': 2, 'FII': 1})
+            verificar_cobertura(ativos, set(), {'ACAO': 2, 'FII': 1, 'ETF': 1, 'BDR': 1})
         engine = create_engine('sqlite:///:memory:')
         with engine.begin() as conn:
             conn.exec_driver_sql('CREATE TABLE mercado_universo_eod (data_referencia DATE, classe TEXT, ticker TEXT, fonte TEXT, PRIMARY KEY(data_referencia,classe,ticker))')
             conn.exec_driver_sql('CREATE TABLE mercado_cotacoes_eod (data_referencia DATE, classe TEXT, ticker TEXT, fechamento NUMERIC, variacao_dia NUMERIC, volume_financeiro_estimado NUMERIC, fonte TEXT, PRIMARY KEY(data_referencia,classe,ticker))')
             conn.exec_driver_sql('CREATE TABLE mercado_cargas_eod (data_referencia DATE PRIMARY KEY, fonte TEXT, instrumentos INTEGER, cotacoes INTEGER)')
-        cotacoes = [self.ponto('ACAO3', 'ACAO', 90, -10), self.ponto('FIIR11', 'FII', 97, -3)]
+        cotacoes = [self.ponto('ACAO3', 'ACAO', 90, -10), self.ponto('FIIR11', 'FII', 97, -3),
+                    self.ponto('IVVB11', 'ETF', 80, -20), self.ponto('AAPL34', 'BDR', 50, 5)]
         with Session(engine) as sessao:
             for _ in range(2):
                 self.assertEqual(importar(sessao, ativos, cotacoes, self.ref,
-                                         'BRAPI_LIST', {'ACAO': 1, 'FII': 1})['cotacoes'], 2)
+                                         'BRAPI_LIST', minimos)['cotacoes'], 4)
             atual, historico = carregar_cotacoes(sessao, self.ref)
-            self.assertEqual(len(atual), 2)
+            self.assertEqual(len(atual), 4)
+            self.assertEqual({r['classe'] for r in atual}, {'ACAO', 'FII', 'ETF', 'BDR'})
             self.assertEqual(historico, [])
 
     def test_reducao_maior_que_5_porcento_alerta_sem_falhar(self):
         """Regressão da run 47527976170 (05/12): universo que encolhe > 5%
         por remoções legítimas vira alerta, não erro fatal."""
-        anterior = {('ACAO', f'ACAO{n:02d}') for n in range(20)} | {('FII', 'FIIR11')}
-        atual = {('ACAO', f'ACAO{n:02d}') for n in range(18)} | {('FII', 'FIIR11')}
+        anterior = {('ACAO', f'ACAO{n:02d}') for n in range(20)} | {('FII', 'FIIR11'),
+                    ('ETF', 'IVVB11'), ('BDR', 'AAPL34')}
+        atual = {('ACAO', f'ACAO{n:02d}') for n in range(18)} | {('FII', 'FIIR11'),
+                    ('ETF', 'IVVB11'), ('BDR', 'AAPL34')}
         with self.assertLogs('services.mercado_amplo', level='WARNING') as logs:
-            resultado = verificar_cobertura(atual, anterior, {'ACAO': 1, 'FII': 1})
-        self.assertEqual(resultado, {'ACAO': 18, 'FII': 1})
+            resultado = verificar_cobertura(
+                atual, anterior, {'ACAO': 1, 'FII': 1, 'ETF': 1, 'BDR': 1})
+        self.assertEqual(resultado, {'ACAO': 18, 'FII': 1, 'ETF': 1, 'BDR': 1})
         self.assertTrue(any('reduziu mais de 5%' in linha for linha in logs.output))
 
     def test_minimo_por_classe_continua_fatal(self):
         with self.assertRaisesRegex(ValueError, 'abaixo do mínimo'):
-            verificar_cobertura({('FII', 'FIIR11')}, set(), {'ACAO': 1, 'FII': 1})
+            verificar_cobertura({('FII', 'FIIR11')}, set(),
+                                {'ACAO': 1, 'FII': 1, 'ETF': 1, 'BDR': 1})
+        with self.assertRaisesRegex(ValueError, 'abaixo do mínimo'):
+            verificar_cobertura({('ACAO', 'ACAO3'), ('FII', 'FIIR11'), ('ETF', 'IVVB11')},
+                                set(), {'ACAO': 1, 'FII': 1, 'ETF': 1, 'BDR': 1})
 
     def test_reembolso_devolve_tentativa_apos_falha_da_fonte(self):
         engine = create_engine('sqlite:///:memory:')
