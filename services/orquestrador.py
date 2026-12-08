@@ -193,3 +193,27 @@ def snapshot_eod():
             logger.info("EOD snapshots omitidos (flag, horario ou falha).")
     except Exception as e:
         logger.error("EOD snapshots: falha no cron (%s)", type(e).__name__)
+
+
+def retry_erros_documentos():
+    """Cron diario: retry de documentos em ERRO_DOWNLOAD/ERRO_DRIVE.
+
+    No máximo 1 tentativa por documento por dia e no máximo 3 no total;
+    depois do limite o erro é persistente e precisa de intervenção
+    manual (o resumo do Telegram lista quantos são).
+    """
+    from services.historico_operacional import iniciar_evento, concluir_evento, registrar_resultado
+    evento_id = iniciar_evento("RETRY_ERROS_DOCUMENTOS", origem="RENDER_CRON", mensagem="Retry de documentos em erro iniciado.")
+    _avisar("Iniciando retry de documentos em erro (ERRO_DOWNLOAD/ERRO_DRIVE).")
+    try:
+        from atualizador_documentos import rotina_retry_erros_documentos
+
+        resultado = rotina_retry_erros_documentos()
+        registrar_resultado(evento_id, resultado.detalhes_painel())
+        concluir_evento(evento_id, sucesso=resultado.erro is None, mensagem=resultado.mensagem_telegram())
+        _avisar(resultado.mensagem_telegram())
+        return resultado
+    except Exception as e:
+        concluir_evento(evento_id, sucesso=False, erro=type(e).__name__, mensagem="Falha no retry de documentos em erro.")
+        _avisar(f"Erro no retry de documentos em erro: {type(e).__name__}")
+        raise
