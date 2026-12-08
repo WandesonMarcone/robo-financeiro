@@ -44,8 +44,16 @@ def _numero(valor):
 def registrar_instrumento(ticker, tipo, simbolo_exterior=None, session_factory=None,
                           simbolo_yahoo=None, nome=None, fonte_cadastro=None,
                           planilha=None, dados_planilha=None,
-                          indice_referencia=None, gestora=None):
-    """Persiste primeiro no Neon e mantém a planilha como espelho recuperável."""
+                          indice_referencia=None, gestora=None,
+                          setor=None, subsetor=None, pais=None,
+                          valor_mercado=None):
+    """Persiste primeiro no Neon e mantém a planilha como espelho recuperável.
+
+    Setor, categoria (subsetor), país e valor de mercado só existem no
+    Neon (migration 0034): o espelho da planilha não tem colunas para
+    eles e continua igual. O COALESCE no conflito nunca apaga dado já
+    gravado quando o novo valor vem vazio.
+    """
     ticker = str(ticker or "").strip().upper()
     tipo = str(tipo or "").strip().upper()
     if not ticker or tipo not in TIPOS_INSTRUMENTO_MERCADO:
@@ -57,14 +65,20 @@ def registrar_instrumento(ticker, tipo, simbolo_exterior=None, session_factory=N
         row = sessao.execute(text("""
             INSERT INTO instrumentos_internacionais
                 (ticker, tipo, nome, simbolo_yahoo_br, simbolo_exterior,
-                 indice_referencia, gestora, fonte_cadastro)
-            VALUES (:ticker, :tipo, :nome, :yahoo, :externo, :indice, :gestora, :fonte)
+                 indice_referencia, gestora, fonte_cadastro,
+                 setor, subsetor, pais, valor_mercado)
+            VALUES (:ticker, :tipo, :nome, :yahoo, :externo, :indice, :gestora, :fonte,
+                    :setor, :subsetor, :pais, :valor_mercado)
             ON CONFLICT (ticker) DO UPDATE SET tipo=EXCLUDED.tipo,
                 nome=COALESCE(EXCLUDED.nome, instrumentos_internacionais.nome),
                 simbolo_yahoo_br=COALESCE(EXCLUDED.simbolo_yahoo_br, instrumentos_internacionais.simbolo_yahoo_br),
                 simbolo_exterior=COALESCE(EXCLUDED.simbolo_exterior, instrumentos_internacionais.simbolo_exterior),
                 indice_referencia=COALESCE(EXCLUDED.indice_referencia, instrumentos_internacionais.indice_referencia),
                 gestora=COALESCE(EXCLUDED.gestora, instrumentos_internacionais.gestora),
+                setor=COALESCE(EXCLUDED.setor, instrumentos_internacionais.setor),
+                subsetor=COALESCE(EXCLUDED.subsetor, instrumentos_internacionais.subsetor),
+                pais=COALESCE(EXCLUDED.pais, instrumentos_internacionais.pais),
+                valor_mercado=COALESCE(EXCLUDED.valor_mercado, instrumentos_internacionais.valor_mercado),
                 ativo=TRUE, atualizado_em=NOW()
             RETURNING id, ticker, tipo
         """), {
@@ -72,6 +86,8 @@ def registrar_instrumento(ticker, tipo, simbolo_exterior=None, session_factory=N
             "externo": simbolo_exterior or None,
             "indice": indice_referencia, "gestora": gestora,
             "fonte": fonte_cadastro or "PAINEL_TELEGRAM",
+            "setor": setor, "subsetor": subsetor, "pais": pais,
+            "valor_mercado": valor_mercado,
         }).mappings().one()
         sessao.commit()
         registro = dict(row)
