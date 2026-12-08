@@ -15,6 +15,7 @@ from services.entrega_movimentos import entregar_movimentos_amplos, registrar_ev
 from services.brapi_mercado_amplo import buscar_lote
 from services.mercado_amplo import calcular_ranking, verificar_cobertura
 from services.qualidade_mercado_amplo import filtrar_por_oportunidade
+from services.radar_adicionar_ativos import adicionar_ativos_aprovados
 
 
 def importar(sessao, ativos, cotacoes, referencia, fonte, minimos):
@@ -211,8 +212,21 @@ def executar_ranking(sessao, periodo, referencia, *, enviar=None, destino=None):
     enviados = 0
     if qualificados and enviar and destino and config["global"]["admin_all_market"]:
         enviados = entregar_movimentos_amplos(sessao, qualificados, destino, periodo, referencia, enviar)
+    # Auto-adicionar: só no ranking diário e só depois do envio. O semanal
+    # não adiciona (o ativo já entra pelo diário seguinte, se confirmar o
+    # movimento). A adição nunca derruba o ranking nem o envio: se falhar
+    # por completo, o pior caso é o ativo entrar no universo só pela
+    # noturna seguinte, via scraper.
+    adicionados = {"adicionados": [], "ja_acompanhados": [],
+                   "adiados_por_limite": [], "ignorados": [], "falhas": []}
+    if periodo == "diario":
+        try:
+            adicionados = adicionar_ativos_aprovados(sessao, qualificados, referencia)
+        except Exception as exc:
+            print(f"radar_adicionar_ativos falhou: {exc}")
     return {"eventos": len(eventos), "enviados": enviados,
-            "triagem": triagem, "instrumentos": carga[1], "cotacoes": carga[2]}
+            "triagem": triagem, "instrumentos": carga[1], "cotacoes": carga[2],
+            "adicionados": adicionados}
 
 
 def destino_administrativo():
