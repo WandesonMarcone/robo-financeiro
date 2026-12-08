@@ -54,6 +54,11 @@ def candidatos_b3(tipo, get=requests.get):
             "ticker": ticker,
             "tipo": tipo,
             "nome": item.get("name") or ticker,
+            # A lista da Brapi já traz estes campos sem custo extra; o
+            # país não vem no payload e é completado pelo enriquecimento.
+            "setor": item.get("sector"),
+            "subsetor": item.get("subsector"),
+            "valor_mercado": item.get("market_cap"),
             "simbolo_yahoo": f"{ticker}.SA",
             "dados_planilha": {
                 "fechamento": preco,
@@ -131,7 +136,7 @@ def _selecionar_rodizio(candidatos, existentes, limite):
     return [novos[(inicio + i) % len(novos)] for i in range(janela)]
 
 def descobrir_e_cadastrar(tipo, limite=3, *, planilha=None, get=requests.get,
-                           registrar=registrar_instrumento):
+                           registrar=registrar_instrumento, enriquecer=None):
     tipo = str(tipo or "").strip().upper()
     limite = max(0, min(int(limite), 10))
     # A planilha é a lista visível, mas uma indisponibilidade transitória não
@@ -151,14 +156,37 @@ def descobrir_e_cadastrar(tipo, limite=3, *, planilha=None, get=requests.get,
         if item["ticker"] in existentes or len(novos) >= limite:
             continue
         try:
+            # O nome da lista Brapi muitas vezes é o próprio ticker
+            # (ex.: NVDC34) e o setor de ETF costuma vir nulo. Quando
+            # falta nome real ou algum campo, resolve antes de gravar —
+            # no máximo 3 a 10 tickers por execução, nunca o universo.
+            nome_lista = item.get("nome")
+            precisa_enriquecer = (
+                not nome_lista or str(nome_lista).strip().upper() == item["ticker"]
+                or not item.get("setor") or not item.get("subsetor")
+                or item.get("valor_mercado") in (None, "")
+            )
+            dados_extra = {}
+            if precisa_enriquecer:
+                from services.nomes_internacionais import enriquecer_dados
+
+                resolver = enriquecer or enriquecer_dados
+                dados_extra = resolver(
+                    item["ticker"], tipo,
+                    token=(os.getenv("BRAPI_TOKEN") or "").strip() or None,
+                ) or {}
             registro = registrar(
                 item["ticker"], tipo,
                 simbolo_exterior=item.get("simbolo_exterior"),
                 simbolo_yahoo=item.get("simbolo_yahoo"),
-                nome=item.get("nome"),
+                nome=dados_extra.get("nome") or nome_lista,
                 fonte_cadastro="DESCOBERTA_AUTOMATICA",
                 planilha=planilha,
                 dados_planilha=item.get("dados_planilha"),
+                setor=item.get("setor") or dados_extra.get("setor"),
+                subsetor=item.get("subsetor") or dados_extra.get("subsetor"),
+                pais=dados_extra.get("pais"),
+                valor_mercado=item.get("valor_mercado") or dados_extra.get("valor_mercado"),
             )
             novos.append({"ticker": item["ticker"], "registro": registro})
             existentes.add(item["ticker"])
