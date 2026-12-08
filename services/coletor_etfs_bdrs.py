@@ -194,6 +194,19 @@ def _coletar_sec(sessao, instrumento):
     return gravadas
 
 
+def _faltam_dados_cadastro(instrumento, ticker):
+    """True quando nome/setor/categoria/país/valor de mercado precisam
+    ser completados. Só vale para ETF/BDR. Nome igual ao ticker conta
+    como ausente: a lista da Brapi grava o próprio ticker como nome."""
+    if str(instrumento.get("tipo") or "").upper() not in {"ETF", "BDR"}:
+        return False
+    nome = str(instrumento.get("nome") or "").strip()
+    if not nome or nome.upper() == ticker:
+        return True
+    return any(instrumento.get(campo) in (None, "")
+               for campo in ("setor", "subsetor", "pais", "valor_mercado"))
+
+
 def coletar_instrumento(ticker, tipo=None, simbolo_exterior=None, session_factory=None,
                         espelhar_planilha=True):
     """Grava preço histórico e métricas calculáveis, com origem explícita."""
@@ -235,6 +248,23 @@ def coletar_instrumento(ticker, tipo=None, simbolo_exterior=None, session_factor
         distancia_maxima = ((fechamentos.iloc[-1] / fechamentos.max()) - 1) * 100 if len(fechamentos) else None
         retorno_periodo = ((fechamentos.iloc[-1] / fechamentos.iloc[0]) - 1) * 100 if len(fechamentos) >= 20 else None
         info = papel.get_info() or {}
+        # Enriquecimento do cadastro é responsabilidade da captura: a
+        # coleta noturna visita cada instrumento em rodízio e completa
+        # os descritivos que faltam com o que o Yahoo já devolveu nesta
+        # mesma chamada (sem custo extra de rede). A Brapi não é
+        # consultada aqui: a cota gratuita é de 1.000 requisições/mês e
+        # a noturna visita 120 instrumentos por noite. Falha de
+        # enriquecimento nunca quebra a coleta de preços.
+        enriquecidos = {}
+        try:
+            if _faltam_dados_cadastro(instrumento, ticker):
+                from services.nomes_internacionais import enriquecer_dados
+                enriquecidos = enriquecer_dados(
+                    ticker, instrumento["tipo"], token=None,
+                    consultar_info_yahoo=lambda _t: info,
+                )
+        except Exception as exc:
+            print(f"Enriquecimento de {ticker} ignorado ({type(exc).__name__}); coleta segue.")
         campos = {"patrimonio_ou_market_cap": (info.get("totalAssets") or info.get("marketCap"), "BRL"),
                   "dividend_yield": (info.get("dividendYield"), "%"), "p_l": (info.get("trailingPE"), "x"),
                   "p_vp": (info.get("priceToBook"), "x"), "roe": (info.get("returnOnEquity"), "%"),
@@ -265,7 +295,26 @@ def coletar_instrumento(ticker, tipo=None, simbolo_exterior=None, session_factor
             if chave in {"dividend_yield", "roe", "margem_lucro"} and _numero(valor) is not None:
                 valor = float(valor) * 100
             _upsert_metrica(sessao, instrumento["id"], chave, valor, unidade, "YAHOO_FINANCE", "COMPLEMENTAR")
-        sessao.execute(text("UPDATE instrumentos_internacionais SET nome=COALESCE(:nome,nome), moeda_origem=COALESCE(:moeda,moeda_origem), atualizado_em=NOW() WHERE id=:id"), {"id": instrumento["id"], "nome": nome, "moeda": "BRL" if convertido_brl else info.get("currency")})
+        # Escrever uma vez: só preenche descritivo ausente. O nome só é
+        # trocado quando o guardado é nulo ou igual ao ticker; setor,
+        # categoria, país e valor de mercado só quando estão nulos. Uma
+        # segunda visita com valores diferentes do Yahoo não altera o
+        # que já foi gravado.
+        nome_cadastro = enriquecidos.get("nome") or nome
+        if not nome_cadastro or str(nome_cadastro).strip().upper() == ticker:
+            nome_cadastro = None
+        sessao.execute(text("""
+            UPDATE instrumentos_internacionais SET
+                nome=CASE WHEN nome IS NULL OR UPPER(TRIM(nome))=:ticker
+                          THEN COALESCE(:nome,nome) ELSE nome END,
+                moeda_origem=COALESCE(:moeda,moeda_origem),
+                setor=COALESCE(setor,:setor), subsetor=COALESCE(subsetor,:subsetor),
+                pais=COALESCE(pais,:pais), valor_mercado=COALESCE(valor_mercado,:valor_mercado),
+                atualizado_em=NOW() WHERE id=:id"""),
+            {"id": instrumento["id"], "ticker": ticker, "nome": nome_cadastro,
+             "moeda": "BRL" if convertido_brl else info.get("currency"),
+             "setor": enriquecidos.get("setor"), "subsetor": enriquecidos.get("subsetor"),
+             "pais": enriquecidos.get("pais"), "valor_mercado": enriquecidos.get("valor_mercado")})
         oficiais = _coletar_sec(sessao, instrumento) if instrumento["tipo"] == "BDR" else 0
         sessao.commit()
         # A sincronização do Sheets é feita uma vez por classe ao final do
