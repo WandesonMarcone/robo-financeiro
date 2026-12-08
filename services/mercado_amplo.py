@@ -1,4 +1,4 @@
-"""Validação e classificação de ações e FIIs no universo amplo da fonte."""
+"""Validação e classificação de ações, FIIs, ETFs e BDRs no universo amplo da fonte."""
 from __future__ import annotations
 
 import csv
@@ -12,7 +12,7 @@ from services.movimentos_mercado import classificar_movimento, chave_evento
 
 logger = logging.getLogger(__name__)
 
-CLASSES = ("ACAO", "FII")
+CLASSES = ("ACAO", "FII", "ETF", "BDR")
 CAMPOS = {"ticker", "classe", "data", "fechamento", "volume", "negocios", "ativo", "ajustado"}
 
 
@@ -34,10 +34,6 @@ def ler_lote(conteudo, referencia):
     vistos, ativos, cotacoes = set(), set(), []
     for linha in leitor:
         classe, ticker = (linha["classe"] or "").strip().upper(), (linha["ticker"] or "").strip().upper()
-        # Um arquivo do provedor pode incluir outras classes; elas não entram
-        # no universo, na cobertura, no histórico nem nas notificações.
-        if classe in {"ETF", "BDR"}:
-            continue
         if classe not in CLASSES or not ticker or len(ticker) > 20 or not ticker.isalnum():
             raise ValueError("classe ou ticker inválido")
         if linha["data"] != referencia.isoformat() or linha["ativo"] not in {"0", "1"}:
