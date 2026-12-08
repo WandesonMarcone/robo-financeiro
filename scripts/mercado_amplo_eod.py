@@ -101,6 +101,79 @@ def reembolsar_consulta(sessao, hoje):
     sessao.commit()
 
 
+INDICES_FECHAMENTO = ("IFIX", "Ibovespa")
+# Uma vela mais antiga que isso não é "o último pregão": o feed está
+# desatualizado e não há o que importar a partir dele.
+PRAZO_MAXIMO_VELA_DIAS = 7
+
+
+def _dias_completos(registros):
+    """Dias em que IFIX e Ibovespa têm vela com fechamento."""
+    por_data = {}
+    for item in registros or []:
+        data_pregao = item.get("data_pregao")
+        indice = item.get("indice")
+        if (data_pregao is None or item.get("fechamento") is None
+                or indice not in INDICES_FECHAMENTO):
+            continue
+        por_data.setdefault(data_pregao, set()).add(indice)
+    return [dia for dia, indices in por_data.items()
+            if set(INDICES_FECHAMENTO) <= indices]
+
+
+def _ultimo_dia_util(hoje):
+    """Último dia de semana (seg–sex) antes de ``hoje``.
+
+    Fallback quando o Yahoo não responde: não conhece feriados da B3,
+    só evita o erro clássico de "ontem" cair no fim de semana.
+    """
+    dia = hoje - timedelta(days=1)
+    while dia.weekday() >= 5:  # sábado ou domingo
+        dia -= timedelta(days=1)
+    return dia
+
+
+def _buscar_indices_b3_ohlc():
+    """Importa buscar_indices_b3_ohlc sob demanda.
+
+    modules.utils carrega gspread, pandas e telebot na importação; o
+    importar só precisa dele para resolver a referência, então o import
+    fica aqui para não pesar a importação do módulo.
+    """
+    from modules.utils import buscar_indices_b3_ohlc
+    return buscar_indices_b3_ohlc
+
+
+def referencia_importar(hoje, data_explicita=None, buscar_indices=None, agora=None):
+    """Data de referência do importar.
+
+    ``--data`` explícito sempre prevalece. Sem ele, tenta primeiro a rota
+    por dados: o último pregão confirmado por IFIX e Ibovespa no Yahoo
+    (mesma regra de scripts/persistir_fechamento_eod.py), que cobre
+    feriados. Se o Yahoo não responder ou não trouxer registros, cai para
+    o último dia útil. Se trouxer registros mas nenhum pregão válido nos
+    últimos 7 dias, retorna None: o feed está desatualizado e o importar
+    deve falhar antes de reservar a tentativa da Brapi, sem adivinhar.
+    """
+    if data_explicita is not None:
+        return data_explicita
+    agora = agora or datetime.now(ZoneInfo("America/Sao_Paulo"))
+    buscar = buscar_indices or _buscar_indices_b3_ohlc()
+    try:
+        registros = buscar()
+    except Exception:
+        registros = None
+    if not registros:
+        return _ultimo_dia_util(hoje)
+    completos = _dias_completos(registros)
+    if not completos:
+        return _ultimo_dia_util(hoje)
+    referencia = max(completos)
+    if (agora.date() - referencia).days > PRAZO_MAXIMO_VELA_DIAS:
+        return None
+    return referencia
+
+
 def carregar_cotacoes(sessao, referencia):
     linhas = sessao.execute(text("""
         SELECT classe,ticker,data_referencia AS data,fechamento AS preco,
@@ -154,7 +227,14 @@ def main():
     parser.add_argument("--data", type=date.fromisoformat)
     args = parser.parse_args()
     hoje = datetime.now(ZoneInfo("America/Sao_Paulo")).date()
-    referencia = args.data or (hoje - timedelta(days=1) if args.modo == "importar" else hoje)
+    if args.modo == "importar":
+        # A referência é resolvida antes de qualquer reserva: um dispatch
+        # sem pregão válido falha aqui, sem consumir a tentativa da Brapi.
+        referencia = referencia_importar(hoje, args.data)
+        if referencia is None:
+            raise RuntimeError("último pregão não confirmado pelos índices; sem importação")
+    else:
+        referencia = args.data or hoje
     from atualizador_documentos import SessionDB
     sessao = SessionDB()
     try:

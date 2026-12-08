@@ -1,13 +1,14 @@
 import unittest
 import urllib.error
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from scripts.mercado_amplo_eod import (
     importar, carregar_cotacoes, reservar_consulta, reembolsar_consulta,
-    _falha_sem_resposta, destino_administrativo)
+    _falha_sem_resposta, destino_administrativo, referencia_importar)
 from unittest.mock import patch
 from services.configuracoes_alertas import normalizar_configuracao
 from services.mercado_amplo import calcular_ranking, verificar_cobertura
@@ -133,6 +134,69 @@ class MercadoAmploTest(unittest.TestCase):
         with patch.dict('os.environ', {'TELEGRAM_ADMIN_ID': ''}):
             from config import TELEGRAM_ADMIN_ID
             self.assertEqual(destino_administrativo(), TELEGRAM_ADMIN_ID)
+
+    def registro_indice(self, indice, dia, fechamento=100.0):
+        return {"indice": indice, "data_pregao": dia, "fechamento": fechamento}
+
+    def velas(self, dia):
+        return [self.registro_indice("IFIX", dia),
+                self.registro_indice("Ibovespa", dia)]
+
+    def test_importar_segunda_a_noite_usa_sexta(self):
+        """Regressão das runs 47963266067/47963276230 (07/12): "ontem" era
+        domingo 06/12, sem pregão, e queimou as 2 tentativas da Brapi."""
+        agora = datetime(2026, 12, 7, 22, 31, tzinfo=ZoneInfo("America/Sao_Paulo"))
+        self.assertEqual(
+            referencia_importar(date(2026, 12, 7),
+                                buscar_indices=lambda: self.velas(date(2026, 12, 4)),
+                                agora=agora),
+            date(2026, 12, 4))
+
+    def test_importar_fim_de_semana_usa_sexta(self):
+        agora = datetime(2026, 12, 5, 10, 0, tzinfo=ZoneInfo("America/Sao_Paulo"))
+        self.assertEqual(
+            referencia_importar(date(2026, 12, 5), buscar_indices=lambda: [],
+                                agora=agora),
+            date(2026, 12, 4))
+        agora = datetime(2026, 12, 6, 10, 0, tzinfo=ZoneInfo("America/Sao_Paulo"))
+        self.assertEqual(
+            referencia_importar(date(2026, 12, 6), buscar_indices=lambda: [],
+                                agora=agora),
+            date(2026, 12, 4))
+
+    def test_importar_terca_de_manha_usa_segunda(self):
+        agora = datetime(2026, 12, 8, 2, 0, tzinfo=ZoneInfo("America/Sao_Paulo"))
+        self.assertEqual(
+            referencia_importar(date(2026, 12, 8),
+                                buscar_indices=lambda: self.velas(date(2026, 12, 7)),
+                                agora=agora),
+            date(2026, 12, 7))
+
+    def test_importar_data_explicita_prevalece(self):
+        def nunca_chamado():
+            raise AssertionError("não deve consultar o Yahoo com --data")
+        self.assertEqual(
+            referencia_importar(date(2026, 12, 7), date(2026, 12, 3),
+                                buscar_indices=nunca_chamado),
+            date(2026, 12, 3))
+
+    def test_importar_yahoo_fora_do_ar_cai_para_dia_util(self):
+        agora = datetime(2026, 12, 7, 22, 31, tzinfo=ZoneInfo("America/Sao_Paulo"))
+        def falha():
+            raise RuntimeError("yahoo fora do ar")
+        self.assertEqual(
+            referencia_importar(date(2026, 12, 7), buscar_indices=falha,
+                                agora=agora),
+            date(2026, 12, 4))
+
+    def test_importar_sem_pregao_valido_nao_resolve(self):
+        """Feed desatualizado (> 7 dias) não vira palpite: retorna None para
+        o importar falhar antes de reservar a tentativa da Brapi."""
+        agora = datetime(2026, 12, 8, 2, 0, tzinfo=ZoneInfo("America/Sao_Paulo"))
+        self.assertIsNone(
+            referencia_importar(date(2026, 12, 8),
+                                buscar_indices=lambda: self.velas(date(2026, 11, 20)),
+                                agora=agora))
 
 
 if __name__ == '__main__':
