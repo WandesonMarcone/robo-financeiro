@@ -40,6 +40,12 @@ def rodar_garimpo_fiis(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, p
     print("🏢 [1/5] Iniciando varredura com Yahoo Finance e Fundamentus...")
     aba_fiis = planilha.worksheet("BD_FIIs")
 
+    # Falha rápida: com o prazo já estourado, não vale gastar minutos buscando
+    # o Fundamentus antes de desistir — esse tempo pertence à próxima fase.
+    if prazo_monotonic is not None and clock() >= prazo_monotonic:
+        print("⏱️ Prazo do lote de FIIs atingido antes de iniciar; mantendo para o próximo ciclo.")
+        return [], montar_digest("", [], "fii"), aba_fiis
+
     # 1. INICIALIZAÇÃO BLINDADA (Evita o UnboundLocalError)
     fila_total = []
     oportunidades_gerais = []
