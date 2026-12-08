@@ -157,7 +157,13 @@ class BrapiDescritivosTest(unittest.TestCase):
                                ('PETR4F', 30, -5, '', None, None, None)],
                      'unit': [('SANB11', 20, 3, '', 'Financeiro', 'Bancos', 90000000000)],
                      'fii': [('MXRF11', 10, 4, 'Maxi Renda FII', 'Imobiliário',
-                              'Títulos e Valores Mobiliários', 8000000000)]}[subtipo]
+                              'Títulos e Valores Mobiliários', 8000000000)],
+                     # A #142 inclui etf/bdr no SUBTIPOS: o mock precisa
+                     # responder essas listas também (antes só stock/unit/fii).
+                     'etf': [('BOVA11', 100, 2, 'ISHARES IBOVESPA FII', 'Índice',
+                              'Ibovespa', 10000000000)],
+                     'bdr': [('AAPL34', 50, 5, 'Apple Inc', 'Technology',
+                              'Consumer Electronics', 200000000000)]}[subtipo]
             dados = {'totalCount': len(itens), 'hasNextPage': False,
                      'requestedAt': '2026-12-05T02:00:00Z',
                      'stocks': [{'stock': ticker, 'close': preco, 'change': mudanca,
@@ -180,6 +186,9 @@ class BrapiDescritivosTest(unittest.TestCase):
         # Nome vazio vira o ticker; setor ausente vira None.
         self.assertEqual(por_ticker['SANB11']['nome'], 'SANB11')
         self.assertEqual(por_ticker['SANB11']['setor'], 'Financeiro')
+        # ETF/BDR também trazem descritivos da lista (4 classes da #142).
+        self.assertEqual(por_ticker['BOVA11']['nome'], 'ISHARES IBOVESPA FII')
+        self.assertEqual(por_ticker['AAPL34']['nome'], 'Apple Inc')
 
 
 if __name__ == '__main__':
