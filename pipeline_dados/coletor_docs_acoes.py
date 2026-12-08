@@ -12,6 +12,8 @@ from datetime import date, datetime, timedelta
 
 import requests
 
+from sqlalchemy import or_
+
 from pipeline_dados.banco_dados import Ativo, DocumentosQualitativos, TipoAtivo
 from pipeline_dados.coletor_fiis import ano_padrao_coleta, normalizar_cnpj
 
@@ -311,9 +313,22 @@ class RelatoriosAcoesCVM:
                 resultado.informes_encontrados += 1
 
                 try:
+                    # Deduplica pelo link ORIGINAL da fonte. O `url_pdf` é
+                    # sobrescrito com o link do Drive depois do upload
+                    # (atualizador_documentos.py), então comparar só por
+                    # ele deixava de reconhecer o documento e gravava
+                    # duplicata. O `or_` com `url_pdf` cobre as linhas
+                    # criadas antes da migration 0036 que ainda não foram
+                    # processadas (o `url_pdf` delas ainda é o link
+                    # original).
                     existe = (
                         session.query(DocumentosQualitativos)
-                        .filter(DocumentosQualitativos.url_pdf == link_pdf)
+                        .filter(
+                            or_(
+                                DocumentosQualitativos.url_origem == link_pdf,
+                                DocumentosQualitativos.url_pdf == link_pdf,
+                            )
+                        )
                         .first()
                     )
                     if existe:
@@ -325,6 +340,7 @@ class RelatoriosAcoesCVM:
                             data_publicacao=data_pub,
                             tipo_documento=categoria,
                             url_pdf=link_pdf,
+                            url_origem=link_pdf,
                             assunto=assunto,
                             status_processamento="PENDENTE_ACAO",
                         )
