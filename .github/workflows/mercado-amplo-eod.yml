@@ -1,4 +1,4 @@
-name: Mercado amplo — fechamento e movimentos
+name: Radar de Movimentos
 
 on:
   schedule:
@@ -32,6 +32,8 @@ jobs:
       MARKET_BRAPI_ENABLED: ${{ vars.MARKET_BRAPI_ENABLED }}
       MARKET_MIN_ACAO: ${{ vars.MARKET_MIN_ACAO }}
       MARKET_MIN_FII: ${{ vars.MARKET_MIN_FII }}
+      MARKET_MIN_ETF: ${{ vars.MARKET_MIN_ETF }}
+      MARKET_MIN_BDR: ${{ vars.MARKET_MIN_BDR }}
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_ADMIN_ID: ${{ secrets.TELEGRAM_ADMIN_ID }}
     steps:
@@ -77,7 +79,7 @@ jobs:
         if: failure()
         run: |
           {
-            echo "## Mercado amplo — falha na run"
+            echo "## Radar de Movimentos — falha na run"
             echo ""
             echo "| Etapa | Resultado |"
             echo "|---|---|"

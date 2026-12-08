@@ -117,7 +117,8 @@ def filtrar_por_oportunidade(sessao, eventos, referencia):
 
     Ações usam a última triagem auditável do garimpo. FIIs reutilizam os
     indicadores persistidos e a mesma função de seleção do garimpo. Ausência
-    de fundamentos recentes nunca equivale a aprovação.
+    de fundamentos recentes nunca equivale a aprovação. ETFs e BDRs não têm
+    fundamentos: a aprovação é só pelo movimento acima do limite.
     """
     from config import FILTROS_FIXOS
     from modules.relatorio_mercado import eh_oportunidade_fii
@@ -242,15 +243,37 @@ def filtrar_por_oportunidade(sessao, eventos, referencia):
             fiis_avaliados.add(ticker)
         if elegivel:
             aprovadas.add(ticker)
+    # ETFs e BDRs não têm fundamentos (sem P/VP, DY, PL...): o movimento
+    # acima do limite JÁ É o sinal. A aprovação é só pelo movimento e a
+    # auditoria registra a variação, sem consulta ao Fundamentus de FII.
+    internacionais_avaliados = set()
+    for evento in eventos:
+        if evento["classe"] not in {"ETF", "BDR"}:
+            continue
+        ticker = evento["ticker"].upper()
+        variacao = _numero_para_auditoria(evento.get("variacao"))
+        indicadores = {"variacao": variacao}
+        motivos = [{"criterio": "movimento", "resultado": "APROVADO",
+                    "valor": variacao}]
+        registrar(sessao, ticker, evento["classe"], referencia, True,
+                  indicadores, motivos, 1)
+        detalhes[ticker] = {"indicadores": indicadores, "motivos": motivos}
+        internacionais_avaliados.add(ticker)
+        aprovadas.add(ticker)
     # Every event is audit logged, including missing fundamentals.
     for evento in eventos:
         ticker, classe = evento["ticker"].upper(), evento["classe"]
-        avaliados = analisadas if classe == "ACAO" else fiis_avaliados
+        avaliados = (analisadas if classe == "ACAO" else
+                     fiis_avaliados if classe == "FII" else
+                     internacionais_avaliados)
         if ticker not in avaliados and ticker not in detalhes:
-            indicadores = ({"pl": None, "pvp": None, "dy": None, "roe": None, "liquidez": None}
-                           if classe == "ACAO" else
-                           {"pvp": None, "dy": None, "liquidez": None, "vacancia": None,
-                            "inadimplencia": None, "imoveis": None, "segmento": None})
+            if classe == "ACAO":
+                indicadores = {"pl": None, "pvp": None, "dy": None, "roe": None, "liquidez": None}
+            elif classe == "FII":
+                indicadores = {"pvp": None, "dy": None, "liquidez": None, "vacancia": None,
+                               "inadimplencia": None, "imoveis": None, "segmento": None}
+            else:
+                indicadores = {"variacao": None}
             motivos = [{"criterio": chave, "resultado": "SEM_DADO"} for chave in indicadores]
             registrar(sessao, ticker, classe, referencia, False, indicadores, motivos, 0)
             detalhes[ticker] = {"indicadores": indicadores, "motivos": motivos}
@@ -258,7 +281,9 @@ def filtrar_por_oportunidade(sessao, eventos, referencia):
     resultado = []
     for evento in eventos:
         ticker = evento["ticker"].upper()
-        avaliados = analisadas if evento["classe"] == "ACAO" else fiis_avaliados
+        avaliados = (analisadas if evento["classe"] == "ACAO" else
+                     fiis_avaliados if evento["classe"] == "FII" else
+                     internacionais_avaliados)
         detalhe = detalhes.get(ticker, {})
         evento["indicadores"] = detalhe.get("indicadores", {})
         evento["criterios_aprovados"] = [m.get("criterio") for m in detalhe.get("motivos", [])

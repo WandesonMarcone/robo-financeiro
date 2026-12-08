@@ -20,7 +20,7 @@ from services.radar_adicionar_ativos import adicionar_ativos_aprovados
 
 def importar(sessao, ativos, cotacoes, referencia, fonte, minimos):
     anterior = sessao.execute(text("""
-        SELECT classe,ticker FROM mercado_universo_eod WHERE classe IN ('ACAO','FII') AND data_referencia=(
+        SELECT classe,ticker FROM mercado_universo_eod WHERE classe IN ('ACAO','FII','ETF','BDR') AND data_referencia=(
             SELECT MAX(data_referencia) FROM mercado_cargas_eod WHERE data_referencia<:dia)
     """), {"dia": referencia}).all()
     contagens = verificar_cobertura(ativos, set(anterior), minimos)
@@ -46,6 +46,19 @@ def importar(sessao, ativos, cotacoes, referencia, fonte, minimos):
     except Exception:
         sessao.rollback()
         raise
+    # Descritivos de ativos novos vão para os catálogos em transações
+    # próprias, uma por catálogo: se um catálogo falhar (ex.: migration
+    # 0034 ou 0035 ainda não aplicada), o fechamento já validado não
+    # pode ser perdido. Os descritivos de ETF/BDR que faltarem são
+    # completados pela coleta noturna quando visitar o ativo; os de
+    # ação/FII entram na próxima importação, depois da migration.
+    try:
+        _registrar_descritivos_novos(sessao, cotacoes, "IMPORTAR_MERCADO_AMPLO")
+        sessao.commit()
+    except Exception as exc:
+        sessao.rollback()
+        print(f"⚠️ Catálogos de descritivos não atualizados ({type(exc).__name__}); "
+              f"descritivos ficam para a próxima captura.")
     return {"data": referencia.isoformat(), "instrumentos": contagens,
             "cotacoes": len(cotacoes)}
 
@@ -180,7 +193,7 @@ def carregar_cotacoes(sessao, referencia):
         SELECT classe,ticker,data_referencia AS data,fechamento AS preco,
                variacao_dia,volume_financeiro_estimado AS volume
         FROM mercado_cotacoes_eod
-        WHERE classe IN ('ACAO','FII') AND data_referencia BETWEEN :inicio AND :fim
+        WHERE classe IN ('ACAO','FII','ETF','BDR') AND data_referencia BETWEEN :inicio AND :fim
     """), {"inicio": referencia - timedelta(days=12), "fim": referencia}).mappings().all()
     normalizadas = [{**dict(r), "data": date.fromisoformat(r["data"]) if isinstance(r["data"], str) else r["data"],
                      "preco": Decimal(str(r["preco"])), "variacao_dia": Decimal(str(r["variacao_dia"])),
@@ -189,6 +202,70 @@ def carregar_cotacoes(sessao, referencia):
     atual = [r for r in normalizadas if r["data"] == referencia]
     historico = [r for r in normalizadas if r["data"] < referencia]
     return atual, historico
+
+
+def _registrar_descritivos_novos(sessao, cotacoes, fonte):
+    """Grava os descritivos dos ativos novos nos catálogos (4 classes).
+
+    Regra geral "escrever uma vez, só para ativo novo": o importar lê a
+    lista completa da Brapi e costuma ser o primeiro a ver um ativo novo,
+    então grava nome/setor/categoria/valor de mercado na primeira vez.
+    INSERT ... ON CONFLICT DO NOTHING: linhas que já existem nunca são
+    tocadas — nem o nome, nem setor, nem categoria. O país não vem na
+    lista da Brapi e é completado depois pela coleta noturna (Yahoo),
+    só para ETF/BDR.
+    - ETF/BDR -> instrumentos_internacionais (migration 0034).
+    - ACAO/FII -> catalogo_acoes_fiis (migration 0035). Não há lugar
+      adequado no `ativos` (exige CNPJ, que a lista não traz, e não tem
+      colunas de nome/setor) nem na planilha (a noturna reescreve B/C
+      todo dia a partir do Fundamentus). O Tipo do FII não entra aqui:
+      ele não sai da lista Brapi.
+    Cada catálogo é gravado na sua própria transação: a falha de um
+    (ex.: migration ainda não aplicada) não impede o outro nem perde
+    o fechamento já validado.
+    """
+    def _linhas(classes):
+        return [{
+            "ticker": item["ticker"], "classe": item["classe"],
+            "nome": item.get("nome") or item["ticker"],
+            "setor": item.get("setor"), "subsetor": item.get("subsetor"),
+            "valor_mercado": (str(item["valor_mercado"])
+                              if item.get("valor_mercado") is not None else None),
+            "fonte": fonte,
+        } for item in cotacoes if item["classe"] in classes]
+
+    catalogos = (
+        ("instrumentos_internacionais", _linhas({"ETF", "BDR"}),
+         """INSERT INTO instrumentos_internacionais
+                (ticker, tipo, nome, simbolo_yahoo_br, setor, subsetor,
+                 valor_mercado, fonte_cadastro, ativo)
+            VALUES (:ticker, :classe, :nome, :yahoo, :setor, :subsetor,
+                    :valor_mercado, :fonte, TRUE)
+            ON CONFLICT (ticker) DO NOTHING"""),
+        ("catalogo_acoes_fiis", _linhas({"ACAO", "FII"}),
+         """INSERT INTO catalogo_acoes_fiis
+                (ticker, classe, nome, setor, subsetor, valor_mercado,
+                 fonte_cadastro)
+            VALUES (:ticker, :classe, :nome, :setor, :subsetor,
+                    :valor_mercado, :fonte)
+            ON CONFLICT (ticker) DO NOTHING"""),
+    )
+    total = 0
+    for tabela, linhas, sql in catalogos:
+        if not linhas:
+            continue
+        try:
+            if tabela == "instrumentos_internacionais":
+                linhas = [{**linha, "yahoo": f"{linha['ticker']}.SA"}
+                         for linha in linhas]
+            sessao.execute(text(sql), linhas)
+            sessao.commit()
+            total += len(linhas)
+        except Exception as exc:
+            sessao.rollback()
+            print(f"⚠️ Catálogo {tabela} não atualizado ({type(exc).__name__}); "
+                  f"descritivos ficam para a próxima captura.")
+    return total
 
 
 def executar_ranking(sessao, periodo, referencia, *, enviar=None, destino=None):
@@ -207,6 +284,11 @@ def executar_ranking(sessao, periodo, referencia, *, enviar=None, destino=None):
         top_n=None)
     registrar_eventos(sessao, eventos)
     qualificados, triagem = filtrar_por_oportunidade(sessao, eventos, referencia)
+    # O Radar é somente leitura: o nome vem do catálogo, já guardado na
+    # primeira captura do ativo. Sem nome guardado, o evento segue só com
+    # o ticker — nenhuma busca de nome, nenhuma escrita no Neon aqui.
+    from services.nomes_internacionais import anexar_nomes_cadastrados
+    anexar_nomes_cadastrados(sessao, qualificados)
     # A auditoria inclui também os ativos sem fundamentos, que não entram no envio.
     sessao.commit()
     enviados = 0
@@ -270,7 +352,7 @@ def main():
                     reembolsar_consulta(sessao, hoje)
                 raise
             minimos = {c: int(os.environ.get(f"MARKET_MIN_{c}") or n)
-                       for c, n in (("ACAO", 300), ("FII", 250))}
+                       for c, n in (("ACAO", 300), ("FII", 250), ("ETF", 150), ("BDR", 500))}
             if any(n < 1 for n in minimos.values()):
                 raise RuntimeError("mínimos por classe precisam ser configurados")
             print(importar(sessao, ativos, cotacoes, referencia, "BRAPI_LIST", minimos))

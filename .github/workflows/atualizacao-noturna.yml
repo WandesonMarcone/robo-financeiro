@@ -1,4 +1,4 @@
-name: Mercado — atualização noturna (ações e FIIs)
+name: Sistema de Atualização Noturna
 
 on:
   schedule:
@@ -76,7 +76,7 @@ jobs:
       # O fechamento EOD roda em step próprio: quando não há pregão a
       # persistir (ex.: run atrasada para o fim de semana), ele não pode
       # invalidar o ciclo — que já gravou os tickers — nem bloquear
-      # ETFs/BDRs e alertas. A falha continua sendo avisada ao admin.
+      # ETFs/BDRs. A falha continua sendo avisada ao admin.
       - name: Persistir fechamento EOD
         id: persistir_eod
         continue-on-error: true
@@ -92,8 +92,10 @@ jobs:
         run: |
           python -m scripts.coletar_etfs_bdrs --tipo ETF --limite 60 --sem-notificacoes
           python -m scripts.coletar_etfs_bdrs --tipo BDR --limite 60 --sem-notificacoes
-      - name: Alertas diários de mercado
-        run: python -m scripts.alertas_movimento --periodo diario
+      # Sem step de alertas aqui: o Radar de Movimentos é um sistema só
+      # e vive no ranking diário do Radar de Movimentos (02:15), que agora cobre
+      # as 4 classes (ações, FIIs, ETFs e BDRs). A coleta de ETFs/BDRs
+      # acima continua alimentando o catálogo que resolve os nomes.
       - name: Notificar conclusão parcial
         if: success() && steps.atualizacao.outputs.status == 'parcial'
         continue-on-error: true

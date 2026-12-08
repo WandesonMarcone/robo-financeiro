@@ -166,6 +166,7 @@ class DescobertaInstrumentosTests(unittest.TestCase):
             "ETF", planilha=PlanilhaIndisponivel(),
             get=lambda *_a, **_k: Resposta(payload),
             registrar=lambda *a, **k: chamados.append((a, k)) or {"ticker": a[0]},
+            enriquecer=lambda *a, **k: {},
         )
         self.assertEqual("PENDENTE", resultado["espelho_lista"])
         self.assertEqual("NOVO11", chamados[0][0][0])

@@ -30,22 +30,48 @@ class BrapiMercadoAmploTest(unittest.TestCase):
         else:
             subtipo = parse_qs(caminho.query)['subType'][0]
             itens = {'stock': [('PETR4', 30, -5), ('PETR4F', 30, -5)], 'unit': [('SANB11', 20, 3)],
-                     'fii': [('MXRF11', 10, 4)]}[subtipo]
+                     'fii': [('MXRF11', 10, 4)], 'etf': [('IVVB11', 100, -6)],
+                     'bdr': [('AAPL34', 50, 5)]}[subtipo]
+            descritivos = {'AAPL34': {'name': 'Apple Inc.', 'sector': 'Technology',
+                                      'subsector': 'Consumer Electronics',
+                                      'market_cap': 3000000000000},
+                           'IVVB11': {'name': 'IVVB11', 'sector': None,
+                                      'subsector': None, 'market_cap': None}}
             dados = {'totalCount': len(itens), 'hasNextPage': False,
                      'requestedAt': '2026-12-05T02:00:00Z',
                      'stocks': [{'stock': ticker, 'close': preco, 'change': mudanca,
-                                 'volume': 10000, 'subType': subtipo}
+                                 'volume': 10000, 'subType': subtipo,
+                                 **descritivos.get(ticker, {})}
                                 for ticker, preco, mudanca in itens]}
         return Resposta(json.dumps(dados).encode())
 
-    def test_cinco_chamadas_sem_consulta_por_ativo(self):
+    def test_sete_chamadas_sem_consulta_por_ativo(self):
+        """Radar unificado: a lista traz as 4 classes (5 subtipos)."""
         ativos, cotacoes = buscar_lote(self.pregao, token='token-teste', abrir=self.abrir)
-        self.assertEqual(ativos, {('ACAO', 'PETR4'), ('ACAO', 'SANB11'), ('FII', 'MXRF11')})
-        self.assertEqual(len(cotacoes), 3)
+        self.assertEqual(ativos, {('ACAO', 'PETR4'), ('ACAO', 'SANB11'), ('FII', 'MXRF11'),
+                                  ('ETF', 'IVVB11'), ('BDR', 'AAPL34')})
+        self.assertEqual(len(cotacoes), 5)
         self.assertNotIn(('ACAO', 'PETR4F'), ativos)
-        self.assertEqual(len(self.chamadas), 5)
+        self.assertEqual(len(self.chamadas), 7)
         self.assertEqual(sum('Authorization' in req.headers for req in self.chamadas), 1)
         self.assertEqual(cotacoes[0]['volume'], 300000)
+
+    def test_lista_traz_descritivos_para_a_primeira_captura(self):
+        """Escrever uma vez: a lista já traz nome/setor/categoria/valor
+        de mercado; o importar grava isso no catálogo só para ativo novo."""
+        _ativos, cotacoes = buscar_lote(self.pregao, token='<redacted>', abrir=self.abrir)
+        por_ticker = {c['ticker']: c for c in cotacoes}
+        bdr = por_ticker['AAPL34']
+        self.assertEqual(bdr['nome'], 'Apple Inc.')
+        self.assertEqual(bdr['setor'], 'Technology')
+        self.assertEqual(bdr['subsetor'], 'Consumer Electronics')
+        self.assertEqual(bdr['valor_mercado'], 3000000000000)
+        etf = por_ticker['IVVB11']
+        # Nome igual ao ticker volta como ticker: a coleta noturna
+        # resolve o nome real quando visitar o ativo.
+        self.assertEqual(etf['nome'], 'IVVB11')
+        self.assertIsNone(etf['setor'])
+        self.assertIsNone(etf['valor_mercado'])
 
     def test_pregao_antigo_bloqueia_envio(self):
         with self.assertRaisesRegex(ValueError, 'não é'):
@@ -86,9 +112,10 @@ class BrapiRetryTest(unittest.TestCase):
         ativos, cotacoes = buscar_lote(
             self.pregao, token='token-teste',
             abrir=self.abrir_com_falhas(1), dormir=self.esperas.append)
-        self.assertEqual(ativos, {('ACAO', 'PETR4'), ('ACAO', 'SANB11'), ('FII', 'MXRF11')})
-        self.assertEqual(len(cotacoes), 3)
-        self.assertEqual(self.tentativas, 6)  # 5 chamadas + 1 retentativa
+        self.assertEqual(ativos, {('ACAO', 'PETR4'), ('ACAO', 'SANB11'), ('FII', 'MXRF11'),
+                                  ('ETF', 'IVVB11'), ('BDR', 'AAPL34')})
+        self.assertEqual(len(cotacoes), 5)
+        self.assertEqual(self.tentativas, 8)  # 7 chamadas + 1 retentativa
         self.assertEqual(self.esperas, [1])
 
     def test_http_404_nao_e_retentado(self):
@@ -130,7 +157,13 @@ class BrapiDescritivosTest(unittest.TestCase):
                                ('PETR4F', 30, -5, '', None, None, None)],
                      'unit': [('SANB11', 20, 3, '', 'Financeiro', 'Bancos', 90000000000)],
                      'fii': [('MXRF11', 10, 4, 'Maxi Renda FII', 'Imobiliário',
-                              'Títulos e Valores Mobiliários', 8000000000)]}[subtipo]
+                              'Títulos e Valores Mobiliários', 8000000000)],
+                     # A #142 inclui etf/bdr no SUBTIPOS: o mock precisa
+                     # responder essas listas também (antes só stock/unit/fii).
+                     'etf': [('BOVA11', 100, 2, 'ISHARES IBOVESPA FII', 'Índice',
+                              'Ibovespa', 10000000000)],
+                     'bdr': [('AAPL34', 50, 5, 'Apple Inc', 'Technology',
+                              'Consumer Electronics', 200000000000)]}[subtipo]
             dados = {'totalCount': len(itens), 'hasNextPage': False,
                      'requestedAt': '2026-12-05T02:00:00Z',
                      'stocks': [{'stock': ticker, 'close': preco, 'change': mudanca,
@@ -153,6 +186,9 @@ class BrapiDescritivosTest(unittest.TestCase):
         # Nome vazio vira o ticker; setor ausente vira None.
         self.assertEqual(por_ticker['SANB11']['nome'], 'SANB11')
         self.assertEqual(por_ticker['SANB11']['setor'], 'Financeiro')
+        # ETF/BDR também trazem descritivos da lista (4 classes da #142).
+        self.assertEqual(por_ticker['BOVA11']['nome'], 'ISHARES IBOVESPA FII')
+        self.assertEqual(por_ticker['AAPL34']['nome'], 'Apple Inc')
 
 
 if __name__ == '__main__':
