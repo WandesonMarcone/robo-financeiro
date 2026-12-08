@@ -1,4 +1,4 @@
-name: Mercado amplo — fechamento e movimentos
+name: Sistema de Atualização Noturna
 
 on:
   schedule:
