@@ -146,6 +146,17 @@ def executar(limite_total=30, orcamento_segundos=540, pausa_segundos=2.0, planil
             fiis, cursor_fiis, limite_fiis, pendentes_fiis
         )
 
+    # Orçamento por fase: FIIs e ações dividem o ciclo, e nenhuma fase pode
+    # consumir o tempo da outra. Antes, um único prazo era compartilhado: a
+    # varredura de FIIs (lenta, com yfinance) estourava os 180s sozinha e a
+    # fase de ações desistia no primeiro ticker sem tentar nenhuma ação — foi
+    # o que travou a noturna de 08/12 (0 ações tentadas em 5 ciclos).
+    total_lote = len(lote_acoes) + len(lote_fiis)
+    if total_lote and lote_fiis:
+        prazo_fiis = inicio + orcamento_segundos * len(lote_fiis) / total_lote
+    else:
+        prazo_fiis = prazo
+
     # O ciclo roda no GitHub Actions; este registro persistente é o elo que
     # faltava para a Central provar o lote noturno, mesmo sem Telegram.
     try:
@@ -166,14 +177,16 @@ def executar(limite_total=30, orcamento_segundos=540, pausa_segundos=2.0, planil
         f"orçamento={orcamento_segundos}s."
     )
 
+    inicio_fiis = clock()
     atualizacoes_fiis, digest_fiis, destino_fiis = rodar_garimpo_fiis(
         planilha, agora_dt, agora_sp, fuso,
         tickers_lote=lote_fiis,
         pausa_entre_ativos=pausa_segundos,
-        prazo_monotonic=prazo,
+        prazo_monotonic=prazo_fiis,
         clock=clock,
         sleep=sleep,
     )
+    duracao_fiis = round(clock() - inicio_fiis, 3)
     sucesso_fiis = _persistir_lote(destino_fiis, atualizacoes_fiis, "FIIs", sleep=sleep)
     if sucesso_fiis:
         tentados = digest_fiis.get("tentados") or []
@@ -187,6 +200,7 @@ def executar(limite_total=30, orcamento_segundos=540, pausa_segundos=2.0, planil
             pendentes_acoes, pendentes_fiis, agora_sp, sleep=sleep,
         )
 
+    inicio_acoes = clock()
     atualizacoes_acoes, digest_acoes, destino_acoes = rodar_garimpo_acoes(
         planilha, agora_dt, agora_sp, fuso,
         tickers_lote=lote_acoes,
@@ -195,6 +209,7 @@ def executar(limite_total=30, orcamento_segundos=540, pausa_segundos=2.0, planil
         clock=clock,
         sleep=sleep,
     )
+    duracao_acoes = round(clock() - inicio_acoes, 3)
     sucesso_acoes = _persistir_lote(destino_acoes, atualizacoes_acoes, "ações", sleep=sleep)
     if sucesso_acoes:
         tentados = digest_acoes.get("tentados") or []
@@ -216,6 +231,8 @@ def executar(limite_total=30, orcamento_segundos=540, pausa_segundos=2.0, planil
         "acoes_avancaram": sucesso_acoes,
         "fiis_avancaram": sucesso_fiis,
         "duracao_segundos": round(clock() - inicio, 3),
+        "duracao_fiis_segundos": duracao_fiis,
+        "duracao_acoes_segundos": duracao_acoes,
         "orcamento_segundos": orcamento_segundos,
     }
     saida["acoes"] = {"tentados": digest_acoes.get("tentados") or [], "falhas": digest_acoes.get("falhas") or [], "gravacoes": len(atualizacoes_acoes)}
