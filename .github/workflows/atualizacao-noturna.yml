@@ -1,4 +1,4 @@
-name: Mercado — atualização noturna (ações e FIIs)
+name: Sistema de Atualização Noturna
 
 on:
   schedule:
@@ -93,7 +93,7 @@ jobs:
           python -m scripts.coletar_etfs_bdrs --tipo ETF --limite 60 --sem-notificacoes
           python -m scripts.coletar_etfs_bdrs --tipo BDR --limite 60 --sem-notificacoes
       # Sem step de alertas aqui: o Radar de Movimentos é um sistema só
-      # e vive no ranking diário do mercado amplo (02:15), que agora cobre
+      # e vive no ranking diário do Radar de Movimentos (02:15), que agora cobre
       # as 4 classes (ações, FIIs, ETFs e BDRs). A coleta de ETFs/BDRs
       # acima continua alimentando o catálogo que resolve os nomes.
       - name: Notificar conclusão parcial
