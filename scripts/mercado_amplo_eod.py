@@ -45,6 +45,17 @@ def importar(sessao, ativos, cotacoes, referencia, fonte, minimos):
     except Exception:
         sessao.rollback()
         raise
+    # Descritivos de ativos novos vão para o catálogo em transação
+    # própria: se o catálogo falhar (ex.: migration 0034 ainda não
+    # aplicada), o fechamento já validado não pode ser perdido — a
+    # coleta noturna completa os descritivos quando visitar o ativo.
+    try:
+        _registrar_descritivos_novos(sessao, cotacoes, "IMPORTAR_MERCADO_AMPLO")
+        sessao.commit()
+    except Exception as exc:
+        sessao.rollback()
+        print(f"⚠️ Catálogo de ETFs/BDRs não atualizado ({type(exc).__name__}); "
+              f"descritivos ficam para a coleta noturna.")
     return {"data": referencia.isoformat(), "instrumentos": contagens,
             "cotacoes": len(cotacoes)}
 
@@ -190,8 +201,39 @@ def carregar_cotacoes(sessao, referencia):
     return atual, historico
 
 
-def executar_ranking(sessao, periodo, referencia, *, enviar=None, destino=None,
-                     token_brapi=None):
+def _registrar_descritivos_novos(sessao, cotacoes, fonte):
+    """Grava os descritivos dos ETFs/BDRs novos no catálogo.
+
+    Regra geral "escrever uma vez, só para ativo novo": o importar lê a
+    lista completa da Brapi e costuma ser o primeiro a ver um ativo novo,
+    então grava nome/setor/categoria/valor de mercado na primeira vez.
+    INSERT ... ON CONFLICT DO NOTHING: linhas que já existem nunca são
+    tocadas — nem o nome, nem setor, nem categoria. O país não vem na
+    lista da Brapi e é completado depois pela coleta noturna (Yahoo).
+    """
+    novos = [{
+        "ticker": item["ticker"], "tipo": item["classe"],
+        "nome": item.get("nome") or item["ticker"],
+        "yahoo": f"{item['ticker']}.SA",
+        "setor": item.get("setor"), "subsetor": item.get("subsetor"),
+        "valor_mercado": (str(item["valor_mercado"])
+                          if item.get("valor_mercado") is not None else None),
+        "fonte": fonte,
+    } for item in cotacoes if item["classe"] in {"ETF", "BDR"}]
+    if not novos:
+        return 0
+    sessao.execute(text("""
+        INSERT INTO instrumentos_internacionais
+            (ticker, tipo, nome, simbolo_yahoo_br, setor, subsetor,
+             valor_mercado, fonte_cadastro, ativo)
+        VALUES (:ticker, :tipo, :nome, :yahoo, :setor, :subsetor,
+                :valor_mercado, :fonte, TRUE)
+        ON CONFLICT (ticker) DO NOTHING
+    """), novos)
+    return len(novos)
+
+
+def executar_ranking(sessao, periodo, referencia, *, enviar=None, destino=None):
     carga = sessao.execute(text("""SELECT data_referencia,instrumentos,cotacoes
         FROM mercado_cargas_eod WHERE data_referencia=:dia"""), {"dia": referencia}).first()
     if not carga or not carga[2]:
@@ -207,10 +249,11 @@ def executar_ranking(sessao, periodo, referencia, *, enviar=None, destino=None,
         top_n=None)
     registrar_eventos(sessao, eventos)
     qualificados, triagem = filtrar_por_oportunidade(sessao, eventos, referencia)
-    # O nome da empresa só é resolvido para quem vai ser notificado
-    # (poucos tickers por dia) e fica em cache no Neon.
-    from services.nomes_internacionais import anexar_nomes_internacionais
-    anexar_nomes_internacionais(sessao, qualificados, token=token_brapi)
+    # O Radar é somente leitura: o nome vem do catálogo, já guardado na
+    # primeira captura do ativo. Sem nome guardado, o evento segue só com
+    # o ticker — nenhuma busca de nome, nenhuma escrita no Neon aqui.
+    from services.nomes_internacionais import anexar_nomes_cadastrados
+    anexar_nomes_cadastrados(sessao, qualificados)
     # A auditoria inclui também os ativos sem fundamentos, que não entram no envio.
     sessao.commit()
     enviados = 0
@@ -272,8 +315,7 @@ def main():
                 raise RuntimeError("fechamento indisponível ou desatualizado")
             from services.entrega_movimentos import enviar_telegram
             print(executar_ranking(sessao, args.modo, referencia, enviar=enviar_telegram,
-                                  destino=destino_administrativo(),
-                                  token_brapi=os.environ.get("BRAPI_TOKEN", "")))
+                                  destino=destino_administrativo()))
     finally:
         sessao.close()
 
