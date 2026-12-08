@@ -32,10 +32,16 @@ class BrapiMercadoAmploTest(unittest.TestCase):
             itens = {'stock': [('PETR4', 30, -5), ('PETR4F', 30, -5)], 'unit': [('SANB11', 20, 3)],
                      'fii': [('MXRF11', 10, 4)], 'etf': [('IVVB11', 100, -6)],
                      'bdr': [('AAPL34', 50, 5)]}[subtipo]
+            descritivos = {'AAPL34': {'name': 'Apple Inc.', 'sector': 'Technology',
+                                      'subsector': 'Consumer Electronics',
+                                      'market_cap': 3000000000000},
+                           'IVVB11': {'name': 'IVVB11', 'sector': None,
+                                      'subsector': None, 'market_cap': None}}
             dados = {'totalCount': len(itens), 'hasNextPage': False,
                      'requestedAt': '2026-12-05T02:00:00Z',
                      'stocks': [{'stock': ticker, 'close': preco, 'change': mudanca,
-                                 'volume': 10000, 'subType': subtipo}
+                                 'volume': 10000, 'subType': subtipo,
+                                 **descritivos.get(ticker, {})}
                                 for ticker, preco, mudanca in itens]}
         return Resposta(json.dumps(dados).encode())
 
@@ -49,6 +55,23 @@ class BrapiMercadoAmploTest(unittest.TestCase):
         self.assertEqual(len(self.chamadas), 7)
         self.assertEqual(sum('Authorization' in req.headers for req in self.chamadas), 1)
         self.assertEqual(cotacoes[0]['volume'], 300000)
+
+    def test_lista_traz_descritivos_para_a_primeira_captura(self):
+        """Escrever uma vez: a lista já traz nome/setor/categoria/valor
+        de mercado; o importar grava isso no catálogo só para ativo novo."""
+        _ativos, cotacoes = buscar_lote(self.pregao, token='<redacted>', abrir=self.abrir)
+        por_ticker = {c['ticker']: c for c in cotacoes}
+        bdr = por_ticker['AAPL34']
+        self.assertEqual(bdr['nome'], 'Apple Inc.')
+        self.assertEqual(bdr['setor'], 'Technology')
+        self.assertEqual(bdr['subsetor'], 'Consumer Electronics')
+        self.assertEqual(bdr['valor_mercado'], 3000000000000)
+        etf = por_ticker['IVVB11']
+        # Nome igual ao ticker volta como ticker: a coleta noturna
+        # resolve o nome real quando visitar o ativo.
+        self.assertEqual(etf['nome'], 'IVVB11')
+        self.assertIsNone(etf['setor'])
+        self.assertIsNone(etf['valor_mercado'])
 
     def test_pregao_antigo_bloqueia_envio(self):
         with self.assertRaisesRegex(ValueError, 'não é'):
