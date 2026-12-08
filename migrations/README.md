@@ -25,14 +25,15 @@ exceções que SÃO do robô e estão no ledger: as views
 
 ## Estado atual
 
-Após o backfill de 08/12/2026, o ledger tem **38 linhas**: a linha antiga
+Após o backfill de 08/12/2026, o ledger tem **39 linhas**: a linha antiga
 `5b_snapshots_mercado` (de 20/08/2026, do esquema de nomes anterior às
 migrations numeradas) + 37 migrations verificadas uma a uma contra o
-banco real (0001–0035, incluindo as 8 dos números duplicados). O diretório
-`migrations/versions/` tem **32 arquivos** — a 0011 foi removida do repo
-em 08/12/2026 (ver abaixo) e as 0001–0006 não têm arquivo. A 0036
-(`0036_url_origem_documentos`) foi criada em 08/12/2026 e está
-**pendente** de aplicação (ver seção 0036 abaixo).
+banco real (0001–0035, incluindo as 8 dos números duplicados) + a 0036,
+aplicada em 08/12/2026 (ver abaixo). O diretório `migrations/versions/`
+tem **33 arquivos** — a 0011 foi removida do repo em 08/12/2026 (ver
+abaixo) e as 0001–0006 não têm arquivo. A 0037
+(`0037_retry_erros_documentos`) foi criada em 08/12/2026 e está
+**pendente** de aplicação (ver seção 0037 abaixo).
 
 **Atenção às datas:** a `aplicada_em` das 37 linhas do backfill é a data
 do backfill (08/12/2026), **não** a data real em que cada migration foi
@@ -85,7 +86,7 @@ O arquivo continua recuperável pelo histórico do Git (blob
 `6497c8ff15f3a6147589556a79e00678987a39b0`). **Fora do ledger de
 propósito** — não registrar como aplicada uma coisa que não foi aplicada.
 
-### 0036 — url_origem (pendente de aplicação)
+### 0036 — url_origem (aplicada em 08/12/2026)
 
 O coletor de ações deduplicava por `url_pdf == link`, mas o atualizador
 sobrescreve `url_pdf` com o link do Drive depois de salvar — na coleta
@@ -95,12 +96,24 @@ espaço de Correções e Melhorias). A 0036 cria a coluna `url_origem` em
 recupera o link original das linhas cujo `url_pdf` ainda não é Drive e
 cria um índice. As linhas já processadas perderam o link original e
 ficam com `url_origem` NULL; as duplicatas que já existem não são
-apagadas por esta migration. **Para aplicar:** rodar o runner
-(`python -m scripts.aplicar_migrations`, com backup antes, como
-qualquer migration); o `--check` fica verde quando a 0036 entrar no
-ledger. O código que usa a coluna (PR da correção do item 10) já está
-no `main` — sem a migration aplicada, a coluna não existe no Neon e o
-coletor falha ao gravar (a migration é pré-requisito do código).
+apagadas por esta migration. **Aplicada em 08/12/2026** (coluna criada,
+36 documentos com o link original recuperado, índice criado, ledger com
+39 linhas); o `--check` fica verde para a 0036.
+
+### 0037 — retry de erros de documento (pendente de aplicação)
+
+A rotina de pendentes só seleciona PENDENTE/PENDENTE_ACAO: quem cai em
+ERRO_DOWNLOAD/ERRO_DRIVE virava estado final e nenhum job voltava a
+tentar (item 11 do espaço de Correções e Melhorias). A 0037 cria as
+colunas `tentativas_retry` (INTEGER, padrão 0) e `ultimo_retry_em`
+(TIMESTAMP, nulo) em `documentos_qualitativos`, que o job de retry usa
+para o limite de 1 tentativa por dia e de 3 no total. **Para aplicar:**
+rodar o runner (`python -m scripts.aplicar_migrations`, com backup
+antes, como qualquer migration); o `--check` fica verde quando a 0037
+entrar no ledger. O código que usa as colunas (PR da correção do item
+11) já está no `main` — sem a migration aplicada, as colunas não
+existem no Neon e o job de retry falha ao consultar (a migration é
+pré-requisito do código).
 
 ## Ressalvas da reconciliação de 08/12/2026
 
