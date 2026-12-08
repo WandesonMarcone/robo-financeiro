@@ -134,5 +134,53 @@ class BrapiRetryTest(unittest.TestCase):
         self.assertEqual(self.esperas, [1, 3])
 
 
+class BrapiDescritivosTest(unittest.TestCase):
+    """As 4 linhas de descritivos da PR #142, copiadas exatamente iguais:
+    buscar_lote carrega nome/setor/subsetor/valor_mercado da lista."""
+
+    def setUp(self):
+        self.pregao = date(2026, 12, 4)
+
+    def abrir(self, requisicao, timeout):
+        caminho = urlparse(requisicao.full_url)
+        if caminho.path.startswith('/api/quote/') and caminho.path != '/api/quote/list':
+            ticker = caminho.path.rsplit('/', 1)[1]
+            valor = 30 if ticker == 'PETR4' else 10
+            mudanca = -5 if ticker == 'PETR4' else 4
+            dados = {'results': [{'symbol': ticker, 'regularMarketTime': '2026-12-04T20:00:00Z',
+                                 'regularMarketPrice': valor,
+                                 'regularMarketChangePercent': mudanca}]}
+        else:
+            subtipo = parse_qs(caminho.query)['subType'][0]
+            itens = {'stock': [('PETR4', 30, -5, 'Petroleo Brasileiro SA', 'Energia',
+                                'Petróleo e Gás', 500000000000),
+                               ('PETR4F', 30, -5, '', None, None, None)],
+                     'unit': [('SANB11', 20, 3, '', 'Financeiro', 'Bancos', 90000000000)],
+                     'fii': [('MXRF11', 10, 4, 'Maxi Renda FII', 'Imobiliário',
+                              'Títulos e Valores Mobiliários', 8000000000)]}[subtipo]
+            dados = {'totalCount': len(itens), 'hasNextPage': False,
+                     'requestedAt': '2026-12-05T02:00:00Z',
+                     'stocks': [{'stock': ticker, 'close': preco, 'change': mudanca,
+                                 'volume': 10000, 'subType': subtipo, 'name': nome,
+                                 'sector': setor, 'subsector': subsetor,
+                                 'market_cap': valor_mercado}
+                                for ticker, preco, mudanca, nome, setor, subsetor,
+                                valor_mercado in itens]}
+        return Resposta(json.dumps(dados).encode())
+
+    def test_buscar_lote_carrega_descritivos_da_lista(self):
+        _, cotacoes = buscar_lote(self.pregao, token='token-teste', abrir=self.abrir)
+        por_ticker = {c['ticker']: c for c in cotacoes}
+        self.assertEqual(por_ticker['PETR4']['nome'], 'Petroleo Brasileiro SA')
+        self.assertEqual(por_ticker['PETR4']['setor'], 'Energia')
+        self.assertEqual(por_ticker['PETR4']['subsetor'], 'Petróleo e Gás')
+        self.assertEqual(por_ticker['PETR4']['valor_mercado'], 500000000000)
+        self.assertEqual(por_ticker['MXRF11']['nome'], 'Maxi Renda FII')
+        self.assertEqual(por_ticker['MXRF11']['setor'], 'Imobiliário')
+        # Nome vazio vira o ticker; setor ausente vira None.
+        self.assertEqual(por_ticker['SANB11']['nome'], 'SANB11')
+        self.assertEqual(por_ticker['SANB11']['setor'], 'Financeiro')
+
+
 if __name__ == '__main__':
     unittest.main()
