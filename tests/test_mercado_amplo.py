@@ -320,6 +320,7 @@ class ImportarDescritivosTest(unittest.TestCase):
             conn.exec_driver_sql('CREATE TABLE mercado_cotacoes_eod (data_referencia DATE, classe TEXT, ticker TEXT, fechamento NUMERIC, variacao_dia NUMERIC, volume_financeiro_estimado NUMERIC, fonte TEXT, PRIMARY KEY(data_referencia,classe,ticker))')
             conn.exec_driver_sql('CREATE TABLE mercado_cargas_eod (data_referencia DATE PRIMARY KEY, fonte TEXT, instrumentos INTEGER, cotacoes INTEGER)')
             conn.exec_driver_sql('CREATE TABLE instrumentos_internacionais (ticker TEXT PRIMARY KEY, tipo TEXT, nome TEXT, simbolo_yahoo_br TEXT, setor TEXT, subsetor TEXT, pais TEXT, valor_mercado NUMERIC, fonte_cadastro TEXT, ativo INTEGER)')
+            conn.exec_driver_sql('CREATE TABLE catalogo_acoes_fiis (ticker TEXT PRIMARY KEY, classe TEXT, nome TEXT, setor TEXT, subsetor TEXT, valor_mercado NUMERIC, fonte_cadastro TEXT)')
 
     def cotacao(self, ticker, classe, preco=50, mudanca=5, nome=None,
                 setor=None, subsetor=None, valor_mercado=None):
