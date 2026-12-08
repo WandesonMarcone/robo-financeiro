@@ -66,16 +66,26 @@ def mensagem_mercado_amplo(eventos, periodo, referencia):
         "liquidez": "Liquidez", "vacancia": "Vacância", "inadimplencia": "Inadimplência",
         "imoveis": "Imóveis", "segmento": "Segmento",
     }
-    for classe, nome in (("ACAO", "Ações"), ("FII", "Fundos imobiliários")):
+    for classe, nome in (("ACAO", "Ações"), ("FII", "Fundos imobiliários"),
+                         ("ETF", "ETFs"), ("BDR", "BDRs")):
         itens = [e for e in eventos if e["classe"] == classe]
         if itens:
             linhas.extend(["", nome])
             for evento in itens:
                 indicador = evento.get("indicadores") or {}
                 aprovados = evento.get("criterios_aprovados") or []
+                # BDR (e ETF quando conhecido) mostra o nome da empresa:
+                # "AAPL34 — Apple Inc.  +5,23%". Sem nome, só o ticker.
+                nome_empresa = (evento.get("nome") or "").strip()
+                rotulo = (f"{evento['ticker']} — {nome_empresa}"
+                          if nome_empresa and nome_empresa.upper() != evento["ticker"].upper()
+                          else evento["ticker"])
                 linhas.append(f"{'📉' if evento['direcao'] == 'queda' else '📈'} "
-                              f"{evento['ticker']}  {evento['variacao']:+.2f}%")
+                              f"{rotulo}  {evento['variacao']:+.2f}%")
                 linhas.append("Critérios aprovados: " + (", ".join(aprovados) if aprovados else "—"))
+                if classe in {"ETF", "BDR"}:
+                    # Sem fundamentos: a variação já está no título.
+                    continue
                 chaves = (("pl", "pvp", "dy", "roe", "liquidez") if classe == "ACAO" else
                           ("pvp", "dy", "liquidez", "vacancia", "inadimplencia", "imoveis", "segmento"))
                 linhas.append("Indicadores: " + " · ".join(
