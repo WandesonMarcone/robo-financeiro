@@ -100,6 +100,80 @@ def resolver_nome(sessao, ticker, classe, *, token=None,
     return nome
 
 
+def _info_yahoo(ticker):
+    """Ficha do Yahoo via yfinance (import preguiçoso: é pesado)."""
+    import yfinance as yf
+
+    try:
+        return yf.Ticker(f"{ticker}.SA").info or {}
+    except Exception:
+        return {}
+
+
+def _numero_mercado(valor):
+    """Valor de mercado precisa ser número finito e positivo."""
+    try:
+        numero = float(valor)
+    except (TypeError, ValueError):
+        return None
+    return numero if numero == numero and numero > 0 else None
+
+
+def _texto(valor):
+    if not isinstance(valor, str):
+        return None
+    return valor.strip() or None
+
+
+def enriquecer_dados(ticker, classe, *, token=None,
+                     consultar_brapi=None, consultar_yahoo=None,
+                     consultar_info_yahoo=None):
+    """Resolve nome/setor/categoria/país/valor de mercado de um ETF/BDR.
+
+    A Brapi ``/quote`` (com token) só entrega o nome (``longName``). O Yahoo
+    entrega nome, setor, indústria, país e valor de mercado numa única
+    chamada, por isso ele é consultado quando ainda falta algum campo.
+    Retorna só os campos resolvidos; nada aqui escreve no banco — o
+    chamador decide o que gravar e nunca apaga dado já existente.
+    """
+    ticker = str(ticker or "").strip().upper()
+    if not ticker or classe not in CLASSES_INTERNACIONAIS:
+        return {}
+    dados = {}
+    if token:
+        try:
+            nome = (consultar_brapi or _nome_brapi)(ticker, token)
+        except Exception:
+            nome = None
+        nome = _texto(nome)
+        if nome and nome.upper() != ticker:
+            dados["nome"] = nome
+    try:
+        info = (consultar_info_yahoo or _info_yahoo)(ticker) or {}
+    except Exception:
+        info = {}
+    if "nome" not in dados:
+        nome = _texto(info.get("longName") or info.get("shortName"))
+        if nome and nome.upper() != ticker:
+            dados["nome"] = nome
+    # O Yahoo é a única fonte que entrega estes campos; a lista da Brapi
+    # já traz setor/subsetor/valor de mercado, então o chamador preenche
+    # os vazios com o que voltar daqui.
+    setor = _texto(info.get("sector"))
+    if setor:
+        dados["setor"] = setor
+    subsetor = _texto(info.get("industry"))
+    if subsetor:
+        dados["subsetor"] = subsetor
+    pais = _texto(info.get("country"))
+    if pais:
+        dados["pais"] = pais
+    valor_mercado = _numero_mercado(info.get("marketCap"))
+    if valor_mercado is not None:
+        dados["valor_mercado"] = valor_mercado
+    return dados
+
+
 def anexar_nomes_internacionais(sessao, eventos, *, token=None,
                                 consultar_brapi=None, consultar_yahoo=None):
     """Preenche evento["nome"] nos eventos de ETF/BDR que serão enviados."""
