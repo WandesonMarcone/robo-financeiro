@@ -44,6 +44,7 @@ from services.orquestrador import (
     coleta_docs_acoes,
     coleta_informes_fiis,
     processar_ia_acoes,
+    retry_erros_documentos,
     snapshot_eod,
     varredura_diaria,
 )
@@ -254,6 +255,11 @@ def registrar_jobs():
             CronTrigger(day_of_week="sat", hour=9, minute=0),
         ),
         (
+            "retry_erros_documentos",
+            retry_erros_documentos,
+            CronTrigger(day_of_week="mon-fri", hour=7, minute=30),
+        ),
+        (
             "snapshot_eod",
             snapshot_eod,
             CronTrigger(day_of_week="mon-fri", hour=19, minute=0),
@@ -279,7 +285,8 @@ def iniciar_agendador():
     registrar_jobs()
     scheduler.start()
     logger.info(
-        "Agendador iniciado: varredura_diaria seg-sex 08:00; "
+        "Agendador iniciado: retry_erros_documentos seg-sex 07:30; "
+        "varredura_diaria seg-sex 08:00; "
         "fiis dia 12 09:00; docs_acoes ter 09:30; ia_acoes ter 10:00; "
         "alimentar_ia seg-sex 10:00; auditar_drive sab 09:00; "
         "snapshot_eod seg-sex 19:00."
