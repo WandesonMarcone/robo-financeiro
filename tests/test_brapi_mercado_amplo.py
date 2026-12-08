@@ -30,7 +30,8 @@ class BrapiMercadoAmploTest(unittest.TestCase):
         else:
             subtipo = parse_qs(caminho.query)['subType'][0]
             itens = {'stock': [('PETR4', 30, -5), ('PETR4F', 30, -5)], 'unit': [('SANB11', 20, 3)],
-                     'fii': [('MXRF11', 10, 4)]}[subtipo]
+                     'fii': [('MXRF11', 10, 4)], 'etf': [('IVVB11', 100, -6)],
+                     'bdr': [('AAPL34', 50, 5)]}[subtipo]
             dados = {'totalCount': len(itens), 'hasNextPage': False,
                      'requestedAt': '2026-12-05T02:00:00Z',
                      'stocks': [{'stock': ticker, 'close': preco, 'change': mudanca,
@@ -38,12 +39,14 @@ class BrapiMercadoAmploTest(unittest.TestCase):
                                 for ticker, preco, mudanca in itens]}
         return Resposta(json.dumps(dados).encode())
 
-    def test_cinco_chamadas_sem_consulta_por_ativo(self):
+    def test_sete_chamadas_sem_consulta_por_ativo(self):
+        """Radar unificado: a lista traz as 4 classes (5 subtipos)."""
         ativos, cotacoes = buscar_lote(self.pregao, token='token-teste', abrir=self.abrir)
-        self.assertEqual(ativos, {('ACAO', 'PETR4'), ('ACAO', 'SANB11'), ('FII', 'MXRF11')})
-        self.assertEqual(len(cotacoes), 3)
+        self.assertEqual(ativos, {('ACAO', 'PETR4'), ('ACAO', 'SANB11'), ('FII', 'MXRF11'),
+                                  ('ETF', 'IVVB11'), ('BDR', 'AAPL34')})
+        self.assertEqual(len(cotacoes), 5)
         self.assertNotIn(('ACAO', 'PETR4F'), ativos)
-        self.assertEqual(len(self.chamadas), 5)
+        self.assertEqual(len(self.chamadas), 7)
         self.assertEqual(sum('Authorization' in req.headers for req in self.chamadas), 1)
         self.assertEqual(cotacoes[0]['volume'], 300000)
 
@@ -86,9 +89,10 @@ class BrapiRetryTest(unittest.TestCase):
         ativos, cotacoes = buscar_lote(
             self.pregao, token='token-teste',
             abrir=self.abrir_com_falhas(1), dormir=self.esperas.append)
-        self.assertEqual(ativos, {('ACAO', 'PETR4'), ('ACAO', 'SANB11'), ('FII', 'MXRF11')})
-        self.assertEqual(len(cotacoes), 3)
-        self.assertEqual(self.tentativas, 6)  # 5 chamadas + 1 retentativa
+        self.assertEqual(ativos, {('ACAO', 'PETR4'), ('ACAO', 'SANB11'), ('FII', 'MXRF11'),
+                                  ('ETF', 'IVVB11'), ('BDR', 'AAPL34')})
+        self.assertEqual(len(cotacoes), 5)
+        self.assertEqual(self.tentativas, 8)  # 7 chamadas + 1 retentativa
         self.assertEqual(self.esperas, [1])
 
     def test_http_404_nao_e_retentado(self):
