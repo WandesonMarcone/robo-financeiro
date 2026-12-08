@@ -163,6 +163,12 @@ class DocumentosQualitativos(Base):
     tipo_documento: Mapped[str] = mapped_column(String(255), nullable=False)
 
     url_pdf: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    # Link original da fonte (CVM). O `url_pdf` é sobrescrito com o link
+    # do Drive depois do upload; sem esta coluna a deduplicação do
+    # coletor de ações (por `url_pdf == link`) deixava de reconhecer o
+    # documento e gravava duplicata. Preenchida na coleta; nunca
+    # sobrescrita pelo atualizador.
+    url_origem: Mapped[Optional[str]] = mapped_column(String(500), nullable=True, index=True)
     texto_extraido: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     assunto = Column(Text, nullable=True)
     id_b3: Mapped[Optional[str]] = mapped_column(String(50), unique=True, nullable=True)
