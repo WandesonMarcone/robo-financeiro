@@ -157,7 +157,8 @@ class VersaoTest(unittest.TestCase):
                          "0031_carteira_capital_acoes",
                          "0032_carteira_gerenciais_fiis",
                          "0032_mercado_amplo_eod",
-                         "0036_url_origem_documentos"):
+                         "0036_url_origem_documentos",
+                         "0037_retry_erros_documentos"):
             self.assertIn(esperada, versoes)
 
 

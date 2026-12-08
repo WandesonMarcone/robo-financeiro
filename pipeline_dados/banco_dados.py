@@ -169,6 +169,13 @@ class DocumentosQualitativos(Base):
     # documento e gravava duplicata. Preenchida na coleta; nunca
     # sobrescrita pelo atualizador.
     url_origem: Mapped[Optional[str]] = mapped_column(String(500), nullable=True, index=True)
+    # Tentativas do job de retry (item 11 do espaço): quantas vezes o
+    # documento em ERRO_DOWNLOAD/ERRO_DRIVE já voltou à fila. Ao atingir
+    # o limite, o erro é persistente e não é mais tentado
+    # automaticamente. `ultimo_retry_em` guarda a última tentativa
+    # (horário de Brasília, naive) para o limite de 1 vez por dia.
+    tentativas_retry: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    ultimo_retry_em: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     texto_extraido: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     assunto = Column(Text, nullable=True)
     id_b3: Mapped[Optional[str]] = mapped_column(String(50), unique=True, nullable=True)

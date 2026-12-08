@@ -6,10 +6,11 @@ import re
 import requests
 import unicodedata
 import tempfile
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import config
 from fnet_scraper import FnetDownloader
 from modules.utils import conectar_gspread
+from sqlalchemy import or_
 from services.logo_service import (
     invalidar_file_id_logo,
     obter_bytes_logo_drive,
@@ -600,6 +601,260 @@ def _selecionar_lote_documental(consulta, limite):
         DocumentosQualitativos.id.asc(),
     ).limit(tamanho).all()]
     return total, ids
+
+
+# --- Retry de documentos em erro (item 11 do espaço) -----------------------
+# A rotina de pendentes só seleciona PENDENTE/PENDENTE_ACAO: quem cai em
+# ERRO_DOWNLOAD/ERRO_DRIVE virava estado final e nenhum job voltava a
+# tentar (auditoria de 08/12/2026: 20 de 100 documentos em ERRO_DOWNLOAD
+# e 56% sem processamento completo). O retry abaixo repõe o documento na
+# fila normal (no máximo 1 vez por dia, com limite de tentativas) e deixa
+# o fluxo normal de download/upload/processamento fazer o resto — nenhuma
+# lógica de download, Drive ou IA é duplicada aqui.
+STATUS_ERRO_RETRY = ("ERRO_DOWNLOAD", "ERRO_DRIVE")
+MAX_TENTATIVAS_RETRY = 3
+LIMITE_RETRY_DIARIO = 20
+MARCADOR_RETRY_ESGOTADO = "RETRY_ESGOTADO"
+
+
+class ResultadoRetryDocumentos:
+    """Contagens do retry de documentos em erro."""
+
+    def __init__(self):
+        self.fila = 0
+        self.tentados = 0
+        self.recuperados = 0
+        self.ainda_em_erro = 0
+        self.adiados = 0
+        self.esgotados = 0
+        self.persistentes = 0
+        self.erro = None
+        self.itens = []
+
+    def registrar_item(self, *, ticker, tipo, status):
+        if len(self.itens) >= 40:
+            return
+        self.itens.append({
+            "ticker": str(ticker or "—"),
+            "tipo": str(tipo or "Documento"),
+            "status": str(status or "PROCESSADO"),
+        })
+
+    def detalhes_painel(self):
+        return {
+            "fila": self.fila,
+            "tentados": self.tentados,
+            "recuperados": self.recuperados,
+            "ainda_em_erro": self.ainda_em_erro,
+            "adiados": self.adiados,
+            "esgotados": self.esgotados,
+            "persistentes": self.persistentes,
+        }
+
+    def mensagem_telegram(self):
+        if self.erro:
+            return (
+                "Retry de documentos em erro interrompido.\n"
+                f"Motivo: {self.erro}\n"
+                f"Elegiveis hoje: {self.fila}\n"
+                f"Tentados: {self.tentados}\n"
+                f"Recuperados: {self.recuperados}\n"
+                f"Ainda em erro: {self.ainda_em_erro}"
+            )
+        linhas = [
+            "Retry de documentos em erro.",
+            f"Elegiveis hoje: {self.fila}",
+            f"Tentados: {self.tentados}",
+            f"Recuperados: {self.recuperados}",
+            f"Ainda em erro: {self.ainda_em_erro}",
+            f"Adiados (ainda pendentes): {self.adiados}",
+            f"Esgotaram o limite nesta execucao: {self.esgotados}",
+            f"Erros persistentes no total: {self.persistentes}",
+        ]
+        if self.fila == 0 and self.persistentes == 0:
+            return (
+                "Retry de documentos em erro: nenhum documento em "
+                "ERRO_DOWNLOAD/ERRO_DRIVE elegivel hoje."
+            )
+        if self.persistentes:
+            linhas.append(
+                "Os persistentes precisam de intervencao manual "
+                "(ver log_erro com RETRY_ESGOTADO)."
+            )
+        return "\n".join(linhas)
+
+
+def _agora_brt(agora=None):
+    """Horário atual de Brasília (naive). O Brasil não tem horário de
+    verão desde 2019, então UTC-3 é fixo."""
+    if agora is not None:
+        return agora
+    return datetime.now(timezone.utc) - timedelta(hours=3)
+
+
+def _inicio_dia_brt(agora=None):
+    """00:00 de hoje em Brasília (naive), para o limite de 1 retry/dia."""
+    return _agora_brt(agora).replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def _selecionar_erros_para_retry(session, agora=None, limite=LIMITE_RETRY_DIARIO):
+    """Documentos em ERRO_DOWNLOAD/ERRO_DRIVE elegíveis para retry hoje:
+    abaixo do limite de tentativas e sem tentativa no dia corrente."""
+    inicio_dia = _inicio_dia_brt(agora)
+    consulta = session.query(DocumentosQualitativos.id).filter(
+        DocumentosQualitativos.status_processamento.in_(STATUS_ERRO_RETRY),
+        DocumentosQualitativos.tentativas_retry < MAX_TENTATIVAS_RETRY,
+        or_(
+            DocumentosQualitativos.ultimo_retry_em.is_(None),
+            DocumentosQualitativos.ultimo_retry_em < inicio_dia,
+        ),
+    )
+    total = consulta.count()
+    ids = [doc.id for doc in consulta.order_by(
+        DocumentosQualitativos.data_atualizacao.asc(),
+        DocumentosQualitativos.id.asc(),
+    ).limit(max(1, min(int(limite), 20))).all()]
+    return total, ids
+
+
+def _repor_documento_na_fila(session, doc, agora):
+    """Repõe um documento em erro na fila normal e conta a tentativa.
+
+    FII (tem id_b3, processado pela rotina de PENDENTE) volta como
+    PENDENTE; ação (sem id_b3, processada pela rotina de PENDENTE_ACAO)
+    volta como PENDENTE_ACAO. A tentativa é gravada ANTES do
+    processamento, então mesmo que o processamento quebre no meio o
+    documento não é tentado de novo no mesmo dia.
+    """
+    destino = "PENDENTE" if doc.id_b3 else "PENDENTE_ACAO"
+    doc.status_processamento = destino
+    doc.tentativas_retry = (doc.tentativas_retry or 0) + 1
+    doc.ultimo_retry_em = _agora_brt(agora)
+    session.commit()
+    return destino
+
+
+def rotina_retry_erros_documentos(session=None, agora=None, limite=LIMITE_RETRY_DIARIO):
+    """Retry diário de documentos em ERRO_DOWNLOAD/ERRO_DRIVE.
+
+    No máximo 1 tentativa por documento por dia e no máximo
+    MAX_TENTATIVAS_RETRY tentativas no total; depois do limite o
+    documento fica marcado como erro persistente (log_erro com
+    RETRY_ESGOTADO) e não é mais tentado automaticamente. Cada
+    documento reposto é processado pela rotina normal da sua fila
+    (rotina_processar_pendentes para FII, rotina_processar_acoes para
+    ações), por documento_id — a fila regular não é drenada.
+    """
+    resultado = ResultadoRetryDocumentos()
+    agora = _agora_brt(agora)
+    sessao_propria = session is None
+    session_fila = session or SessionDB()
+    try:
+        resultado.fila, erros_ids = _selecionar_erros_para_retry(
+            session_fila, agora=agora, limite=limite
+        )
+        resultado.persistentes = session_fila.query(DocumentosQualitativos).filter(
+            DocumentosQualitativos.status_processamento.in_(STATUS_ERRO_RETRY),
+            DocumentosQualitativos.tentativas_retry >= MAX_TENTATIVAS_RETRY,
+        ).count()
+    finally:
+        if sessao_propria:
+            session_fila.close()
+
+    logger.info("Retry de erros: %s documento(s) elegiveis hoje.", resultado.fila)
+    if not erros_ids:
+        return resultado
+
+    for doc_id in erros_ids:
+        # Sessão exclusiva por documento, como nas rotinas de pendentes.
+        sessao_doc = session if session is not None else SessionDB()
+        try:
+            doc = sessao_doc.query(DocumentosQualitativos).filter_by(id=doc_id).first()
+            if not doc:
+                continue
+            ticker = doc.ativo.ticker
+            tipo = doc.tipo_documento
+            destino = _repor_documento_na_fila(sessao_doc, doc, agora)
+        finally:
+            if session is None:
+                sessao_doc.close()
+
+        # Processa pela rotina normal da fila (sessão própria da rotina).
+        try:
+            if destino == "PENDENTE":
+                parcial = rotina_processar_pendentes(documento_id=doc_id)
+            else:
+                parcial = rotina_processar_acoes(documento_id=doc_id)
+        except Exception:
+            logger.exception("Retry do documento %s falhou antes de processar.", doc_id)
+            resultado.erro = (
+                "Falha ao processar documento em retry; "
+                "demais mantidos para amanha."
+            )
+            break
+        if getattr(parcial, "erro", None):
+            resultado.erro = parcial.erro
+            logger.warning(
+                "Retry interrompido pela rotina (%s); demais mantidos.",
+                parcial.erro,
+            )
+            break
+
+        resultado.tentados += 1
+        # Lê o status final (a rotina gravou na própria sessão).
+        sessao_final = session if session is not None else SessionDB()
+        try:
+            final = sessao_final.query(DocumentosQualitativos).filter_by(id=doc_id).first()
+            if not final:
+                continue
+            status_final = final.status_processamento
+            if status_final in ("SALVO_DRIVE", "AGUARDANDO_REVISAO"):
+                resultado.recuperados += 1
+            elif status_final in STATUS_ERRO_RETRY:
+                resultado.ainda_em_erro += 1
+                if (final.tentativas_retry or 0) >= MAX_TENTATIVAS_RETRY:
+                    resultado.esgotados += 1
+                    marcador = (
+                        f"{MARCADOR_RETRY_ESGOTADO} apos "
+                        f"{final.tentativas_retry} tentativas"
+                    )
+                    if marcador not in (final.log_erro or ""):
+                        final.log_erro = (
+                            ((final.log_erro or "") + " | " + marcador)
+                            if final.log_erro else marcador
+                        )[:2000]
+                        sessao_final.commit()
+            else:
+                # Voltou a ficar pendente (ex.: fonte temporariamente
+                # indisponível): o fluxo normal cuida dele depois.
+                resultado.adiados += 1
+            resultado.registrar_item(ticker=ticker, tipo=tipo, status=status_final)
+        finally:
+            if session is None:
+                sessao_final.close()
+
+    # Persistentes no total, para o alerta (inclui os que já estavam no
+    # limite antes desta execução).
+    sessao_contagem = session if session is not None else SessionDB()
+    try:
+        resultado.persistentes = sessao_contagem.query(DocumentosQualitativos).filter(
+            DocumentosQualitativos.status_processamento.in_(STATUS_ERRO_RETRY),
+            DocumentosQualitativos.tentativas_retry >= MAX_TENTATIVAS_RETRY,
+        ).count()
+    finally:
+        if session is None:
+            sessao_contagem.close()
+
+    logger.info(
+        "Retry de erros encerrado: tentados=%s recuperados=%s ainda_em_erro=%s "
+        "esgotados=%s persistentes=%s",
+        resultado.tentados,
+        resultado.recuperados,
+        resultado.ainda_em_erro,
+        resultado.esgotados,
+        resultado.persistentes,
+    )
+    return resultado
 
 
 def _baixar_pdf_cvm(url_pdf, *, tentativas=3, timeout=(10, 45)):
