@@ -29,8 +29,10 @@ Após o backfill de 08/12/2026, o ledger tem **38 linhas**: a linha antiga
 `5b_snapshots_mercado` (de 20/08/2026, do esquema de nomes anterior às
 migrations numeradas) + 37 migrations verificadas uma a uma contra o
 banco real (0001–0035, incluindo as 8 dos números duplicados). O diretório
-`migrations/versions/` tem **31 arquivos** — a 0011 foi removida do repo
-em 08/12/2026 (ver abaixo) e as 0001–0006 não têm arquivo.
+`migrations/versions/` tem **32 arquivos** — a 0011 foi removida do repo
+em 08/12/2026 (ver abaixo) e as 0001–0006 não têm arquivo. A 0036
+(`0036_url_origem_documentos`) foi criada em 08/12/2026 e está
+**pendente** de aplicação (ver seção 0036 abaixo).
 
 **Atenção às datas:** a `aplicada_em` das 37 linhas do backfill é a data
 do backfill (08/12/2026), **não** a data real em que cada migration foi
@@ -83,14 +85,31 @@ O arquivo continua recuperável pelo histórico do Git (blob
 `6497c8ff15f3a6147589556a79e00678987a39b0`). **Fora do ledger de
 propósito** — não registrar como aplicada uma coisa que não foi aplicada.
 
+### 0036 — url_origem (pendente de aplicação)
+
+O coletor de ações deduplicava por `url_pdf == link`, mas o atualizador
+sobrescreve `url_pdf` com o link do Drive depois de salvar — na coleta
+seguinte o documento não era reconhecido e virava duplicata (item 10 do
+espaço de Correções e Melhorias). A 0036 cria a coluna `url_origem` em
+`documentos_qualitativos` (link original da fonte, nunca sobrescrito),
+recupera o link original das linhas cujo `url_pdf` ainda não é Drive e
+cria um índice. As linhas já processadas perderam o link original e
+ficam com `url_origem` NULL; as duplicatas que já existem não são
+apagadas por esta migration. **Para aplicar:** rodar o runner
+(`python -m scripts.aplicar_migrations`, com backup antes, como
+qualquer migration); o `--check` fica verde quando a 0036 entrar no
+ledger. O código que usa a coluna (PR da correção do item 10) já está
+no `main` — sem a migration aplicada, a coluna não existe no Neon e o
+coletor falha ao gravar (a migration é pré-requisito do código).
+
 ## Ressalvas da reconciliação de 08/12/2026
 
-- **0021 (parcial):** a tabela `configuracoes_sistema` existe, mas a
-  linha-semente `janela_documentos_dias` **não está** no banco (só há
-  `alertas_mercado_config_v1` e `regras_documentos_coleta`). Ou a semente
-  nunca foi inserida, ou foi apagada depois. A migration foi registrada
-  como aplicada porque o schema existe; a semente ausente é um dado
-  faltante, não um schema faltante.
+- **0021 (era parcial, resolvido):** a tabela `configuracoes_sistema`
+  existe, mas a linha-semente `janela_documentos_dias` não estava no
+  banco (só havia `alertas_mercado_config_v1` e
+  `regras_documentos_coleta`). A semente foi reposta em 08/12/2026
+  (INSERT com valor `'30'`, verificado por SELECT — a tabela agora tem
+  3 linhas), então a 0021 está completa.
 - **0023 (indeterminado):** o efeito (símbolos BTC-USD/ETH-USD) está
   presente, mas a 0022 já inseria esses valores — impossível distinguir
   o efeito da 0023. Registrada como aplicada com essa ressalva.
