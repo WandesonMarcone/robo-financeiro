@@ -8,6 +8,13 @@ Regras:
 * ausencia/invalido vira omitido (NULL), nunca 0 sentinela;
 * update nao substitui valor valido por ausencia;
 * ticker sem ``ativos.id`` e ignorado (nada e inventado).
+* snapshot novo de FII carrega ``walt``/``alavancagem`` do snapshot
+  anterior do mesmo ativo quando o dia nasce sem eles (o diario de
+  mercado nao preenche esses campos; so a extracao gerencial os escreve,
+  e so quando a dupla checagem concorda). O carry-forward so reutiliza
+  o ultimo valor registrado — nunca inventa dado novo. WALT nunca e
+  carregado para fundo de papel (continua null; "N/A — fundo de papel"
+  vive na planilha); alavancagem vale para todo FII, inclusive papel.
 """
 
 import logging
@@ -87,6 +94,69 @@ def _mapa_tickers(sessao, tickers):
     return {ticker.upper(): ativo_id for ticker, ativo_id in linhas}
 
 
+def _eh_fundo_papel_tipo(tipo):
+    """True quando o tipo (coluna B do BD_FIIs) identifica fundo de papel.
+
+    Importacao tardia: services.extracao_gerencial_fiis importa este modulo
+    de forma tardia, e importar no topo criaria ciclo. Tipo desconhecido,
+    ausente ou ilegivel e fail-open (False), igual ao comportamento de
+    ``eh_fundo_papel`` — o que protege o caso conhecido (tipo Papel) sem
+    travar fundos cujo tipo ainda nao foi classificado.
+    """
+    if tipo is None:
+        return False
+    try:
+        from services.extracao_gerencial_fiis import eh_fundo_papel
+    except Exception:
+        logger.warning(
+            "carry-forward: nao foi possivel importar eh_fundo_papel"
+        )
+        return False
+    try:
+        return bool(eh_fundo_papel(tipo))
+    except Exception:
+        return False
+
+
+def _buscar_snapshot_anterior(sessao, modelo, ativo_id, data_referencia):
+    """Linha mais recente do ativo antes da data de referencia (ou None)."""
+    return sessao.execute(
+        select(modelo)
+        .where(
+            modelo.ativo_id == ativo_id,
+            modelo.data_referencia < data_referencia,
+        )
+        .order_by(modelo.data_referencia.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+
+
+def _carregar_walt_alavancagem(novo, anterior, tipo_fii=None):
+    """Carrega WALT/alavancagem do snapshot anterior na linha nova do dia.
+
+    So preenche campo que nasceu vazio; nunca substitui valor valido e
+    nunca cria dado novo — so reutiliza o ultimo valor registrado. A
+    alavancagem vale para todo FII (inclusive fundo de papel, onde ela
+    existe e e extraida). O WALT nao se aplica a fundo de papel: quando
+    o tipo identifica papel, o campo continua vazio mesmo que a linha
+    anterior tenha um numero (defesa contra valor numerico anterior a
+    trava de fundo de papel); no Neon o valor fica null, como a
+    extracao gerencial ja faz — a marcacao "N/A — fundo de papel"
+    vive na planilha.
+    """
+    if anterior is None:
+        return
+    if getattr(novo, "alavancagem", None) is None and getattr(
+        anterior, "alavancagem", None
+    ) is not None:
+        novo.alavancagem = anterior.alavancagem
+    if getattr(novo, "walt", None) is None and getattr(
+        anterior, "walt", None
+    ) is not None:
+        if not _eh_fundo_papel_tipo(tipo_fii):
+            novo.walt = anterior.walt
+
+
 def _upsert_lote(sessao, modelo, payloads, indicadores, data_referencia):
     gravados = 0
     omitidos_sem_ativo = []
@@ -125,6 +195,17 @@ def _upsert_lote(sessao, modelo, payloads, indicadores, data_referencia):
                 valor = payload.get(nome)
                 if valor is not None:
                     setattr(novo, nome, valor)
+            if modelo is SnapshotFii:
+                # O diario de mercado nao preenche walt/alavancagem: sem
+                # isso a linha nova do dia nasce com os dois vazios e o
+                # dado some no dia seguinte. Carrega o ultimo valor
+                # conhecido do mesmo ativo (nunca inventa valor novo).
+                anterior = _buscar_snapshot_anterior(
+                    sessao, modelo, ativo_id, data_referencia
+                )
+                _carregar_walt_alavancagem(
+                    novo, anterior, tipo_fii=payload.get("tipo_fii")
+                )
             try:
                 with sessao.begin_nested():
                     sessao.add(novo)
