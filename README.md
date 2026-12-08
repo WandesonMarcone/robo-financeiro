@@ -222,10 +222,14 @@ qualquer handler. O papel vem só do Telegram ID.
 ## 10. Banco e migrações
 
 Acesso preguiçoso em `pipeline_dados/conexao.py`. A aplicação não migra
-sozinha: aplicar `migrations/versions/*.sql` manualmente, com backup, na
-ordem 0001–0007. Estado no Neon: ver `migrations/README.md` (não presumir
-aplicação). Detalhes do schema em `docs/neon-schema-modelo.md` (somente
-referência; não executar).
+sozinha: migrations são aplicadas pelo operador com
+`python -m scripts.aplicar_migrations` (ou `--dry-run` / `--check` para
+conferir antes), com backup, na ordem do nome do arquivo
+(`migrations/versions/*.sql`, 0001–0035). Cada aplicação é registrada no
+ledger `schema_migrations` na mesma transação do SQL — ver
+`migrations/README.md` para o estado atual, a convenção de version e os
+casos pendentes (0007 e 0011). Detalhes do schema em
+`docs/neon-schema-modelo.md` (somente referência; não executar).
 
 ## 11. Estrutura (resumo)
 
