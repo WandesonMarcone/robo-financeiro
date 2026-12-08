@@ -153,10 +153,11 @@ def calcular_ranking(cotacoes, historico, configuracao, periodo, referencia, *,
                       "chave": chave_evento(atual["ticker"], atual["classe"], periodo,
                                             referencia, movimento["direcao"]),
                       # Descritivos da lista Brapi, com as mesmas chaves de
-                      # buscar_lote. Ficam no evento e no resumo/auditoria do
-                      # run: a tabela `ativos` não tem colunas descritivas e o
-                      # diário não escreve na planilha, então a gravação deles
-                      # acontece pela noturna, quando ela cria a linha da planilha.
+                      # buscar_lote (a PR #142 ainda não os inclui no evento).
+                      # Ficam no evento e no resumo/auditoria do run: a tabela
+                      # `ativos` não tem colunas descritivas e o diário não
+                      # escreve na planilha, então a gravação deles acontece
+                      # pela noturna, quando ela cria a linha da planilha.
                       # No caminho de produção o ranking relê as cotações de
                       # mercado_cotacoes_eod, que não persiste os descritivos
                       # — nesse caminho eles chegam como None até um follow-up
