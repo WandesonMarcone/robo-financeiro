@@ -1,4 +1,4 @@
-name: Sistema de Atualização Noturna
+name: Radar de Movimentos
 
 on:
   schedule:
@@ -79,7 +79,7 @@ jobs:
         if: failure()
         run: |
           {
-            echo "## Mercado amplo — falha na run"
+            echo "## Radar de Movimentos — falha na run"
             echo ""
             echo "| Etapa | Resultado |"
             echo "|---|---|"
