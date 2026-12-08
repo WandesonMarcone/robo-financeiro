@@ -88,6 +88,7 @@ on:
       - 'pipeline_dados/coletor_docs_acoes.py'
       - 'tests/test_janela_documentos_acoes.py'
       - 'tests/test_dedup_documentos_acoes.py'
+      - 'tests/test_retry_erros_documentos.py'
       - '.github/workflows/varredura-fnet-diaria.yml'
       - 'atualizador_documentos.py'
       - 'services/extracao_gerencial_fiis.py'
@@ -221,6 +222,7 @@ on:
       - 'pipeline_dados/coletor_docs_acoes.py'
       - 'tests/test_janela_documentos_acoes.py'
       - 'tests/test_dedup_documentos_acoes.py'
+      - 'tests/test_retry_erros_documentos.py'
       - '.github/workflows/varredura-fnet-diaria.yml'
       - 'atualizador_documentos.py'
       - 'services/extracao_gerencial_fiis.py'
@@ -292,12 +294,12 @@ jobs:
     # Testes do runner de migrations contra Postgres real. O job `testes`
     # acima usa SQLite em memoria, que nao serve para SQL Postgres (blocos
     # DO $$, GRANT, CREATE OR REPLACE VIEW, etc.).
-    # Nota honesta: as 31 migrations reais NAO sao reaplicadas do zero aqui
+    # Nota honesta: as 33 migrations reais NAO sao reaplicadas do zero aqui
     # porque dependem das tabelas-base das migrations 0001-0007 (arquivos
     # perdidos), do schema carteira_api e do role `authenticated` -- por isso
     # a reconciliacao contra o Neon real foi feita por backfill em
     # 08/12/2026. Este job testa o mecanismo do runner com fixtures e
-    # confere que ele le o diretorio real (dry-run lista as 31 pendentes
+    # confere que ele le o diretorio real (dry-run lista as 33 pendentes
     # num ledger vazio).
     runs-on: ubuntu-latest
     services:
