@@ -1,7 +1,8 @@
-"""Amostra de fechamento de ações e FIIs via lista pública da brapi.
+"""Amostra de fechamento de ações, FIIs, ETFs e BDRs via lista pública da brapi.
 
 O token gratuito é usado só para conferir uma cotação de FII por pregão.
-As listas de ações, units e FIIs são públicas; não há consulta por ticker.
+As listas de ações, units, FIIs, ETFs e BDRs são públicas; não há consulta
+por ticker. Todo ETF/BDR novo na lista entra no universo do Radar no dia.
 """
 from __future__ import annotations
 
@@ -15,7 +16,7 @@ from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 
 BASE = "https://brapi.dev/api"
-SUBTIPOS = {"stock": "ACAO", "unit": "ACAO", "fii": "FII"}
+SUBTIPOS = {"stock": "ACAO", "unit": "ACAO", "fii": "FII", "etf": "ETF", "bdr": "BDR"}
 # A Brapi oscila (429/5xx e timeouts curtos). Retentar erros transitórios
 # evita derrubar o importar inteiro por uma falha de segundos; erros
 # definitivos (4xx fora 429, resposta inválida) não são retentados.
@@ -78,7 +79,7 @@ def _conferir_pregao(ticker, referencia, *, token=None, abrir=urllib.request.url
 
 def buscar_lote(referencia: date, *, token: str, abrir=urllib.request.urlopen,
                   dormir=None):
-    """Até sete chamadas públicas e uma autenticada, sem consulta por ativo."""
+    """Até dez chamadas públicas e uma autenticada, sem consulta por ativo."""
     if not token:
         raise RuntimeError("BRAPI_TOKEN ausente para conferir a data dos FIIs")
     sentinelas = {
