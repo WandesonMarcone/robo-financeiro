@@ -92,6 +92,65 @@ class QualidadeMercadoAmploTest(unittest.TestCase):
         self.assertEqual(contagem, {"aprovados": 1, "reprovados": 0, "sem_dados": 0})
         busca.assert_called_once_with({"NOVA3"})
 
+    def test_etf_bdr_aprovados_so_pelo_movimento_sem_fundamentus(self):
+        """Radar unificado: ETF/BDR não têm fundamentos; o movimento acima
+        do limite já é o sinal. Nenhuma consulta ao Fundamentus de FII."""
+        engine = create_engine("sqlite:///:memory:")
+        with engine.begin() as conn:
+            conn.exec_driver_sql("CREATE TABLE oportunidades_triagem (ticker TEXT, classe TEXT, fonte TEXT, referencia_em DATE, criado_em DATETIME, elegivel BOOLEAN)")
+            conn.exec_driver_sql("CREATE TABLE ativos (id INTEGER, ticker TEXT)")
+            conn.exec_driver_sql("CREATE TABLE snapshots_fiis (id INTEGER, ativo_id INTEGER, data_referencia DATE, pvp NUMERIC, dy NUMERIC, liquidez NUMERIC)")
+        eventos = [{"ticker": "IVVB11", "classe": "ETF", "variacao": -6.0},
+                   {"ticker": "AAPL34", "classe": "BDR", "variacao": 5.0}]
+        with patch("services.qualidade_mercado_amplo._buscar_indicadores_fii_fundamentus",
+                   return_value={}) as busca_fii:
+            with Session(engine) as sessao:
+                aprovados, contagem = filtrar_por_oportunidade(sessao, eventos, date(2026, 12, 3))
+        self.assertEqual([item["ticker"] for item in aprovados], ["IVVB11", "AAPL34"])
+        self.assertEqual(contagem, {"aprovados": 2, "reprovados": 0, "sem_dados": 0})
+        busca_fii.assert_called_once_with(set())
+        self.assertEqual(aprovados[0]["indicadores"], {"variacao": -6.0})
+        self.assertEqual(aprovados[0]["criterios_aprovados"], ["movimento"])
+
+    def test_etf_bdr_registra_auditoria_com_motivo_movimento(self):
+        """A auditoria do BDR registra motivo 'movimento', não fundamentos."""
+        engine = _engine_sqlite()
+        guardadas = {}
+
+        @event.listens_for(engine, "before_execute")
+        def _ouvir(_conn, clauseelement, _multiparams, params, _opts):
+            if "INSERT INTO oportunidades_triagem" in str(clauseelement) and isinstance(params, dict):
+                guardadas.update(params)
+
+        meta = MetaData()
+        Table("oportunidades_triagem", meta,
+              Column("ticker", String), Column("classe", String),
+              Column("fonte", String), Column("referencia_em", Date),
+              Column("criado_em", DateTime), Column("elegivel", Boolean),
+              Column("score", Integer), Column("motivos", Text),
+              Column("criterios", Text),
+              UniqueConstraint("ticker", "classe", "referencia_em", "fonte"))
+        Table("ativos", meta, Column("id", Integer), Column("ticker", String))
+        Table("snapshots_fiis", meta,
+              Column("id", Integer), Column("ativo_id", Integer),
+              Column("data_referencia", Date), Column("pvp", Numeric),
+              Column("dy", Numeric), Column("liquidez", Numeric))
+        meta.create_all(engine)
+        eventos = [{"ticker": "AAPL34", "classe": "BDR", "variacao": 5.0}]
+        with patch("services.qualidade_mercado_amplo._buscar_indicadores_fii_fundamentus",
+                   return_value={}):
+            with Session(engine) as sessao:
+                aprovados, contagem = filtrar_por_oportunidade(sessao, eventos, date(2026, 12, 3))
+                sessao.commit()
+        self.assertEqual([item["ticker"] for item in aprovados], ["AAPL34"])
+        self.assertEqual(contagem, {"aprovados": 1, "reprovados": 0, "sem_dados": 0})
+        self.assertEqual(guardadas["classe"], "BDR")
+        self.assertTrue(guardadas["elegivel"])
+        motivos = json.loads(guardadas["motivos"])
+        criterios = json.loads(guardadas["criterios"])
+        self.assertEqual(motivos, [{"criterio": "movimento", "resultado": "APROVADO", "valor": 5.0}])
+        self.assertEqual(criterios, {"variacao": 5.0})
+
     def test_numero_para_auditoria(self):
         self.assertEqual(_numero_para_auditoria(Decimal("0.95")), 0.95)
         self.assertIsInstance(_numero_para_auditoria(Decimal("0.95")), float)
