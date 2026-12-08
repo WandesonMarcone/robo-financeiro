@@ -8,7 +8,7 @@ on:
       limite_total:
         description: Teto por lote de ações e FIIs
         required: false
-        default: '30'
+        default: '20'
 
 permissions:
   contents: read
@@ -55,7 +55,7 @@ jobs:
           python -m scripts.executar_fonte_resiliente --nome sincronizar_cnpj --tentativas 2 --timeout 180 -- python -m scripts.sincronizar_cnpj_acoes || echo "::warning::Sincronização de CNPJs parcial"
       - name: Planejar cobertura integral
         id: planejar
-        run: python -m scripts.planejar_ciclo_noturno --limite-total "${{ inputs.limite_total || '30' }}" --github-output "$GITHUB_OUTPUT"
+        run: python -m scripts.planejar_ciclo_noturno --limite-total "${{ inputs.limite_total || '20' }}" --github-output "$GITHUB_OUTPUT"
       - name: Atualizar ações e FIIs
         id: atualizacao
         shell: bash
@@ -63,7 +63,7 @@ jobs:
           ciclos="${{ steps.planejar.outputs.ciclos }}"
           resultados="$(mktemp)"
           for ciclo in $(seq 1 "${ciclos}"); do
-            python atualizador_ciclico.py --limite-total "${{ inputs.limite_total || '30' }}" --orcamento-segundos 180 --pausa-segundos 2 --arquivo-resultado "$resultados"
+            python atualizador_ciclico.py --limite-total "${{ inputs.limite_total || '20' }}" --orcamento-segundos 540 --pausa-segundos 2 --arquivo-resultado "$resultados"
           done
           python -m scripts.auditar_cobertura_noturna --max-atraso-dias 1
           python -m scripts.corrigir_taxonomia_fiis --usar-contingencia
