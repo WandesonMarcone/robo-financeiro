@@ -80,6 +80,13 @@ def rodar_garimpo_acoes(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, 
     print("📈 [1/5] Iniciando auditoria completa de Ações...")
     aba_base = planilha.worksheet("BD_Acoes")
 
+    # Falha rápida: com o prazo já estourado, não vale gastar minutos com o
+    # Fundamentus e a auditoria no Neon antes de desistir — esse tempo
+    # pertence ao próximo ciclo, não a uma preparação que não será usada.
+    if prazo_monotonic is not None and clock() >= prazo_monotonic:
+        print("⏱️ Prazo do lote de ações atingido antes de iniciar; mantendo para o próximo ciclo.")
+        return [], montar_digest("", [], "acao"), aba_base
+
     try:
         # Sem "www": o certificado TLS do Fundamentus só cobre o domínio raiz
         # (fundamentus.com.br); "www" causa SSLCertVerificationError (hostname
