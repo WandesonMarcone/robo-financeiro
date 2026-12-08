@@ -128,7 +128,15 @@ def buscar_lote(referencia: date, *, token: str, abrir=urllib.request.urlopen,
                 ativos.add(chave)
                 cotacoes.append({"classe": classe, "ticker": ticker, "data": referencia,
                     "preco": preco, "variacao_dia": variacao,
-                    "volume": preco * volume})  # estimativa em R$, não número de negócios
+                    "volume": preco * volume,  # estimativa em R$, não número de negócios
+                    # Descritivos da lista, para o catálogo na primeira
+                    # captura do ativo (regra "escrever uma vez"): o nome
+                    # muitas vezes é só o ticker; setor, categoria e valor
+                    # de mercado já vêm no payload. O país não vem na lista.
+                    "nome": (str(item.get("name") or "").strip() or ticker),
+                    "setor": item.get("sector"),
+                    "subsetor": item.get("subsector"),
+                    "valor_mercado": _decimal(item.get("market_cap"))})
                 if ticker in sentinelas:
                     detalhe = sentinelas[ticker]
                     valor = _decimal(detalhe.get("regularMarketPrice"))
