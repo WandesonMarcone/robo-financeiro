@@ -227,8 +227,8 @@ sozinha: migrations são aplicadas pelo operador com
 conferir antes), com backup, na ordem do nome do arquivo
 (`migrations/versions/*.sql`, 0001–0035). Cada aplicação é registrada no
 ledger `schema_migrations` na mesma transação do SQL — ver
-`migrations/README.md` para o estado atual, a convenção de version e os
-casos pendentes (0007 e 0011). Detalhes do schema em
+`migrations/README.md` para o estado atual, a convenção de version, o
+caso pendente (0007) e a 0011 removida do repo em 08/12/2026. Detalhes do schema em
 `docs/neon-schema-modelo.md` (somente referência; não executar).
 
 ## 11. Estrutura (resumo)
