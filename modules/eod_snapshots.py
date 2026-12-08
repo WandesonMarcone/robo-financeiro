@@ -192,6 +192,12 @@ def montar_payloads_fiis(linhas, agora_dt=None):
             continue
         payload = _payload_meta(ticker, agora_dt)
         payload.update(_indicadores_da_linha(linha, MAPA_FIIS))
+        # Coluna B (indice 1) = Tipo do FII. Vai junto para a trava de
+        # fundo de papel do carry-forward de WALT (nunca carregar WALT
+        # numerico para fundo de papel). Nao e indicador: nao entra no MAPA.
+        tipo = _celula(linha, 1)
+        if tipo is not None and str(tipo).strip():
+            payload["tipo_fii"] = str(tipo).strip()
         payloads.append(payload)
     return payloads
 
