@@ -74,6 +74,7 @@ class MercadoAmploTest(unittest.TestCase):
             conn.exec_driver_sql('CREATE TABLE mercado_cotacoes_eod (data_referencia DATE, classe TEXT, ticker TEXT, fechamento NUMERIC, variacao_dia NUMERIC, volume_financeiro_estimado NUMERIC, fonte TEXT, PRIMARY KEY(data_referencia,classe,ticker))')
             conn.exec_driver_sql('CREATE TABLE mercado_cargas_eod (data_referencia DATE PRIMARY KEY, fonte TEXT, instrumentos INTEGER, cotacoes INTEGER)')
             conn.exec_driver_sql('CREATE TABLE instrumentos_internacionais (ticker TEXT PRIMARY KEY, tipo TEXT, nome TEXT, simbolo_yahoo_br TEXT, setor TEXT, subsetor TEXT, pais TEXT, valor_mercado NUMERIC, fonte_cadastro TEXT, ativo INTEGER)')
+            conn.exec_driver_sql('CREATE TABLE catalogo_acoes_fiis (ticker TEXT PRIMARY KEY, classe TEXT, nome TEXT, setor TEXT, subsetor TEXT, valor_mercado NUMERIC, fonte_cadastro TEXT)')
         cotacoes = [self.ponto('ACAO3', 'ACAO', 90, -10), self.ponto('FIIR11', 'FII', 97, -3),
                     self.ponto('IVVB11', 'ETF', 80, -20), self.ponto('AAPL34', 'BDR', 50, 5)]
         with Session(engine) as sessao:
@@ -384,6 +385,111 @@ class ImportarDescritivosTest(unittest.TestCase):
                 "WHERE ticker='AAPL34'")).first()
             self.assertEqual(linha[0], 'Apple Inc.')
             self.assertEqual(linha[1], 'Technology')
+
+    def test_acao_fii_novos_tem_descritivos_gravados_na_primeira_importacao(self):
+        """Ações e FIIs novos: o importar grava nome/setor/categoria/
+        valor de mercado no catalogo_acoes_fiis, só com o que a lista
+        Brapi já trouxe — sem chamada extra de rede."""
+        ativos = {('ACAO', 'ACAO3'), ('FII', 'FIIR11'),
+                  ('BDR', 'NVDC34'), ('ETF', 'IVVB11')}
+        lote = [self.cotacao('ACAO3', 'ACAO', 90, -10, nome='Empresa Acao SA',
+                             setor='Finance', subsetor='Banks',
+                             valor_mercado=123456789),
+                self.cotacao('FIIR11', 'FII', 97, -3,
+                             nome='Fundo Imobiliario Exemplo',
+                             setor='Miscellaneous', subsetor='Logística',
+                             valor_mercado=987654321),
+                self.cotacao('NVDC34', 'BDR', nome='NVDC34'),
+                self.cotacao('IVVB11', 'ETF', nome='IVVB11')]
+        with Session(self.engine) as sessao:
+            importar(sessao, ativos, lote, self.ref, 'BRAPI_LIST', self.minimos)
+            linha = sessao.execute(text(
+                "SELECT classe,nome,setor,subsetor,valor_mercado "
+                "FROM catalogo_acoes_fiis WHERE ticker='ACAO3'")).first()
+            self.assertEqual(linha[0], 'ACAO')
+            self.assertEqual(linha[1], 'Empresa Acao SA')
+            self.assertEqual(linha[2], 'Finance')
+            self.assertEqual(linha[3], 'Banks')
+            self.assertEqual(float(linha[4]), 123456789)
+            linha = sessao.execute(text(
+                "SELECT classe,nome,setor,subsetor,valor_mercado "
+                "FROM catalogo_acoes_fiis WHERE ticker='FIIR11'")).first()
+            self.assertEqual(linha[0], 'FII')
+            self.assertEqual(linha[1], 'Fundo Imobiliario Exemplo')
+            self.assertEqual(linha[2], 'Miscellaneous')
+            self.assertEqual(linha[3], 'Logística')
+            self.assertEqual(float(linha[4]), 987654321)
+
+    def test_segunda_passagem_nao_altera_descritivos_acao_fii(self):
+        """Segunda passagem com descritivos diferentes NÃO reescreve o
+        que já foi gravado para ação/FII — nem nome, nem setor, nem
+        categoria (regra escrever uma vez, 4 classes)."""
+        ativos = {('ACAO', 'ACAO3'), ('FII', 'FIIR11'),
+                  ('BDR', 'NVDC34'), ('ETF', 'IVVB11')}
+        lote1 = [self.cotacao('ACAO3', 'ACAO', 90, -10, nome='Empresa Acao SA',
+                              setor='Finance', subsetor='Banks',
+                              valor_mercado=123456789),
+                 self.cotacao('FIIR11', 'FII', 97, -3,
+                              nome='Fundo Imobiliario Exemplo',
+                              setor='Miscellaneous', subsetor='Logística'),
+                 self.cotacao('NVDC34', 'BDR', nome='NVDC34'),
+                 self.cotacao('IVVB11', 'ETF', nome='IVVB11')]
+        with Session(self.engine) as sessao:
+            importar(sessao, ativos, lote1, self.ref, 'BRAPI_LIST', self.minimos)
+            # A noturna/Fundamentus enriquece o nome depois da primeira captura.
+            sessao.execute(text(
+                "UPDATE catalogo_acoes_fiis SET nome='Empresa Acao SA (Oficial)', "
+                "setor='Financials' WHERE ticker='ACAO3'"))
+            sessao.commit()
+            lote2 = [self.cotacao('ACAO3', 'ACAO', 90, -10, nome='ACAO3',
+                                  setor='Other', subsetor='Other',
+                                  valor_mercado=1),
+                     self.cotacao('FIIR11', 'FII', 97, -3, nome='FIIR11',
+                                  setor='Other', subsetor='Other',
+                                  valor_mercado=1),
+                     self.cotacao('NVDC34', 'BDR', nome='NVDC34'),
+                     self.cotacao('IVVB11', 'ETF', nome='IVVB11')]
+            importar(sessao, ativos, lote2, self.ref, 'BRAPI_LIST', self.minimos)
+            linha = sessao.execute(text(
+                "SELECT nome,setor,subsetor,valor_mercado "
+                "FROM catalogo_acoes_fiis WHERE ticker='ACAO3'")).first()
+            self.assertEqual(linha[0], 'Empresa Acao SA (Oficial)')
+            self.assertEqual(linha[1], 'Financials')
+            self.assertEqual(linha[2], 'Banks')
+            self.assertEqual(float(linha[3]), 123456789)
+            linha = sessao.execute(text(
+                "SELECT nome,setor,subsetor FROM catalogo_acoes_fiis "
+                "WHERE ticker='FIIR11'")).first()
+            self.assertEqual(linha[0], 'Fundo Imobiliario Exemplo')
+            self.assertEqual(linha[1], 'Miscellaneous')
+            self.assertEqual(linha[2], 'Logística')
+
+    def test_importar_sem_tabela_catalogo_acoes_fiis_grava_etf_bdr(self):
+        """Migration 0035 ainda não aplicada: o catálogo de ações/FIIs
+        falha, mas o de ETFs/BDRs (e o fechamento) entram mesmo assim —
+        cada catálogo tem sua própria transação."""
+        engine = create_engine('sqlite:///:memory:')
+        with engine.begin() as conn:
+            conn.exec_driver_sql('CREATE TABLE mercado_universo_eod (data_referencia DATE, classe TEXT, ticker TEXT, fonte TEXT, PRIMARY KEY(data_referencia,classe,ticker))')
+            conn.exec_driver_sql('CREATE TABLE mercado_cotacoes_eod (data_referencia DATE, classe TEXT, ticker TEXT, fechamento NUMERIC, variacao_dia NUMERIC, volume_financeiro_estimado NUMERIC, fonte TEXT, PRIMARY KEY(data_referencia,classe,ticker))')
+            conn.exec_driver_sql('CREATE TABLE mercado_cargas_eod (data_referencia DATE PRIMARY KEY, fonte TEXT, instrumentos INTEGER, cotacoes INTEGER)')
+            conn.exec_driver_sql('CREATE TABLE instrumentos_internacionais (ticker TEXT PRIMARY KEY, tipo TEXT, nome TEXT, simbolo_yahoo_br TEXT, setor TEXT, subsetor TEXT, pais TEXT, valor_mercado NUMERIC, fonte_cadastro TEXT, ativo INTEGER)')
+        ativos = {('ACAO', 'ACAO3'), ('FII', 'FIIR11'),
+                  ('BDR', 'NVDC34'), ('ETF', 'IVVB11')}
+        lote = [self.cotacao('ACAO3', 'ACAO', 90, -10),
+                self.cotacao('FIIR11', 'FII', 97, -3),
+                self.cotacao('NVDC34', 'BDR', nome='NVDC34'),
+                self.cotacao('IVVB11', 'ETF', nome='IVVB11')]
+        with Session(engine) as sessao:
+            resultado = importar(sessao, ativos, lote, self.ref,
+                                 'BRAPI_LIST', self.minimos)
+            self.assertEqual(resultado['cotacoes'], 4)
+            self.assertEqual(sessao.execute(
+                text("SELECT COUNT(*) FROM mercado_cotacoes_eod")).scalar(), 4)
+            linha = sessao.execute(text(
+                "SELECT nome FROM instrumentos_internacionais "
+                "WHERE ticker='NVDC34'")).first()
+            self.assertEqual(linha[0], 'NVDC34')
 
     def test_importar_sem_tabela_de_catalogo_nao_perde_o_fechamento(self):
         """Migration 0034 ainda não aplicada: o catálogo falha, mas o
