@@ -151,7 +151,19 @@ def calcular_ranking(cotacoes, historico, configuracao, periodo, referencia, *,
                       "data_anterior": data_anterior, "preco_anterior": preco_anterior,
                       "preco_atual": atual["preco"], "fonte": "BRAPI_LIST" if "variacao_dia" in atual else "MARKET_WIDE_EOD",
                       "chave": chave_evento(atual["ticker"], atual["classe"], periodo,
-                                            referencia, movimento["direcao"])}
+                                            referencia, movimento["direcao"]),
+                      # Descritivos da lista Brapi, com as mesmas chaves de
+                      # buscar_lote. Ficam no evento e no resumo/auditoria do
+                      # run: a tabela `ativos` não tem colunas descritivas e o
+                      # diário não escreve na planilha, então a gravação deles
+                      # acontece pela noturna, quando ela cria a linha da planilha.
+                      # No caminho de produção o ranking relê as cotações de
+                      # mercado_cotacoes_eod, que não persiste os descritivos
+                      # — nesse caminho eles chegam como None até um follow-up
+                      # persistir as colunas (sem migração nesta PR).
+                      "nome": atual.get("nome"), "setor": atual.get("setor"),
+                      "subsetor": atual.get("subsetor"),
+                      "valor_mercado": atual.get("valor_mercado")}
             rankings[(atual["classe"], movimento["direcao"])].append(evento)
     return [e for classe in CLASSES for direcao in ("queda", "alta")
             for e in sorted(rankings[(classe, direcao)],
