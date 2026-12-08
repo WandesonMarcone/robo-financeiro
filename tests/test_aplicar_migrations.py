@@ -146,8 +146,9 @@ class VersaoTest(unittest.TestCase):
     def test_diretorio_real_tem_as_duplicatas_como_versions_distintas(self):
         migs = listar_migrations(DIRETORIO_REAL)
         versoes = [v for v, _ in migs]
-        self.assertGreaterEqual(len(migs), 32)
+        self.assertGreaterEqual(len(migs), 31)
         self.assertEqual(len(set(versoes)), len(versoes))
+        self.assertNotIn("0011_classificacoes_ativos", versoes)
         for esperada in ("0012_indices_mercado_diario",
                          "0012_sobreposicoes_manuais_ativos",
                          "0027_auditoria_completude_ativos",

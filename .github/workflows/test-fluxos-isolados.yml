@@ -127,6 +127,7 @@ on:
       - 'tests/test_enriquecer_instrumentos.py'
       - 'tests/test_coletor_etfs_bdrs.py'
       - 'migrations/versions/0032_mercado_amplo_eod.sql'
+      - 'migrations/versions/**'
       - '.github/workflows/test-fluxos-isolados.yml'
       - '.github/workflows/atualizacao-ciclica.yml'
   pull_request:
@@ -255,6 +256,7 @@ on:
       - 'tests/test_enriquecer_instrumentos.py'
       - 'tests/test_coletor_etfs_bdrs.py'
       - 'migrations/versions/0032_mercado_amplo_eod.sql'
+      - 'migrations/versions/**'
       - '.github/workflows/test-fluxos-isolados.yml'
       - '.github/workflows/atualizacao-ciclica.yml'
 
@@ -282,12 +284,12 @@ jobs:
     # Testes do runner de migrations contra Postgres real. O job `testes`
     # acima usa SQLite em memoria, que nao serve para SQL Postgres (blocos
     # DO $$, GRANT, CREATE OR REPLACE VIEW, etc.).
-    # Nota honesta: as 32 migrations reais NAO sao reaplicadas do zero aqui
+    # Nota honesta: as 31 migrations reais NAO sao reaplicadas do zero aqui
     # porque dependem das tabelas-base das migrations 0001-0007 (arquivos
     # perdidos), do schema carteira_api e do role `authenticated` -- por isso
     # a reconciliacao contra o Neon real foi feita por backfill em
     # 08/12/2026. Este job testa o mecanismo do runner com fixtures e
-    # confere que ele le o diretorio real (dry-run lista as 32 pendentes
+    # confere que ele le o diretorio real (dry-run lista as 31 pendentes
     # num ledger vazio).
     runs-on: ubuntu-latest
     services:
