@@ -341,6 +341,35 @@ class RepositorioLogos:
         finally:
             session.close()
 
+    def limpar_url_origem(self, ticker, somente_url=None):
+        """Limpa a URL de origem do cache, sem tocar em ``file_id``/``status``.
+
+        Usado quando o arquivo saiu do Drive: sem a limpeza, a view
+        ``logos`` continuaria servindo uma miniatura que não existe mais.
+        Só limpa quando a URL guardada é a informada (a miniatura do
+        arquivo removido) — uma URL de outra origem (ex.: Logo.dev,
+        registrada pelo bot) nunca é apagada daqui. Devolve True quando
+        limpou, False quando não havia nada para limpar.
+        """
+        chave = normalizar_ticker(ticker)
+        if not chave:
+            return False
+        empresa_id, _, chaves = self._resolver_identidade(chave)
+        session = self._nova_sessao()
+        try:
+            registro = self._consultar(session, empresa_id, chaves)
+            if registro is None:
+                return False
+            if not registro.url_origem:
+                return False
+            if somente_url is not None and registro.url_origem != somente_url:
+                return False
+            registro.url_origem = None
+            session.commit()
+            return True
+        finally:
+            session.close()
+
     def registrar_falha(self, ticker, erro=None, url_origem=None,
                         ttl_segundos=None, agora=None):
         chave = normalizar_ticker(ticker)
