@@ -656,6 +656,29 @@ class GoogleDriveManager:
             .execute()
         )
 
+    def tornar_logo_publica(self, file_id: str) -> bool:
+        """Torna o arquivo visível para qualquer pessoa com o link (leitura).
+
+        É o que permite à carteira exibir a miniatura do Drive no navegador.
+        Mesmo padrão já usado para os PDFs do robô. Retorna True se a
+        permissão foi criada; False se não foi possível (o arquivo continua
+        restrito e a carteira usa o Logo.dev).
+        """
+        if not file_id:
+            return False
+        try:
+            self.service.permissions().create(
+                fileId=file_id,
+                body={"type": "anyone", "role": "reader"},
+                supportsAllDrives=True,
+            ).execute()
+            return True
+        except Exception:
+            logger.warning(
+                "Não foi possível tornar pública a logo %s", file_id, exc_info=True
+            )
+            return False
+
     def salvar_logo_drive(self, ticker: str, conteudo_bytes: bytes, tipo: str = "") -> str:
         """Compatibilidade: grava no catálogo Ícones B3 sem ACL pública."""
         try:
