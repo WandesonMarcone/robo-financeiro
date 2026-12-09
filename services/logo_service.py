@@ -14,7 +14,7 @@ import time
 
 import requests
 
-from pipeline_dados.identidade_visual import chave_canonica
+from pipeline_dados.identidade_visual import chave_canonica, raiz_ticker
 from pipeline_dados.repositorio_logos import RepositorioLogos
 
 logger = logging.getLogger("robo.logos")
@@ -535,3 +535,222 @@ def obter_media_logo_rapida(ticker: str, tipo: str = "") -> str:
     if _eh_fii(tipo_logo, ticker):
         return ""
     return _url_logo_dev(ticker) or ""
+
+
+# ---------------------------------------------------------------------------
+# Resolução por RAIZ (carteira consolidada, item 74)
+# ---------------------------------------------------------------------------
+#
+# Mesmo fluxo do Telegram (Drive -> Logo.dev -> salva no Drive), mas a chave
+# é a RAIZ B3 da empresa (PETR3/PETR4 -> PETR): uma única busca por empresa
+# e um único arquivo de logo por empresa. O ``obter_link_logo`` do bot não
+# muda: o Telegram continua usando a chave canônica (PETR4).
+#
+# Detalhe: o Logo.dev precisa de um ticker negociado (PETR4.SA); a raiz
+# (PETR.SA) pode não resolver lá. Por isso a busca no Drive e o arquivo
+# salvo usam a raiz, mas o download do Logo.dev usa o ticker canônico
+# (``_obter_bytes_logo_dev`` / ``_url_logo_dev``), que já fazem isso.
+
+
+def _url_miniatura_drive(file_id):
+    """URL navegável da miniatura do Drive (só carrega se o arquivo for público)."""
+    return f"https://drive.google.com/thumbnail?id={file_id}&sz=w200"
+
+
+def _miniatura_drive_publica(file_id, timeout=3):
+    """True se a miniatura do Drive carrega sem autenticação (arquivo público)."""
+    if not file_id:
+        return False
+    try:
+        resposta = requests.head(
+            _url_miniatura_drive(file_id), timeout=timeout, allow_redirects=True
+        )
+        return resposta.status_code == 200
+    except requests.RequestException:
+        return False
+    except Exception:
+        return False
+
+
+def _registrar_catalogo_raiz(raiz, drive_file_id, drive_file_name, verificado):
+    """Upsert da linha do catálogo de logos por RAIZ (``carteira_api.logo_drive_catalog``).
+
+    A chave primária da tabela é o ticker; a raiz ocupa esse lugar (uma
+    linha por empresa). As linhas antigas por ticker (ex.: PETR4) não são
+    tocadas. Falha aqui não derruba a resolução da logo.
+    """
+    if not raiz or not drive_file_id:
+        return None
+    try:
+        from sqlalchemy import text
+
+        from pipeline_dados.conexao import obter_session_factory
+
+        view_url = (
+            f"https://drive.google.com/file/d/{drive_file_id}/view?usp=drivesdk"
+        )
+        public_url = _url_miniatura_drive(drive_file_id) if verificado else None
+        with obter_session_factory()() as sessao:
+            sessao.execute(
+                text(
+                    """
+                    INSERT INTO carteira_api.logo_drive_catalog
+                        (ticker, drive_file_id, drive_file_name, drive_view_url,
+                         public_image_url, verified_public)
+                    VALUES (:ticker, :file_id, :nome, :view_url, :public_url, :verificado)
+                    ON CONFLICT (ticker) DO UPDATE SET
+                        drive_file_id = EXCLUDED.drive_file_id,
+                        drive_file_name = EXCLUDED.drive_file_name,
+                        drive_view_url = EXCLUDED.drive_view_url,
+                        public_image_url = EXCLUDED.public_image_url,
+                        verified_public = EXCLUDED.verified_public,
+                        updated_at = NOW()
+                    """
+                ),
+                {
+                    "ticker": raiz,
+                    "file_id": drive_file_id,
+                    "nome": drive_file_name or f"{raiz}.png",
+                    "view_url": view_url,
+                    "public_url": public_url,
+                    "verificado": bool(verificado),
+                },
+            )
+            sessao.commit()
+    except Exception:
+        logger.warning(
+            "Não foi possível registrar o catálogo de logos por raiz %s",
+            raiz,
+            exc_info=True,
+        )
+        return None
+    return public_url
+
+
+def resolver_logo_raiz(ticker, tipo="", drive_manager=None):
+    """Resolve a logo pela RAIZ da empresa (``PETR3``/``PETR4`` -> ``PETR``).
+
+    Fluxo igual ao do Telegram: consulta o catálogo Ícones B3 no Drive pela
+    raiz; se não houver e não for FII, baixa do Logo.dev (pelo ticker
+    canônico) e salva no Drive como ``<RAIZ>.png``. Se já existir um arquivo
+    da empresa (ex.: ``PETR4.png``), ele é reutilizado em vez de duplicado.
+    O arquivo é tornado público (leitura para quem tem o link) para a
+    carteira exibir a miniatura no navegador, e o catálogo + o cache são
+    registrados por raiz para a próxima abertura ser rápida.
+
+    FIIs nunca consultam o Logo.dev. Retorna dict com ``ticker``, ``raiz``,
+    ``fonte`` (``google_drive``/``logo_dev``/``cache``/None), ``logo_url``
+    (URL navegável ou None) e ``drive_file_id``.
+    """
+    normalizado = _normalizar_ticker(ticker)
+    if not normalizado:
+        return {
+            "ticker": "",
+            "raiz": "",
+            "fonte": None,
+            "logo_url": None,
+            "drive_file_id": None,
+        }
+    tipo_logo = _tipo_logo(tipo, normalizado)
+    eh_fii = _eh_fii(tipo_logo, normalizado)
+    raiz = raiz_ticker(normalizado) if not eh_fii else normalizado
+    if not raiz:
+        return {
+            "ticker": normalizado,
+            "raiz": "",
+            "fonte": None,
+            "logo_url": None,
+            "drive_file_id": None,
+        }
+
+    with _LOCK:
+        if _cache_valido(raiz):
+            url = _CACHE_LOGOS.get(raiz, "")
+            return {
+                "ticker": normalizado,
+                "raiz": raiz,
+                "fonte": "cache" if url else None,
+                "logo_url": url or None,
+                "drive_file_id": None,
+            }
+
+    gerente = (
+        drive_manager
+        if drive_manager is not None
+        else _resolver_drive_manager(None)
+    )
+    drive_file_id = None
+    drive_file_name = None
+    fonte = None
+    logo_url = None
+
+    # 1. Drive pela raiz.
+    if gerente is not None:
+        try:
+            achado = gerente.buscar_logo_catalogo(raiz, tipo_logo)
+        except Exception:
+            logger.warning(
+                "Falha ao consultar o Drive por %s", raiz, exc_info=True
+            )
+            achado = None
+        if achado:
+            drive_file_id = str(achado.get("id") or "")
+            drive_file_name = str(achado.get("name") or "")
+
+    # 2. Sem arquivo: Logo.dev (pelo ticker canônico) e salva no Drive como <RAIZ>.
+    if not drive_file_id and not eh_fii:
+        conteudo, mime = _obter_bytes_logo_dev(normalizado)
+        if conteudo and gerente is not None:
+            try:
+                salvo = gerente.salvar_logo_catalogo(
+                    raiz, conteudo, tipo=tipo_logo, mime_type=mime or "image/png"
+                )
+            except Exception:
+                logger.warning(
+                    "Falha ao gravar logo de %s no Drive", raiz, exc_info=True
+                )
+                salvo = None
+            if salvo:
+                drive_file_id = str(salvo.get("id") or "")
+                drive_file_name = str(salvo.get("name") or "")
+
+    # 3. URL navegável: miniatura pública do Drive; senão, CDN Logo.dev.
+    if drive_file_id:
+        publico = _miniatura_drive_publica(drive_file_id)
+        if not publico and gerente is not None:
+            try:
+                tornado_publico = bool(gerente.tornar_logo_publica(drive_file_id))
+            except Exception:
+                logger.warning(
+                    "Falha ao tornar pública a logo %s", drive_file_id, exc_info=True
+                )
+                tornado_publico = False
+            if tornado_publico:
+                publico = _miniatura_drive_publica(drive_file_id)
+        if publico:
+            logo_url = _url_miniatura_drive(drive_file_id)
+            fonte = "google_drive"
+            _registrar_catalogo_raiz(raiz, drive_file_id, drive_file_name, True)
+            try:
+                obter_repositorio_logos().registrar_url_origem(raiz, logo_url)
+            except Exception:
+                logger.warning(
+                    "Não foi possível registrar a URL da logo por raiz %s",
+                    raiz,
+                    exc_info=True,
+                )
+        else:
+            _registrar_catalogo_raiz(raiz, drive_file_id, drive_file_name, False)
+
+    if not logo_url and not eh_fii:
+        logo_url = _url_logo_dev(normalizado) or None
+        fonte = "logo_dev" if logo_url else None
+
+    _guardar_cache(raiz, logo_url or "")
+    return {
+        "ticker": normalizado,
+        "raiz": raiz,
+        "fonte": fonte,
+        "logo_url": logo_url,
+        "drive_file_id": drive_file_id or None,
+    }
