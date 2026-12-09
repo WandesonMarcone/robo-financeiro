@@ -593,6 +593,28 @@ class GoogleDriveManager:
             return None
         return self._buscar_logo_na_pasta(raiz["id"], chave)
 
+    def listar_logos_pasta(self, tipo):
+        """Lista os arquivos da subpasta de logos (Ações ou FIIs).
+
+        Devolve dicts ``{id, name, mimeType}`` com atalhos já resolvidos
+        para o arquivo real. Levanta ``ValueError`` quando a subpasta não é
+        encontrada, para o chamador nunca confundir "pasta sumiu" com
+        "pasta vazia" — a sincronização aborta nesse caso em vez de apagar
+        o catálogo.
+        """
+        pasta = self._subpasta_logos(tipo, criar=False)
+        if not pasta:
+            raise ValueError(
+                f"Subpasta de logos não encontrada (tipo={tipo!r})"
+            )
+        query = f"'{pasta}' in parents and trashed = false"
+        arquivos = []
+        for item in self._listar_drive(query, page_size=100):
+            arquivo = self._resolver_item_logo(item)
+            if arquivo and arquivo.get("id"):
+                arquivos.append(arquivo)
+        return arquivos
+
     def baixar_arquivo(self, file_id, max_bytes=None):
         from googleapiclient.http import MediaIoBaseDownload
 
