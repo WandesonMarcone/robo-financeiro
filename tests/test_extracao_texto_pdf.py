@@ -135,7 +135,7 @@ class TestCompactarTextoGerencial(unittest.TestCase):
         self.assertLessEqual(len(compacto), 3000)
         self.assertIn("WAULT", compacto)
         self.assertIn("8,7 anos", compacto)
-        self.assertIn("VACÂNCIA 0,0%", compacto)
+        self.assertIn("vacância de 0,0%", compacto)
         self.assertIn("Carrefour", compacto)
         self.assertIn("alavancagem", compacto)
         self.assertIn("[...]", compacto)
