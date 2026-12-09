@@ -88,11 +88,12 @@ class TestExtrairToken(unittest.TestCase):
             "pk_abc123",
         )
 
-    def test_rejeita_sk_e_outras_origens(self):
-        self.assertIsNone(
+    def test_aceita_sk_de_url_do_neon_e_rejeita_outras_origens(self):
+        self.assertEqual(
             extrair_token_url_logo_dev(
                 "https://img.logo.dev/ticker/PETR4.SA?token=sk_abc123"
-            )
+            ),
+            "sk_abc123",
         )
         self.assertIsNone(
             extrair_token_url_logo_dev(
@@ -200,12 +201,12 @@ class TestResolverToken(unittest.TestCase):
         with mock.patch.dict("os.environ", {}, clear=True):
             self.assertIsNone(resolver_token(fabrica))
 
-    def test_sk_no_ambiente_nao_vale(self):
+    def test_sk_no_ambiente_vale(self):
         tabelas = _tabelas_padrao()
         tabelas["cache_logos_telegram"] = []
         fabrica = _FabricaFalsa(tabelas)
         with mock.patch.dict("os.environ", {"LOGO_DEV_TOKEN": "sk_abc"}):
-            self.assertIsNone(resolver_token(fabrica))
+            self.assertEqual(resolver_token(fabrica), "sk_abc")
 
 
 class TestBaixarLogo(unittest.TestCase):
