@@ -35,7 +35,7 @@ _ALIAS_PASTA_BDRS = (
     "BDR",
 )
 _EXTENSOES_LOGO = (".png", ".jpg", ".jpeg", ".webp", ".gif")
-_CAMPOS_ARQUIVO_LOGO = "files(id,name,mimeType,shortcutDetails)"
+_CAMPOS_ARQUIVO_LOGO = "nextPageToken,files(id,name,mimeType,shortcutDetails)"
 _LOGOS_FOLDER_PADRAO = "1CwnYl7lq5U49vVr-BZBNC737tfvyyhuW"
 
 
@@ -424,28 +424,46 @@ class GoogleDriveManager:
         return str(valor).replace("\\", "\\\\").replace("'", "\\'")
 
     def _listar_drive(self, query, fields=_CAMPOS_ARQUIVO_LOGO, page_size=10):
+        """Lista TODOS os arquivos da consulta, seguindo ``nextPageToken``.
+
+        A API do Drive devolve no máximo ``page_size`` arquivos por
+        resposta; sem paginar, pastas com mais arquivos que isso perdiam
+        silenciosamente o restante (caso real, item 77: a pasta Ações
+        tem 107 arquivos e só os 100 primeiros voltavam, e o sync
+        apagava os 7 mais antigos do catálogo). O ``fields`` sempre
+        inclui ``nextPageToken``, senão a API não o devolve.
+        """
+        campos = fields or _CAMPOS_ARQUIVO_LOGO
+        if "nextPageToken" not in campos:
+            campos = "nextPageToken," + campos
         params = {
             "q": query,
-            "fields": fields,
+            "fields": campos,
             "pageSize": page_size,
             "supportsAllDrives": True,
             "includeItemsFromAllDrives": True,
         }
-        try:
-            return (
-                self.service.files()
-                .list(corpora="allDrives", **params)
-                .execute()
-                .get("files", [])
-            )
-        except Exception:
-            logger.debug("Listagem allDrives falhou; tentando Drive pessoal", exc_info=True)
-            return (
-                self.service.files()
-                .list(**params)
-                .execute()
-                .get("files", [])
-            )
+        arquivos = []
+        pagina = None
+        while True:
+            try:
+                resposta = (
+                    self.service.files()
+                    .list(corpora="allDrives", pageToken=pagina, **params)
+                    .execute()
+                )
+            except Exception:
+                logger.debug("Listagem allDrives falhou; tentando Drive pessoal", exc_info=True)
+                resposta = (
+                    self.service.files()
+                    .list(pageToken=pagina, **params)
+                    .execute()
+                )
+            arquivos.extend(resposta.get("files", []))
+            pagina = resposta.get("nextPageToken")
+            if not pagina:
+                break
+        return arquivos
 
     def _resolver_item_logo(self, item, esperar_pasta=False):
         """Segue atalho ate a pasta ou arquivo real da logo."""
