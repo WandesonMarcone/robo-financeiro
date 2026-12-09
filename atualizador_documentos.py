@@ -1536,7 +1536,23 @@ def _extrair_texto_paginas(
 
 
 def _compactar_texto_rag(texto, limite=None):
+    """Compacta no teto sem cortar o meio (item 75).
+
+    Delega para ``services.extracao_texto_pdf.compactar_texto_gerencial``:
+    início + fim + janelas ancoradas em palavras-chave (WAULT, vacância,
+    inquilinos, alavancagem, rendimento). Se a importação falhar, cai no
+    comportamento antigo (início + fim + janela de rendimento).
+    """
     teto = TEXTO_MAX_RAG if limite is None else int(limite)
+    try:
+        from services.extracao_texto_pdf import compactar_texto_gerencial
+
+        return compactar_texto_gerencial(texto, limite=teto)
+    except Exception:
+        logger.debug(
+            "Falha na compactação por palavras-chave; usando plano B",
+            exc_info=True,
+        )
     bruto = " ".join(str(texto or "").split())
     if not bruto:
         return ""
@@ -1561,8 +1577,31 @@ def _compactar_texto_rag(texto, limite=None):
     return "\n\n[...]\n\n".join(partes)[:teto]
 
 
-def extrair_texto_rag(pdf_bytes):
-    """Texto para analise: PDF inteiro compactado (inicio, fim e DY)."""
+def extrair_texto_rag(pdf_bytes, estatisticas=None):
+    """Texto para analise: PDF inteiro compactado (inicio, fim e DY).
+
+    Usa a extração híbrida (item 75): camada de texto + OCR nas páginas
+    de imagem. Sem o Tesseract, degrada para a camada de texto. Se a
+    extração híbrida falhar, cai no caminho antigo (``_extrair_texto_paginas``).
+    ``estatisticas`` (dict, opcional) recebe paginas/paginas_ocr.
+    """
+    try:
+        from services.extracao_texto_pdf import extrair_texto_pdf_completo
+
+        bruto, stats = extrair_texto_pdf_completo(
+            pdf_bytes,
+            max_paginas=PAGINAS_MAX_RAG,
+            limite_chars=400_000,
+        )
+        if isinstance(estatisticas, dict):
+            estatisticas.update(stats)
+        if bruto:
+            return _compactar_texto_rag(bruto)
+    except Exception:
+        logger.debug(
+            "Falha na extração híbrida; usando caminho antigo",
+            exc_info=True,
+        )
     bruto = _extrair_texto_paginas(
         pdf_bytes,
         max_paginas=PAGINAS_MAX_RAG,

@@ -1,0 +1,192 @@
+"""Testes da extração de texto de PDF com OCR híbrido (item 75).
+
+Regressão do GARE11 (09/12/2026): o gerencial de out/2026 TEM WALT 8,77
+anos, vacância 0,0% e 11 inquilinos numa tabela, mas o texto_extraido
+guardado tinha só 14.129 caracteres — a página de visão geral saiu como
+sopa de números sem rótulo e as páginas da tabela de inquilinos não
+vieram. Estes testes cobrem o caminho novo (camada de texto + OCR nas
+páginas de imagem + janelas por palavra-chave) com funções puras: o OCR
+real é sempre substituído por um fake, nenhum teste usa rede, banco ou
+o binário do Tesseract.
+"""
+import unittest
+from unittest import mock
+
+from services.extracao_texto_pdf import (
+    compactar_texto_gerencial,
+    extrair_texto_pdf_completo,
+    texto_mais_rico,
+    trechos_palavras_chave,
+)
+
+TEXTO_OCR_INQUILINOS = (
+    "Tabela de locatários: Grupo Carrefour 41%; BAT 18%; GPA 12% da receita."
+)
+
+
+def _pdf_paginas(paginas):
+    """PDF em memória com uma página por item ("" = página sem texto)."""
+    import fitz
+
+    documento = fitz.open()
+    for texto in paginas:
+        pagina = documento.new_page()
+        if texto:
+            pagina.insert_text((72, 72), texto, fontsize=11)
+    dados = documento.tobytes()
+    documento.close()
+    return dados
+
+
+def _ocr_fake_inquilinos(documento, indice):
+    # Só a página 1 (índice 1) é a "página de imagem" com a tabela.
+    if indice == 1:
+        return TEXTO_OCR_INQUILINOS
+    return ""
+
+
+class TestExtracaoTextoPdfCompleto(unittest.TestCase):
+    def test_texto_camada_primeiro_e_ocr_na_pagina_vazia(self):
+        pdf = _pdf_paginas(
+            [
+                "Relatório Gerencial GARE11 outubro de 2026. WAULT de 8,7 anos.",
+                "",
+                "VACÂNCIA 0,0% física e financeira.",
+            ]
+        )
+        texto, stats = extrair_texto_pdf_completo(
+            pdf, ocr_por_pagina=_ocr_fake_inquilinos
+        )
+        self.assertIn("WAULT de 8,7 anos", texto)
+        self.assertIn("Grupo Carrefour 41%", texto)
+        self.assertIn("VACÂNCIA 0,0%", texto)
+        self.assertEqual(stats["paginas"], 3)
+        self.assertEqual(stats["paginas_ocr"], 1)
+        self.assertEqual(stats["paginas_com_texto"], 3)
+
+    def test_sem_ocr_degrada_para_camada_de_texto(self):
+        pdf = _pdf_paginas(
+            [
+                "Relatório Gerencial GARE11 outubro de 2026. WAULT de 8,7 anos.",
+                "",
+                "VACÂNCIA 0,0% física e financeira.",
+            ]
+        )
+        texto, stats = extrair_texto_pdf_completo(pdf, usar_ocr=False)
+        self.assertIn("WAULT de 8,7 anos", texto)
+        self.assertNotIn("Carrefour", texto)
+        self.assertEqual(stats["paginas_ocr"], 0)
+
+    def test_ocr_indisponivel_nao_quebra(self):
+        pdf = _pdf_paginas(["Texto da camada. " * 10, ""])
+        with mock.patch(
+            "services.extracao_texto_pdf.ocr_disponivel", return_value=False
+        ):
+            texto, stats = extrair_texto_pdf_completo(pdf)
+        self.assertIn("Texto da camada", texto)
+        self.assertFalse(stats["ocr_disponivel"])
+        self.assertEqual(stats["paginas_ocr"], 0)
+
+    def test_pdf_invalido_retorna_vazio_sem_levantar(self):
+        texto, stats = extrair_texto_pdf_completo(b"isto nao e um pdf")
+        self.assertEqual(texto, "")
+        self.assertEqual(stats["paginas"], 0)
+
+    def test_pdf_vazio_retorna_vazio(self):
+        texto, _stats = extrair_texto_pdf_completo(b"")
+        self.assertEqual(texto, "")
+
+
+class TestTrechosPalavrasChave(unittest.TestCase):
+    def test_encontra_cada_grupo_uma_vez(self):
+        texto = (
+            "Início do relatório. WAULT de 8,7 anos no portfólio. "
+            "VACÂNCIA 0,0% física e financeira. "
+            "Tabela de locatários: Grupo Carrefour 41%. "
+            "Alavancagem de 6% do ativo. Fim do relatório."
+        )
+        trechos = trechos_palavras_chave(texto)
+        rotulos = [rotulo for rotulo, _trecho in trechos]
+        self.assertEqual(
+            rotulos, ["wault", "vacancia", "inquilinos", "alavancagem"]
+        )
+        self.assertIn("WAULT de 8,7 anos", trechos[0][1])
+
+    def test_sem_ocorrencia_retorna_vazio(self):
+        self.assertEqual(trechos_palavras_chave("nada relevante aqui"), [])
+
+
+class TestCompactarTextoGerencial(unittest.TestCase):
+    def _texto_longo_com_meio(self):
+        inicio = "Preenchimento do início do relatório. " * 200
+        meio = (
+            "No meio do relatório o fundo apresenta prazo médio (WAULT) "
+            "de 8,7 anos e vacância de 0,0% física e financeira. "
+            "Tabela de locatários: Grupo Carrefour 41%; BAT 18%; GPA 12%. "
+            "A alavancagem do fundo é de 6% do ativo. "
+        )
+        fim = "Preenchimento do fim do relatório. " * 200
+        return inicio + meio + fim
+
+    def test_preserva_meio_com_palavras_chave_dentro_do_teto(self):
+        texto = self._texto_longo_com_meio()
+        self.assertGreater(len(texto), 3000)
+        compacto = compactar_texto_gerencial(texto, limite=3000)
+        self.assertLessEqual(len(compacto), 3000)
+        self.assertIn("WAULT", compacto)
+        self.assertIn("8,7 anos", compacto)
+        self.assertIn("vacância de 0,0%", compacto)
+        self.assertIn("Carrefour", compacto)
+        self.assertIn("alavancagem", compacto)
+        self.assertIn("[...]", compacto)
+
+    def test_sopa_de_numeros_mantem_a_prosa(self):
+        # Regressão GARE11: a página de visão geral vira sopa de números
+        # sem rótulo; o valor tem que vir da prosa no meio do documento.
+        sopa = "R$ R$ 2,60 0,083 31 8,20 478 9,00 8,71 8,77 0,91 572,4 "
+        inicio = sopa * 40
+        meio = (
+            "O fundo apresenta prazo médio (WAULT) de 8,7 anos e vacância "
+            "de 0,0% física e financeira, com 11 locatários. "
+        )
+        fim = "Preenchimento do fim do relatório. " * 200
+        compacto = compactar_texto_gerencial(inicio + meio + fim, limite=3000)
+        self.assertIn("prazo médio (WAULT) de 8,7 anos", compacto)
+        self.assertIn("vacância de 0,0%", compacto)
+
+    def test_texto_curto_passa_intacto(self):
+        texto = "Relatório curto. WAULT de 4,47 anos."
+        self.assertEqual(compactar_texto_gerencial(texto, limite=15000), texto)
+        self.assertNotIn("[...]", compactar_texto_gerencial(texto, limite=15000))
+
+    def test_texto_vazio(self):
+        self.assertEqual(compactar_texto_gerencial("", limite=15000), "")
+        self.assertEqual(compactar_texto_gerencial(None, limite=15000), "")
+
+
+class TestTextoMaisRico(unittest.TestCase):
+    def test_novo_bem_maior_e_mais_rico(self):
+        self.assertTrue(texto_mais_rico("x" * 1500, "x" * 1000))
+
+    def test_novo_maior_com_marcador_novo_e_mais_rico(self):
+        antigo = "Relatório gerencial. " * 60
+        novo = antigo + " Tabela de locatários: Grupo Carrefour 41%."
+        self.assertTrue(texto_mais_rico(novo, antigo))
+
+    def test_novo_maior_sem_marcador_novo_nao_e_mais_rico(self):
+        antigo = "Relatório gerencial. " * 60
+        novo = antigo + " Preenchimento sem conteúdo novo. " * 2
+        self.assertFalse(texto_mais_rico(novo, antigo))
+
+    def test_novo_menor_nunca_e_mais_rico(self):
+        self.assertFalse(texto_mais_rico("curto", "x" * 1000))
+
+    def test_novo_vazio_nunca_e_mais_rico(self):
+        self.assertFalse(texto_mais_rico("", "x" * 1000))
+
+    def test_antigo_vazio_qualquer_novo_e_mais_rico(self):
+        self.assertTrue(texto_mais_rico("algum texto", ""))
+
+
+if __name__ == "__main__":
+    unittest.main()

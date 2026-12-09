@@ -41,6 +41,12 @@ groq
 PyPDF2
 PyMuPDF==1.23.21
 pdfplumber
+# OCR das páginas de imagem dos gerenciais (item 75). Precisa do
+# binário tesseract-ocr + tesseract-ocr-por no runner (ver
+# .github/workflows/varredura-fnet-diaria.yml); sem o binário, a
+# extração degrada para a camada de texto. Pillow vem via pdfplumber.
+pytesseract
+Pillow
 
 # ==========================================
 # 🗄️ BANCO DE DADOS E ARMAZENAMENTO EXTRA
