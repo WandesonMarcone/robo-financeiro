@@ -25,9 +25,13 @@ Fluxo por ativo:
 
 Token do Logo.dev: lido dentro da execução a partir de uma URL Logo.dev
 já existente no Neon (``cache_logos_telegram.url_origem``), com fallback
-para a variável de ambiente ``LOGO_DEV_TOKEN``. Só vale chave publicável
-(``pk_``); ``sk_`` não autentica na CDN. O valor do token NUNCA aparece
-em log, resumo ou erro — as URLs são registradas sem a querystring.
+para a variável de ambiente ``LOGO_DEV_TOKEN``. O token guardado no Neon
+é a chave ``sk_`` do bot: ela só é usada dentro desta execução, no
+servidor, para baixar as imagens — nunca aparece em log, resumo ou erro
+(as URLs são registradas sem a querystring) e nunca é gravada no Drive,
+no catálogo ou no cache (esses guardam só a URL pública do Drive). Ao
+cobrir cada ativo, o backfill substitui a URL Logo.dev do cache pela URL
+do Drive, então a chave deixa de ser servida à carteira.
 
 Sem Brand API: só a CDN (500 mil requisições/mês no plano gratuito; o
 backfill faz no máximo 2 por ativo). Uso:
@@ -145,7 +149,12 @@ def url_sem_token(url):
 
 
 def extrair_token_url_logo_dev(url):
-    """Extrai a chave ``pk_`` de uma URL Logo.dev; None quando inválida."""
+    """Extrai o token de uma URL Logo.dev; None quando inválida.
+
+    Aceita qualquer token não vazio: o token guardado no Neon é a chave
+    ``sk_`` do bot, usada só dentro desta execução, no servidor, para
+    baixar a imagem — nunca em log, resumo ou dado gravado.
+    """
     texto = str(url or "")
     if "img.logo.dev" not in texto:
         return None
@@ -154,11 +163,11 @@ def extrair_token_url_logo_dev(url):
     except Exception:
         return None
     token = (valores[0] if valores else "").strip()
-    return token if token.startswith("pk_") else None
+    return token or None
 
 
 def resolver_token(session_factory):
-    """Token ``pk_`` do Logo.dev: primeiro do Neon, depois do ambiente.
+    """Token do Logo.dev: primeiro do Neon, depois do ambiente.
 
     O Neon guarda URLs Logo.dev no ``cache_logos_telegram`` (registradas
     pelo bot); o token delas é reutilizado aqui, sem nenhum segredo novo.
@@ -174,9 +183,7 @@ def resolver_token(session_factory):
         if token:
             return token
     token = (os.environ.get("LOGO_DEV_TOKEN") or "").strip()
-    if token.startswith("pk_"):
-        return token
-    return None
+    return token or None
 
 
 def _consultar(session_factory, sql, params=None):
