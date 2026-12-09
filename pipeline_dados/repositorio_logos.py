@@ -293,6 +293,54 @@ class RepositorioLogos:
         finally:
             session.close()
 
+    def registrar_url_origem(self, ticker, url_origem):
+        """Registra/atualiza a URL de origem da logo por raiz/empresa, sem file_id do Telegram.
+
+        É o que alimenta a view ``logos`` da carteira na próxima abertura: a
+        linha fica com ``url_origem`` preenchida e ``status`` ativo, então a
+        view a serve sem precisar chamar o robô de novo. Não mexe no
+        ``file_id`` do Telegram (que continua sendo resolvido pelo fluxo do bot).
+        """
+        chave = normalizar_ticker(ticker)
+        if not chave or not url_origem:
+            return None
+        empresa_id, preferida, chaves = self._resolver_identidade(chave)
+        session = self._nova_sessao()
+        try:
+            registro = self._consultar(session, empresa_id, chaves)
+            if registro is None:
+                registro = CacheLogoTelegram(
+                    chave=preferida or chave, empresa_id=empresa_id
+                )
+                session.add(registro)
+            if empresa_id is not None:
+                registro.empresa_id = empresa_id
+            registro.url_origem = str(url_origem)[:500]
+            registro.status = STATUS_LOGO_ATIVO
+            registro.falhas = 0
+            registro.erro = None
+            registro.expira_em = None
+            try:
+                session.commit()
+            except IntegrityError:
+                # Corrida entre tickers da mesma empresa: reconsulta pelo
+                # vínculo e atualiza a linha vencedora.
+                session.rollback()
+                registro = self._consultar(session, empresa_id, chaves)
+                if registro is None:
+                    raise
+                if empresa_id is not None:
+                    registro.empresa_id = empresa_id
+                registro.url_origem = str(url_origem)[:500]
+                registro.status = STATUS_LOGO_ATIVO
+                registro.falhas = 0
+                registro.erro = None
+                registro.expira_em = None
+                session.commit()
+            return self._dto(registro)
+        finally:
+            session.close()
+
     def registrar_falha(self, ticker, erro=None, url_origem=None,
                         ttl_segundos=None, agora=None):
         chave = normalizar_ticker(ticker)
