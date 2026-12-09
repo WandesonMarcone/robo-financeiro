@@ -1,12 +1,11 @@
 """Sincronização automática das logos do Drive com o catálogo no Neon.
 
 Contexto (item 76, 09/12/2026): a pasta Ícones B3 no Drive é onde as logos
-vivem, mas o catálogo ``carteira_api.logo_drive_catalog`` — que a carteira
-consulta — só era alimentado pelo script manual
-``scripts/aquecer_logos_web_carteira.py`` (ticker por ticker, no máximo 10)
-e pelo endpoint da PR #151 (sob demanda, quando alguém abre o ativo). Um
-arquivo colocado na pasta (ex.: ITUB4.png, enviado em 07/12/2026) ficava
-invisível até alguém lembrar de registrar.
+vivem, mas o catálogo ``carteira_api.logo_drive_catalog`` só era alimentado
+pelo script manual ``scripts/aquecer_logos_web_carteira.py`` (ticker por
+ticker, no máximo 10) e pelo endpoint da PR #151 (sob demanda, quando
+alguém abre o ativo). Um arquivo colocado na pasta (ex.: ITUB4.png,
+enviado em 07/12/2026) ficava invisível até alguém lembrar de registrar.
 
 Este serviço espelha a pasta no catálogo: arquivos novos entram, arquivos
 removidos do Drive saem do catálogo. Não busca no Logo.dev — isso continua
@@ -14,14 +13,28 @@ sendo papel do endpoint (``services/logo_service.resolver_logo_raiz``).
 A chave do catálogo é a RAIZ B3 da empresa para ações (PETR3/PETR4 -> PETR)
 e o ticker cheio para FIIs, igual ao desenho do item 74.
 
+Só o catálogo não basta para a logo aparecer: a carteira lê a VIEW
+``carteira_api.logos``, que nasce de ``cache_logos_telegram`` (o catálogo
+entra nela só como colunas extras) e só serve linhas com ``url_origem``
+preenchida. Por isso a sincronização também registra a miniatura pública
+de cada logo verificada nesse cache
+(``RepositorioLogos.registrar_url_origem``) — o mesmo mecanismo que o
+endpoint já usa — e limpa essa URL quando o arquivo sai do Drive. O
+``file_id`` do Telegram nunca é tocado: o bot continua resolvendo o envio
+pelo fluxo dele.
+
 Regras de segurança:
 * a listagem de uma pasta que falha (exceção ou pasta não encontrada)
   aborta a sincronização inteira, sem escrever nada — uma lista vazia por
   erro nunca pode ser confundida com "a pasta esvaziou" e apagar o catálogo;
 * linhas antigas por ticker (ex.: PETR4) não são tocadas: só saem as linhas
   cujo ``drive_file_id`` não existe mais em nenhuma das duas pastas;
-* tudo acontece numa única transação (upserts + remoções) — erro no banco
-  desfaz tudo.
+* o catálogo é escrito numa única transação (upserts + remoções) — erro no
+  banco desfaz tudo. O cache do Telegram é atualizado DEPOIS, num passo
+  best-effort: cada registro é um commit próprio e uma falha ali não
+  desfaz o catálogo nem derruba a sincronização — o erro vai para o resumo
+  e a próxima execução retenta, porque o passo decide pelo estado atual
+  do cache, não pelo diff do catálogo.
 """
 
 from __future__ import annotations
@@ -34,6 +47,8 @@ import requests
 from sqlalchemy import text
 
 from pipeline_dados.identidade_visual import CANONICO_VISUAL, raiz_ticker
+from pipeline_dados.modelos_catalogo import STATUS_LOGO_ATIVO
+from pipeline_dados.repositorio_logos import RepositorioLogos
 
 logger = logging.getLogger("robo.logos.sincronizacao")
 
@@ -257,6 +272,96 @@ def _url_visualizacao_drive(file_id):
     return f"https://drive.google.com/file/d/{file_id}/view?usp=drivesdk"
 
 
+def _sincronizar_cache_logos(session_factory, observado, para_remover,
+                             linhas_catalogo, dry_run=False):
+    """Espelha as URLs públicas no cache do Telegram (best-effort).
+
+    ``observado``: chaves vistas no Drive com ``drive_file_id`` e
+    ``verified_public``. ``para_remover``: tickers que saíram do catálogo.
+    ``linhas_catalogo``: linhas lidas do catálogo (para achar o
+    ``file_id`` de cada remoção).
+
+    Só registra a URL da miniatura quando ela é pública
+    (``verified_public``) e diferente da guardada — assim a segunda
+    execução não reescreve nada e uma falha aqui é retentada na próxima,
+    porque o passo decide pelo estado atual do cache, não pelo diff do
+    catálogo. Na remoção, só limpa a URL quando ela é a miniatura do
+    arquivo removido; uma URL de outra origem (ex.: Logo.dev) nunca é
+    apagada. Falha no cache não derruba a sincronização: o erro vai para
+    ``erros`` no resumo. Devolve ``(cache_atualizado, cache_limpo,
+    erros)``.
+    """
+    cache_atualizado = []
+    cache_limpo = []
+    erros = []
+    try:
+        repositorio = RepositorioLogos(session_factory)
+    except Exception as exc:
+        erros.append(f"cache de logos indisponível: {exc}")
+        return cache_atualizado, cache_limpo, erros
+    for chave in sorted(observado or {}):
+        obs = observado[chave]
+        if not obs.get("verified_public"):
+            continue
+        public_url = _url_miniatura_drive(obs["drive_file_id"])
+        try:
+            registro = repositorio.obter_registro(chave)
+        except Exception as exc:
+            erros.append(
+                f"não foi possível ler o cache da logo {chave}: {exc}"
+            )
+            continue
+        if (
+            registro is not None
+            and (registro.url_origem or "") == public_url
+            and registro.status == STATUS_LOGO_ATIVO
+        ):
+            continue
+        if dry_run:
+            cache_atualizado.append(chave)
+            continue
+        try:
+            repositorio.registrar_url_origem(chave, public_url)
+            cache_atualizado.append(chave)
+        except Exception as exc:
+            erros.append(
+                f"não foi possível registrar a URL da logo {chave} "
+                f"no cache: {exc}"
+            )
+    por_ticker = {
+        str(linha.get("ticker") or ""): linha
+        for linha in linhas_catalogo or []
+    }
+    for ticker in para_remover or []:
+        linha = por_ticker.get(ticker) or {}
+        file_id = str(linha.get("drive_file_id") or "")
+        somente_url = _url_miniatura_drive(file_id) if file_id else None
+        if dry_run:
+            try:
+                registro = repositorio.obter_registro(ticker)
+            except Exception as exc:
+                erros.append(
+                    f"não foi possível ler o cache da logo {ticker}: {exc}"
+                )
+                continue
+            if (
+                registro is not None
+                and somente_url
+                and (registro.url_origem or "") == somente_url
+            ):
+                cache_limpo.append(ticker)
+            continue
+        try:
+            if repositorio.limpar_url_origem(ticker, somente_url=somente_url):
+                cache_limpo.append(ticker)
+        except Exception as exc:
+            erros.append(
+                f"não foi possível limpar a URL da logo {ticker} "
+                f"no cache: {exc}"
+            )
+    return cache_atualizado, cache_limpo, erros
+
+
 def sincronizar_logos(gerente_drive, session_factory, dry_run=False):
     """Sincroniza as pastas Ações e FIIs com o catálogo. Devolve o resumo.
 
@@ -316,35 +421,42 @@ def sincronizar_logos(gerente_drive, session_factory, dry_run=False):
                 ],
                 "erros": [],
             }
-            if dry_run:
-                return resumo
-            for chave in para_upsert:
-                obs = observado[chave]
-                sessao.execute(
-                    text(_SQL_UPSERT_CATALOGO),
-                    {
-                        "ticker": chave,
-                        "file_id": obs["drive_file_id"],
-                        "nome": obs["drive_file_name"],
-                        "view_url": _url_visualizacao_drive(obs["drive_file_id"]),
-                        "public_url": (
-                            _url_miniatura_drive(obs["drive_file_id"])
-                            if obs["verified_public"]
-                            else None
-                        ),
-                        "verificado": bool(obs["verified_public"]),
-                    },
-                )
-            for ticker in para_remover:
-                sessao.execute(
-                    text(_SQL_REMOVER_CATALOGO),
-                    {"ticker": ticker},
-                )
-            sessao.commit()
+            if not dry_run:
+                for chave in para_upsert:
+                    obs = observado[chave]
+                    sessao.execute(
+                        text(_SQL_UPSERT_CATALOGO),
+                        {
+                            "ticker": chave,
+                            "file_id": obs["drive_file_id"],
+                            "nome": obs["drive_file_name"],
+                            "view_url": _url_visualizacao_drive(obs["drive_file_id"]),
+                            "public_url": (
+                                _url_miniatura_drive(obs["drive_file_id"])
+                                if obs["verified_public"]
+                                else None
+                            ),
+                            "verificado": bool(obs["verified_public"]),
+                        },
+                    )
+                for ticker in para_remover:
+                    sessao.execute(
+                        text(_SQL_REMOVER_CATALOGO),
+                        {"ticker": ticker},
+                    )
+                sessao.commit()
     except SincronizacaoLogosError:
         raise
     except Exception as exc:
         raise SincronizacaoLogosError(
             f"falha ao escrever no catálogo de logos: {exc}"
         ) from exc
+    # O catálogo foi escrito (ou seria, em dry_run); o cache é best-effort
+    # e se recupera sozinho na próxima execução.
+    cache_atualizado, cache_limpo, erros_cache = _sincronizar_cache_logos(
+        session_factory, observado, para_remover, linhas, dry_run=dry_run
+    )
+    resumo["cache_atualizado"] = cache_atualizado
+    resumo["cache_limpo"] = cache_limpo
+    resumo["erros"] = list(resumo.get("erros") or []) + erros_cache
     return resumo

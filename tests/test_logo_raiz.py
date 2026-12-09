@@ -195,6 +195,88 @@ class TestRegistrarUrlOrigem(unittest.TestCase):
             engine.dispose()
 
 
+class TestLimparUrlOrigem(unittest.TestCase):
+    def _repo(self):
+        engine = create_engine("sqlite:///:memory:")
+        CacheLogoTelegram.__table__.create(engine)
+        fabrica = sessionmaker(bind=engine)
+        self.addCleanup(engine.dispose)
+        return RepositorioLogos(
+            session_factory=fabrica, catalogo=_CatalogoFalso()
+        ), fabrica
+
+    def test_limpa_url_que_confere_mantem_file_id_e_status(self):
+        repo, fabrica = self._repo()
+        repo.registrar_file_id(
+            "ITUB4",
+            "file-id-123",
+            url_origem="https://drive.google.com/thumbnail?id=id-itub&sz=w200",
+        )
+        self.assertTrue(
+            repo.limpar_url_origem(
+                "ITUB4",
+                somente_url=(
+                    "https://drive.google.com/thumbnail?id=id-itub&sz=w200"
+                ),
+            )
+        )
+        with fabrica() as sessao:
+            linha = sessao.query(CacheLogoTelegram).one()
+            self.assertIsNone(linha.url_origem)
+            # O bot não perde nada: file_id e status ficam como estavam.
+            self.assertEqual(linha.file_id, "file-id-123")
+            self.assertEqual(linha.status, "ativo")
+
+    def test_nao_limpa_url_de_outra_origem(self):
+        repo, fabrica = self._repo()
+        repo.registrar_falha(
+            "MXRF11",
+            erro="falha no envio",
+            url_origem="https://img.logo.dev/ticker/MXRF11.SA?token=x",
+        )
+        self.assertFalse(
+            repo.limpar_url_origem(
+                "MXRF11",
+                somente_url=(
+                    "https://drive.google.com/thumbnail?id=id-mxrf&sz=w200"
+                ),
+            )
+        )
+        with fabrica() as sessao:
+            linha = sessao.query(CacheLogoTelegram).one()
+            self.assertEqual(
+                linha.url_origem,
+                "https://img.logo.dev/ticker/MXRF11.SA?token=x",
+            )
+
+    def test_sem_linha_devolve_false_sem_criar_nada(self):
+        repo, fabrica = self._repo()
+        self.assertFalse(repo.limpar_url_origem("XXXX"))
+        with fabrica() as sessao:
+            self.assertEqual(sessao.query(CacheLogoTelegram).count(), 0)
+
+    def test_limpa_url_da_raiz_criada_pela_sincronizacao(self):
+        # O caso real do ITUB: a sincronização registrou a URL pela raiz.
+        repo, fabrica = self._repo()
+        dto = repo.registrar_url_origem(
+            "ITUB",
+            "https://drive.google.com/thumbnail?id=id-itub&sz=w200",
+        )
+        self.assertEqual(dto.chave, "ITUB")
+        self.assertTrue(
+            repo.limpar_url_origem(
+                "ITUB",
+                somente_url=(
+                    "https://drive.google.com/thumbnail?id=id-itub&sz=w200"
+                ),
+            )
+        )
+        with fabrica() as sessao:
+            linha = sessao.query(CacheLogoTelegram).one()
+            self.assertEqual(linha.chave, "ITUB")
+            self.assertIsNone(linha.url_origem)
+
+
 class _ServicoDriveFalso:
     def __init__(self):
         self.chamadas = []

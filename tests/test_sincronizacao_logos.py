@@ -3,8 +3,11 @@
 A pasta Ícones B3 no Drive é espelhada no catálogo
 ``carteira_api.logo_drive_catalog``: arquivos novos entram (pela raiz B3
 para ações, pelo ticker cheio para FIIs), arquivos removidos do Drive saem
-do catálogo. Nenhum teste chama rede, Drive ou banco de verdade: tudo é
-mockado.
+do catálogo. Como a carteira lê a VIEW ``carteira_api.logos`` — que nasce
+de ``cache_logos_telegram`` e só serve linhas com ``url_origem`` — a
+sincronização também registra a miniatura pública de cada logo verificada
+nesse cache (e limpa a URL quando o arquivo sai do Drive). Nenhum teste
+chama rede, Drive ou banco de verdade: tudo é mockado.
 """
 
 import unittest
@@ -175,6 +178,58 @@ class TestCalcularDiferenca(unittest.TestCase):
         self.assertEqual(calcular_diferenca(observado, linhas), (["PETR"], []))
 
 
+class _RegistroFalso:
+    """Linha falsa do cache do Telegram (url_origem/status)."""
+
+    def __init__(self, url_origem=None, status="ativo"):
+        self.url_origem = url_origem
+        self.status = status
+
+
+class _RepositorioCacheFalso:
+    """Cache falso do Telegram: guarda url_origem/status por chave."""
+
+    def __init__(self, registros=None, falhar_leitura=False,
+                 falhar_escrita=False):
+        self.registros = {
+            chave: _RegistroFalso(**valor)
+            for chave, valor in (registros or {}).items()
+        }
+        self.registrados = []
+        self.limpos = []
+        self.falhar_leitura = falhar_leitura
+        self.falhar_escrita = falhar_escrita
+
+    def obter_registro(self, chave):
+        if self.falhar_leitura:
+            raise RuntimeError("cache indisponível")
+        return self.registros.get(chave)
+
+    def registrar_url_origem(self, chave, url):
+        if self.falhar_escrita:
+            raise RuntimeError("cache indisponível")
+        self.registrados.append((chave, url))
+        registro = self.registros.get(chave)
+        if registro is None:
+            registro = _RegistroFalso()
+            self.registros[chave] = registro
+        registro.url_origem = url
+        registro.status = "ativo"
+        return registro
+
+    def limpar_url_origem(self, chave, somente_url=None):
+        if self.falhar_escrita:
+            raise RuntimeError("cache indisponível")
+        self.limpos.append((chave, somente_url))
+        registro = self.registros.get(chave)
+        if registro is None or not registro.url_origem:
+            return False
+        if somente_url is not None and registro.url_origem != somente_url:
+            return False
+        registro.url_origem = None
+        return True
+
+
 class _GerenteDriveFalso:
     """Drive falso: lista pastas e registra chamadas de tornar pública."""
 
@@ -270,16 +325,24 @@ class TestSincronizarLogos(unittest.TestCase):
             },
         ]
 
-    def _sincronizar(self, gerente, fabrica, **kwargs):
+    def _sincronizar(self, gerente, fabrica, repositorio=None, **kwargs):
+        if repositorio is None:
+            repositorio = _RepositorioCacheFalso()
         with mock.patch.object(
             sincronizacao_logos, "_miniatura_publica", return_value=True
         ):
-            return sincronizar_logos(gerente, fabrica, **kwargs)
+            with mock.patch.object(
+                sincronizacao_logos,
+                "RepositorioLogos",
+                lambda session_factory: repositorio,
+            ):
+                return sincronizar_logos(gerente, fabrica, **kwargs)
 
     def test_primeira_execucao_registra_as_raizes_e_mantem_o_legado(self):
         gerente = _GerenteDriveFalso(acoes=self.arquivos_acoes)
         fabrica = _FabricaFalsa(self.linhas_legado)
-        resumo = self._sincronizar(gerente, fabrica)
+        repositorio = _RepositorioCacheFalso()
+        resumo = self._sincronizar(gerente, fabrica, repositorio=repositorio)
         self.assertEqual(
             resumo["adicionados"], ["BBAS", "INTB", "ITUB", "PETR"]
         )
@@ -297,6 +360,34 @@ class TestSincronizarLogos(unittest.TestCase):
         self.assertEqual(
             _sql_executados(fabrica.sessao, "DELETE FROM carteira_api"), []
         )
+        # A URL pública também vai para o cache do Telegram: é ele que
+        # alimenta a view `logos` lida pela carteira.
+        self.assertEqual(
+            resumo["cache_atualizado"], ["BBAS", "INTB", "ITUB", "PETR"]
+        )
+        self.assertEqual(resumo["cache_limpo"], [])
+        self.assertEqual(resumo["erros"], [])
+        self.assertEqual(
+            repositorio.registrados,
+            [
+                (
+                    "BBAS",
+                    "https://drive.google.com/thumbnail?id=id-bbas&sz=w200",
+                ),
+                (
+                    "INTB",
+                    "https://drive.google.com/thumbnail?id=id-intb&sz=w200",
+                ),
+                (
+                    "ITUB",
+                    "https://drive.google.com/thumbnail?id=id-itub&sz=w200",
+                ),
+                (
+                    "PETR",
+                    "https://drive.google.com/thumbnail?id=id-petr&sz=w200",
+                ),
+            ],
+        )
 
     def test_segunda_execucao_nao_reescreve_nada(self):
         linhas = [
@@ -307,7 +398,20 @@ class TestSincronizarLogos(unittest.TestCase):
         ]
         gerente = _GerenteDriveFalso(acoes=self.arquivos_acoes)
         fabrica = _FabricaFalsa(linhas)
-        resumo = self._sincronizar(gerente, fabrica)
+        # Cache já com as URLs certas e ativas: nada para registrar de novo.
+        repositorio = _RepositorioCacheFalso(
+            registros={
+                chave: {
+                    "url_origem": (
+                        "https://drive.google.com/thumbnail?id="
+                        f"id-{chave.lower()}&sz=w200"
+                    ),
+                    "status": "ativo",
+                }
+                for chave in ("BBAS", "INTB", "ITUB", "PETR")
+            }
+        )
+        resumo = self._sincronizar(gerente, fabrica, repositorio=repositorio)
         self.assertEqual(resumo["adicionados"], [])
         self.assertEqual(resumo["atualizados"], [])
         self.assertEqual(resumo["removidos"], [])
@@ -318,6 +422,10 @@ class TestSincronizarLogos(unittest.TestCase):
         self.assertEqual(
             _sql_executados(fabrica.sessao, "DELETE FROM carteira_api"), []
         )
+        self.assertEqual(resumo["cache_atualizado"], [])
+        self.assertEqual(resumo["cache_limpo"], [])
+        self.assertEqual(repositorio.registrados, [])
+        self.assertEqual(repositorio.limpos, [])
 
     def test_arquivo_removido_do_drive_e_removido_do_catalogo(self):
         linhas = [
@@ -326,15 +434,32 @@ class TestSincronizarLogos(unittest.TestCase):
         ]
         gerente = _GerenteDriveFalso(acoes=self.arquivos_acoes)
         fabrica = _FabricaFalsa(linhas)
-        resumo = self._sincronizar(gerente, fabrica)
+        repositorio = _RepositorioCacheFalso(
+            registros={
+                "XXXX": {
+                    "url_origem": (
+                        "https://drive.google.com/thumbnail?id=id-xxxx"
+                        "&sz=w200"
+                    ),
+                    "status": "ativo",
+                }
+            }
+        )
+        resumo = self._sincronizar(gerente, fabrica, repositorio=repositorio)
         self.assertEqual(resumo["removidos"], ["XXXX"])
         deletes = _sql_executados(fabrica.sessao, "DELETE FROM carteira_api")
         self.assertEqual(deletes, [{"ticker": "XXXX"}])
+        # A URL do arquivo removido sai do cache junto com a linha.
+        self.assertEqual(resumo["cache_limpo"], ["XXXX"])
+        self.assertIsNone(repositorio.registros["XXXX"].url_origem)
 
     def test_dry_run_nao_escreve(self):
         gerente = _GerenteDriveFalso(acoes=self.arquivos_acoes)
         fabrica = _FabricaFalsa(self.linhas_legado)
-        resumo = self._sincronizar(gerente, fabrica, dry_run=True)
+        repositorio = _RepositorioCacheFalso()
+        resumo = self._sincronizar(
+            gerente, fabrica, repositorio=repositorio, dry_run=True
+        )
         self.assertEqual(resumo["adicionados"], ["BBAS", "INTB", "ITUB", "PETR"])
         self.assertEqual(fabrica.sessao.commits, 0)
         self.assertEqual(
@@ -343,6 +468,12 @@ class TestSincronizarLogos(unittest.TestCase):
         self.assertEqual(
             _sql_executados(fabrica.sessao, "DELETE FROM carteira_api"), []
         )
+        # Mostra o que mudaria no cache, sem escrever nele.
+        self.assertEqual(
+            resumo["cache_atualizado"], ["BBAS", "INTB", "ITUB", "PETR"]
+        )
+        self.assertEqual(repositorio.registrados, [])
+        self.assertEqual(repositorio.limpos, [])
 
     def test_falha_na_listagem_aborta_sem_escrever(self):
         gerente = _GerenteDriveFalso(falhar=True)
@@ -366,28 +497,197 @@ class TestSincronizarLogos(unittest.TestCase):
         with mock.patch.object(
             sincronizacao_logos, "_miniatura_publica", side_effect=_miniatura_falsa
         ):
-            resumo = sincronizar_logos(gerente, fabrica)
+            with mock.patch.object(
+                sincronizacao_logos,
+                "RepositorioLogos",
+                lambda session_factory: _RepositorioCacheFalso(),
+            ):
+                resumo = sincronizar_logos(gerente, fabrica)
         self.assertEqual(gerente.publicadas, ["id-itub"])
         self.assertEqual(resumo["adicionados"], ["ITUB"])
         upserts = _sql_executados(fabrica.sessao, "INSERT INTO carteira_api")
         self.assertTrue(upserts[0]["verificado"])
+        # Depois de tornar pública, a URL também vai para o cache.
+        self.assertEqual(resumo["cache_atualizado"], ["ITUB"])
 
     def test_miniatura_que_continua_privada_entra_como_nao_verificada(self):
         gerente = _GerenteDriveFalso(
             acoes=[{"id": "id-itub", "name": "ITUB4.png"}]
         )
         fabrica = _FabricaFalsa([])
+        repositorio = _RepositorioCacheFalso()
         with mock.patch.object(
             sincronizacao_logos, "_miniatura_publica", return_value=False
         ):
             with mock.patch.object(
                 _GerenteDriveFalso, "tornar_logo_publica", return_value=False
             ):
-                resumo = sincronizar_logos(gerente, fabrica)
+                with mock.patch.object(
+                    sincronizacao_logos,
+                    "RepositorioLogos",
+                    lambda session_factory: repositorio,
+                ):
+                    resumo = sincronizar_logos(gerente, fabrica)
         self.assertEqual(resumo["adicionados"], ["ITUB"])
         upserts = _sql_executados(fabrica.sessao, "INSERT INTO carteira_api")
         self.assertFalse(upserts[0]["verificado"])
         self.assertIsNone(upserts[0]["public_url"])
+        # Sem miniatura pública, nada vai para o cache: o endpoint tenta
+        # de novo na próxima abertura do ativo.
+        self.assertEqual(resumo["cache_atualizado"], [])
+        self.assertEqual(repositorio.registrados, [])
+
+
+class TestSincronizarCacheLogos(unittest.TestCase):
+    def setUp(self):
+        self.arquivos_acoes = [
+            {"id": "id-bbas", "name": "BBAS3.png"},
+            {"id": "id-intb", "name": "INTB3.png"},
+            {"id": "id-itub", "name": "ITUB4.png"},
+            {"id": "id-petr", "name": "PETR4.png"},
+        ]
+
+    def _sincronizar(self, gerente, fabrica, repositorio=None, **kwargs):
+        if repositorio is None:
+            repositorio = _RepositorioCacheFalso()
+        with mock.patch.object(
+            sincronizacao_logos, "_miniatura_publica", return_value=True
+        ):
+            with mock.patch.object(
+                sincronizacao_logos,
+                "RepositorioLogos",
+                lambda session_factory: repositorio,
+            ):
+                return sincronizar_logos(gerente, fabrica, **kwargs)
+
+    @staticmethod
+    def _miniatura(file_id):
+        return (
+            "https://drive.google.com/thumbnail?id="
+            f"{file_id}&sz=w200"
+        )
+
+    def test_url_trocada_atualiza_cache_mesmo_sem_diff_no_catalogo(self):
+        # O catálogo já está certo; só a URL guardada no cache é antiga.
+        linhas = [
+            {"ticker": "ITUB", "drive_file_id": "id-itub", "verified_public": True},
+        ]
+        gerente = _GerenteDriveFalso(
+            acoes=[{"id": "id-itub", "name": "ITUB4.png"}]
+        )
+        fabrica = _FabricaFalsa(linhas)
+        repositorio = _RepositorioCacheFalso(
+            registros={
+                "ITUB": {
+                    "url_origem": self._miniatura("id-antigo"),
+                    "status": "ativo",
+                }
+            }
+        )
+        resumo = self._sincronizar(gerente, fabrica, repositorio=repositorio)
+        self.assertEqual(resumo["atualizados"], [])
+        self.assertEqual(resumo["cache_atualizado"], ["ITUB"])
+        self.assertEqual(
+            repositorio.registrados,
+            [("ITUB", self._miniatura("id-itub"))],
+        )
+
+    def test_cache_negativo_com_url_valida_vira_ativo(self):
+        # A URL já é a certa, mas o status ficou negativo (falha antiga do
+        # bot): a view não serviria a linha sem o registro de novo.
+        linhas = [
+            {"ticker": "ITUB", "drive_file_id": "id-itub", "verified_public": True},
+        ]
+        gerente = _GerenteDriveFalso(
+            acoes=[{"id": "id-itub", "name": "ITUB4.png"}]
+        )
+        fabrica = _FabricaFalsa(linhas)
+        repositorio = _RepositorioCacheFalso(
+            registros={
+                "ITUB": {
+                    "url_origem": self._miniatura("id-itub"),
+                    "status": "negativo",
+                }
+            }
+        )
+        resumo = self._sincronizar(gerente, fabrica, repositorio=repositorio)
+        self.assertEqual(resumo["cache_atualizado"], ["ITUB"])
+        self.assertEqual(
+            repositorio.registros["ITUB"].status, "ativo"
+        )
+
+    def test_remocao_nao_limpa_url_de_outra_origem(self):
+        linhas = [
+            {"ticker": "ITUB", "drive_file_id": "id-itub", "verified_public": True},
+            {"ticker": "XXXX", "drive_file_id": "id-xxxx", "verified_public": True},
+        ]
+        gerente = _GerenteDriveFalso(acoes=self.arquivos_acoes)
+        fabrica = _FabricaFalsa(linhas)
+        url_logo_dev = "https://img.logo.dev/ticker/XXXX.SA?token=x"
+        repositorio = _RepositorioCacheFalso(
+            registros={
+                "XXXX": {"url_origem": url_logo_dev, "status": "negativo"}
+            }
+        )
+        resumo = self._sincronizar(gerente, fabrica, repositorio=repositorio)
+        self.assertEqual(resumo["removidos"], ["XXXX"])
+        self.assertEqual(resumo["cache_limpo"], [])
+        self.assertEqual(
+            repositorio.registros["XXXX"].url_origem, url_logo_dev
+        )
+        self.assertEqual(
+            repositorio.limpos,
+            [("XXXX", self._miniatura("id-xxxx"))],
+        )
+
+    def test_falha_na_leitura_do_cache_nao_derruba_a_sincronizacao(self):
+        gerente = _GerenteDriveFalso(acoes=self.arquivos_acoes)
+        fabrica = _FabricaFalsa([])
+        repositorio = _RepositorioCacheFalso(falhar_leitura=True)
+        resumo = self._sincronizar(gerente, fabrica, repositorio=repositorio)
+        self.assertEqual(
+            resumo["adicionados"], ["BBAS", "INTB", "ITUB", "PETR"]
+        )
+        self.assertEqual(fabrica.sessao.commits, 1)
+        self.assertEqual(resumo["cache_atualizado"], [])
+        self.assertEqual(len(resumo["erros"]), 4)
+        for chave in ("BBAS", "INTB", "ITUB", "PETR"):
+            self.assertTrue(
+                any(chave in erro for erro in resumo["erros"]),
+                f"sem erro registrado para {chave}",
+            )
+
+    def test_falha_na_escrita_do_cache_e_registrada_sem_derrubar(self):
+        gerente = _GerenteDriveFalso(acoes=self.arquivos_acoes)
+        fabrica = _FabricaFalsa([])
+        repositorio = _RepositorioCacheFalso(falhar_escrita=True)
+        resumo = self._sincronizar(gerente, fabrica, repositorio=repositorio)
+        self.assertEqual(
+            resumo["adicionados"], ["BBAS", "INTB", "ITUB", "PETR"]
+        )
+        self.assertEqual(fabrica.sessao.commits, 1)
+        self.assertEqual(resumo["cache_atualizado"], [])
+        self.assertEqual(len(resumo["erros"]), 4)
+
+    def test_cache_indisponivel_nao_derruba_a_sincronizacao(self):
+        gerente = _GerenteDriveFalso(acoes=self.arquivos_acoes)
+        fabrica = _FabricaFalsa([])
+        with mock.patch.object(
+            sincronizacao_logos, "_miniatura_publica", return_value=True
+        ):
+            with mock.patch.object(
+                sincronizacao_logos,
+                "RepositorioLogos",
+                side_effect=RuntimeError("banco fora do ar"),
+            ):
+                resumo = sincronizar_logos(gerente, fabrica)
+        self.assertEqual(
+            resumo["adicionados"], ["BBAS", "INTB", "ITUB", "PETR"]
+        )
+        self.assertEqual(fabrica.sessao.commits, 1)
+        self.assertEqual(resumo["cache_atualizado"], [])
+        self.assertEqual(len(resumo["erros"]), 1)
+        self.assertIn("cache de logos indisponível", resumo["erros"][0])
 
 
 class TestListarLogosPasta(unittest.TestCase):
