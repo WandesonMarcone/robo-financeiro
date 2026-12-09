@@ -28,6 +28,7 @@ Este módulo não importa nada do robô (só stdlib + PyMuPDF/PyPDF2/
 pytesseract/Pillow, com import preguiçoso) para ser testável isolado.
 """
 
+import re
 import shutil
 
 # Página com menos que isso de texto na camada vai para OCR: é página de
@@ -64,6 +65,21 @@ MARCADORES_GERENCIAL = (
 # com marcador novo, o texto pode ser só um fragmento de OCR ou uma
 # página solta — não vale trocar o guardado por ele.
 TAMANHO_MINIMO_TEXTO_RICO = 1000
+
+# Janela (em caracteres) depois de um marcador dentro da qual um número
+# conta como "valor do marcador": "WAULT 8,77 anos", "vacância 0,0%",
+# "Carrefour 41%". Palavra presente não é dado presente: no GARE11 o
+# texto antigo já tinha "wault" (só na definição do rodapé), "inquilino"
+# (só numa linha de menu) e "carrefour" (só num parágrafo descritivo),
+# sem nenhum valor junto — por isso o teste de palavra sozinha não
+# distinguia o texto novo (com a tabela) do antigo e a prova 3 manteve
+# o texto antigo mesmo com OCR em 7 páginas (run 48313303895).
+JANELA_MARCADOR_VALOR = 40
+
+# Um "valor" depois do marcador: número brasileiro com ou sem casas
+# decimais, com ou sem % ("8,77", "0,0%", "41%", "11"). Basta a presença
+# do número na janela — o valor exato é problema da extração, não daqui.
+_PADRAO_VALOR = re.compile(r"\d[\d.,]*\s*%?")
 
 JANELA_TERMOS = 600
 
@@ -268,18 +284,55 @@ def compactar_texto_gerencial(texto, limite=15000):
     return separador.join(partes)[:teto]
 
 
+def _marcador_tem_valor(texto_lower, marcador, janela=JANELA_MARCADOR_VALOR):
+    """True quando o marcador aparece seguido de um número na janela.
+
+    Procura todas as ocorrências do marcador e verifica se alguma tem um
+    número (ver ``_PADRAO_VALOR``) nos próximos ``janela`` caracteres.
+    """
+    inicio = 0
+    while True:
+        indice = texto_lower.find(marcador, inicio)
+        if indice < 0:
+            return False
+        trecho = texto_lower[
+            indice + len(marcador) : indice + len(marcador) + int(janela)
+        ]
+        if _PADRAO_VALOR.search(trecho):
+            return True
+        inicio = indice + len(marcador)
+
+
+def _marcador_com_valor_novo(novo_lower, antigo_lower):
+    """True quando algum marcador ganha valor no texto novo.
+
+    Um marcador conta quando aparece com número por perto no texto novo
+    e não aparece assim em nenhuma ocorrência no texto antigo.
+    """
+    return any(
+        _marcador_tem_valor(novo_lower, marcador)
+        and not _marcador_tem_valor(antigo_lower, marcador)
+        for marcador in MARCADORES_GERENCIAL
+    )
+
+
 def texto_mais_rico(novo, antigo, margem=1.2):
     """True quando o texto novo vale substituir o antigo guardado.
 
     Vale quando é ao menos ``margem`` vezes maior, ou quando traz um
     marcador gerencial (WAULT, vacância, inquilino, alavancagem) que o
     antigo não tinha — mesmo sendo mais curto que o antigo, desde que
-    tenha o tamanho mínimo. Caso do GARE11: o texto antigo era uma
-    sopa de números sem os inquilinos e o texto novo com OCR saiu mais
-    curto (10.507 contra 14.129 caracteres) mas com a tabela de
-    inquilinos — texto mais curto com o conteúdo que faltava vale mais
-    que sopa de números longa. Texto novo minúsculo nunca substitui o
-    guardado, mesmo com marcador: pode ser um fragmento de OCR.
+    tenha o tamanho mínimo. "Ter o marcador" aqui vale em dois sentidos:
+    a palavra aparece no novo e não no antigo, ou a palavra já existia
+    no antigo mas só no novo vem acompanhada de um valor por perto
+    ("WAULT 8,77 anos", "vacância 0,0%"). Caso do GARE11: o texto
+    antigo já tinha "wault" (só na definição do rodapé), "inquilino"
+    (só numa linha de menu) e "carrefour" (só num parágrafo descritivo),
+    sem nenhum valor junto — o texto novo com OCR saiu mais curto
+    (10.507 contra 14.129 caracteres) mas com a tabela de inquilinos, e
+    o teste de palavra sozinha não via diferença nenhuma. Texto novo
+    minúsculo nunca substitui o guardado, mesmo com marcador: pode ser
+    um fragmento de OCR.
     """
     novo_limpo = " ".join(str(novo or "").split())
     antigo_limpo = " ".join(str(antigo or "").split())
@@ -294,7 +347,7 @@ def texto_mais_rico(novo, antigo, margem=1.2):
     marcador_novo = any(
         marcador in novo_lower and marcador not in antigo_lower
         for marcador in MARCADORES_GERENCIAL
-    )
+    ) or _marcador_com_valor_novo(novo_lower, antigo_lower)
     if len(novo_limpo) > len(antigo_limpo):
         return marcador_novo
     return marcador_novo and len(novo_limpo) >= TAMANHO_MINIMO_TEXTO_RICO
