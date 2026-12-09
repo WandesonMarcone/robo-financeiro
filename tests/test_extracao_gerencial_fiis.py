@@ -20,6 +20,7 @@ from services.extracao_gerencial_fiis import (
     STATUS_CONCORDANTE,
     STATUS_DIVERGENTE,
     STATUS_FUNDO_PAPEL,
+    TEMPERATURA_EXTRACAO,
     aplicar_aviso_fundo_papel,
     aplicar_extracao_planilha,
     comparar_alavancagem,
@@ -30,6 +31,7 @@ from services.extracao_gerencial_fiis import (
     formatar_para_planilha,
     ja_tem_extracao,
     montar_prompt_alavancagem,
+    montar_prompt_extracao,
     nome_canonico_inquilino,
     normalizar_nome_inquilino,
     processar_extracao_gerencial,
@@ -68,6 +70,16 @@ TEXTO_TRXF11 = (
     "Relatório Gerencial TRXF11 outubro de 2026. WALT de 11,01 anos. "
     "Alavancagem líquida de 19,19% do patrimônio líquido. "
     "Vacância física de 0,5% e vacância financeira de 0,3%."
+)
+# WALT declarado em meses (caso real do teste de 07/12/2026: uma passada
+# achava o WALT e a outra não). 53 meses = 4,42 anos.
+TEXTO_GGRC11_MESES = (
+    "Relatório de Gestão GGRC11 outubro de 2026. Prazo médio ponderado "
+    "dos contratos de 53 meses. O fundo possui 18 imóveis logísticos."
+)
+TEXTO_WALT_ANOS_MESES = (
+    "Relatório Gerencial LVBI11 outubro de 2026. Prazo médio de 4 anos "
+    "e 6 meses. O fundo possui 10 imóveis logísticos."
 )
 
 
@@ -902,6 +914,180 @@ class TestNeon(unittest.TestCase):
         self.assertEqual(linhas[0][2], "10%")
         self.assertIsNone(linhas[1][1])  # WALT de papel continua null
         self.assertEqual(linhas[1][2], "15,2%")
+
+
+class TestEstabilidadeExtracao(unittest.TestCase):
+    """Item 3: as 3 divergências do teste de 07/12/2026 (GGRC11, TRXF11,
+    GARE11) vieram de instabilidade da extração, não de normalização.
+
+    - GGRC11: WALT 4,47 vs vazio (uma passada não achou o WALT).
+    - TRXF11: WALT 11,01 vs vazio + inquilinos lidos de gráficos.
+    - GARE11: fundo de tijolo classificado como papel numa passada.
+    """
+
+    def test_prompt_guia_busca_do_walt_e_conversao_de_meses(self):
+        prompt = montar_prompt_extracao("GGRC11", TEXTO_GGRC11_MESES)
+        for trecho in (
+            "WAULT",
+            "WALE",
+            "prazo médio (ponderado) dos contratos",
+            "53 meses",
+            "divida por 12",
+            "4,42 anos",
+            "não calcule a média por conta própria",
+        ):
+            with self.subTest(trecho=trecho):
+                self.assertIn(trecho, prompt)
+
+    def test_prompt_so_aceita_inquilinos_de_lista_textual(self):
+        prompt = montar_prompt_extracao("TRXF11", TEXTO_TRXF11)
+        self.assertIn("lista TEXTUAL de locatários", prompt)
+        self.assertIn("NÃO entram na lista", prompt)
+        self.assertIn("gráfico", prompt)
+
+    def test_prompt_traz_criterio_explicito_de_fundo_papel(self):
+        prompt = montar_prompt_extracao("GARE11", TEXTO_GARE11)
+        self.assertIn("fundo_papel = true SOMENTE", prompt)
+        self.assertIn("imóveis próprios", prompt)
+        self.assertIn("Em dúvida,", prompt)
+        self.assertIn("fundo_papel = false", prompt)
+
+    def test_extracao_dupla_usa_temperatura_zero(self):
+        self.assertEqual(TEMPERATURA_EXTRACAO, 0.0)
+        payload = _json_ia(
+            walt_anos=4.47,
+            evidencias=[{"campo": "walt_anos", "trecho": "WAULT 4,47 anos"}],
+        )
+        with mock.patch(
+            "modules.module_ia.analisar_fatos_com_dupla_ia", _dupla_igual(payload)
+        ) as dupla:
+            dados, metadados = extrair_dados_gerencial_dupla(TEXTO_GGRC11, "GGRC11")
+        self.assertEqual(metadados["status"], STATUS_CONCORDANTE)
+        dupla.assert_called_once()
+        self.assertEqual(dupla.call_args.kwargs["temperature"], 0.0)
+
+    def test_alavancagem_dupla_usa_temperatura_zero(self):
+        payload = _json_alavancagem(
+            alavancagem_pct=15.2,
+            evidencias=[{"campo": "alavancagem_pct", "trecho": "Alavancagem de 15,2% do patrimônio líquido"}],
+        )
+        with mock.patch(
+            "modules.module_ia.analisar_fatos_com_dupla_ia", _dupla_reduzida(payload)
+        ) as dupla:
+            dados, metadados = extrair_alavancagem_dupla(
+                TEXTO_MXRF11_ALAVANCAGEM, "MXRF11"
+            )
+        self.assertEqual(metadados["status"], STATUS_CONCORDANTE)
+        dupla.assert_called_once()
+        self.assertEqual(dupla.call_args.kwargs["temperature"], 0.0)
+
+    def test_extracao_unica_tambem_usa_temperatura_zero(self):
+        from services.extracao_gerencial_fiis import extrair_dados_gerencial
+
+        payload = _json_ia(
+            walt_anos=4.47,
+            evidencias=[{"campo": "walt_anos", "trecho": "WAULT 4,47 anos"}],
+        )
+        with mock.patch(
+            "modules.module_ia.analisar_fatos_com_ia",
+            mock.Mock(return_value=payload),
+        ) as unica:
+            dados = extrair_dados_gerencial(TEXTO_GGRC11, "GGRC11")
+        self.assertEqual(dados["walt_anos"], 4.47)
+        unica.assert_called_once()
+        self.assertEqual(unica.call_args.kwargs["temperature"], 0.0)
+
+    def test_dupla_ia_repassa_temperatura_as_duas_passadas(self):
+        from modules.module_ia import analisar_fatos_com_dupla_ia
+
+        respostas = [("{}", "groq", "m1"), ("{}", "openrouter", "m2")]
+        with mock.patch(
+            "modules.module_ia.analisar_fatos_com_ia",
+            mock.Mock(side_effect=respostas),
+        ) as unica:
+            primeira, segunda = analisar_fatos_com_dupla_ia(
+                "prompt", temperature=0.0
+            )
+        self.assertEqual(primeira, ("{}", "groq", "m1"))
+        self.assertEqual(segunda, ("{}", "openrouter", "m2"))
+        self.assertEqual(unica.call_count, 2)
+        for chamada in unica.call_args_list:
+            self.assertEqual(chamada.kwargs["temperature"], 0.0)
+
+    def test_dupla_ia_mantem_temperatura_padrao_quando_nao_informada(self):
+        from modules.module_ia import analisar_fatos_com_dupla_ia
+
+        respostas = [("{}", "groq", "m1"), ("{}", "openrouter", "m2")]
+        with mock.patch(
+            "modules.module_ia.analisar_fatos_com_ia",
+            mock.Mock(side_effect=respostas),
+        ) as unica:
+            analisar_fatos_com_dupla_ia("prompt")
+        self.assertEqual(unica.call_count, 2)
+        for chamada in unica.call_args_list:
+            self.assertEqual(chamada.kwargs["temperature"], 0.1)
+
+    def test_walt_em_meses_com_evidencia_e_aceito(self):
+        bruto = json.loads(_json_ia(
+            walt_anos=4.42,
+            evidencias=[{"campo": "walt_anos", "trecho": "Prazo médio ponderado dos contratos de 53 meses"}],
+        ))
+        dados, problemas = validar_extracao(bruto, TEXTO_GGRC11_MESES)
+        self.assertEqual(dados["walt_anos"], 4.42)
+        self.assertEqual(problemas, [])
+
+    def test_walt_anos_e_meses_com_evidencia_e_aceito(self):
+        bruto = json.loads(_json_ia(
+            walt_anos=4.5,
+            evidencias=[{"campo": "walt_anos", "trecho": "Prazo médio de 4 anos e 6 meses"}],
+        ))
+        dados, problemas = validar_extracao(bruto, TEXTO_WALT_ANOS_MESES)
+        self.assertEqual(dados["walt_anos"], 4.5)
+        self.assertEqual(problemas, [])
+
+    def test_walt_em_meses_incompativel_e_descartado(self):
+        bruto = json.loads(_json_ia(
+            walt_anos=4.42,
+            evidencias=[{"campo": "walt_anos", "trecho": "Prazo médio de 40 meses"}],
+        ))
+        dados, problemas = validar_extracao(
+            bruto, TEXTO_GGRC11_MESES + " Prazo médio de 40 meses."
+        )
+        self.assertIsNone(dados["walt_anos"])
+        self.assertTrue(any("walt_anos" in p for p in problemas))
+
+    def test_prazo_carteira_cri_em_meses_com_evidencia_e_aceito(self):
+        texto = (
+            "Relatório Gerencial MXRF11 outubro de 2026. Fundo imobiliário de papel: "
+            "Prazo médio da carteira de CRIs de 46 meses. "
+            "Não há imóveis para locação nem inquilinos diretos."
+        )
+        bruto = json.loads(_json_ia(
+            fundo_papel=True,
+            prazo_medio_carteira_cri_anos=3.8,
+            evidencias=[{"campo": "prazo_medio_carteira_cri_anos", "trecho": "Prazo médio da carteira de CRIs de 46 meses"}],
+        ))
+        dados, problemas = validar_extracao(bruto, texto)
+        self.assertEqual(dados["prazo_medio_carteira_cri_anos"], 3.8)
+        self.assertEqual(problemas, [])
+
+    def test_fluxo_completo_walt_em_meses_concorda(self):
+        # Regressão do caso GGRC11 do teste de 07/12/2026: o WALT estava
+        # no gerencial em meses e uma das passadas não o achava. Com a
+        # regra de conversão no prompt, o valor convertido sobrevive à
+        # validação e a dupla checagem concorda.
+        payload = _json_ia(
+            walt_anos=4.42,
+            evidencias=[{"campo": "walt_anos", "trecho": "Prazo médio ponderado dos contratos de 53 meses"}],
+        )
+        with mock.patch(
+            "modules.module_ia.analisar_fatos_com_dupla_ia", _dupla_igual(payload)
+        ):
+            dados, metadados = extrair_dados_gerencial_dupla(
+                TEXTO_GGRC11_MESES, "GGRC11"
+            )
+        self.assertEqual(metadados["status"], STATUS_CONCORDANTE)
+        self.assertEqual(dados["walt_anos"], 4.42)
 
 
 if __name__ == "__main__":
