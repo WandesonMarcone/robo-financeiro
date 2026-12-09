@@ -1,0 +1,288 @@
+"""Extração de texto de PDFs de gerenciais com OCR híbrido (item 75).
+
+Problema (verificado no Neon em 09/12/2026, doc GARE11 id_b3 1397612):
+o gerencial de out/2026 TEM os dados — WALT 8,77 anos, vacância 0,0%,
+11 inquilinos numa tabela e alavancagem — mas o ``texto_extraido``
+guardado tem só 14.129 caracteres. A página de visão geral saiu como
+sopa de números sem rótulo (o 8,77 está lá, sem nada dizendo que é o
+WAULT) e as páginas da tabela de inquilinos não vieram (CARREFOUR e
+AIR LIQUIDE não aparecem no texto). A IA, corretamente, se recusou a
+adivinhar — o nulo foi honesto, mas o dado existe no PDF.
+
+Causa: a extração atual lê só a camada de texto do PDF (PyPDF2/fitz).
+Páginas que são imagem não têm camada de texto e são ignoradas; e a
+compactação antiga guardava só início + fim + janela de rendimento,
+cortando o meio do documento — justo onde ficam portfólio/inquilinos.
+
+Solução híbrida, sem mudar os prompts da extração nem a regra de não
+inventar dados:
+1. Camada de texto primeiro (PyMuPDF), página por página.
+2. Páginas com pouco ou nenhum texto vão para OCR (Tesseract, ``por``).
+   Sem o binário do Tesseract, o caminho degrada para só a camada de
+   texto — nunca derruba o processamento do documento.
+3. Compactação com janelas ancoradas em palavras-chave (WAULT, vacância,
+   inquilinos, alavancagem, rendimento) dentro do mesmo teto de
+   caracteres, para o meio do documento não ser cortado.
+
+Este módulo não importa nada do robô (só stdlib + PyMuPDF/PyPDF2/
+pytesseract/Pillow, com import preguiçoso) para ser testável isolado.
+"""
+
+import shutil
+
+# Página com menos que isso de texto na camada vai para OCR: é página de
+# imagem (tabela/foto) ou página quase vazia.
+LIMIAR_TEXTO_PAGINA_OCR = 120
+DPI_OCR = 200
+IDIOMA_OCR = "por"
+
+# Grupos de termos que ancoram as janelas da compactação. A ordem é a
+# ordem de prioridade quando o orçamento de caracteres aperta.
+GRUPOS_TERMOS_GERENCIAL = (
+    ("wault", ("wault", "walt", "prazo médio", "prazo dos contratos")),
+    ("vacancia", ("vacância", "vacancia")),
+    ("inquilinos", ("inquilino", "locatário", "locatario")),
+    ("alavancagem", ("alavancagem", "obrigações financeiras", "endividamento")),
+    ("rendimento", ("dividend", "rendimento", "dividend yield")),
+)
+
+# Marcadores usados para decidir se um texto novo é "mais rico" que o
+# antigo na re-extração de documentos já guardados.
+MARCADORES_GERENCIAL = (
+    "wault",
+    "walt",
+    "vacância",
+    "vacancia",
+    "inquilino",
+    "locatário",
+    "locatario",
+    "alavancagem",
+)
+
+JANELA_TERMOS = 600
+
+_cache_ocr_disponivel = None
+
+
+def ocr_disponivel():
+    """True quando o Tesseract está instalado e o pytesseract importa."""
+    global _cache_ocr_disponivel
+    if _cache_ocr_disponivel is None:
+        tem_binario = shutil.which("tesseract") is not None
+        try:
+            import pytesseract  # noqa: F401
+
+            tem_biblioteca = True
+        except Exception:
+            tem_biblioteca = False
+        _cache_ocr_disponivel = bool(tem_binario and tem_biblioteca)
+    return _cache_ocr_disponivel
+
+
+def extrair_texto_pagina_ocr(documento, indice, dpi=DPI_OCR, idioma=IDIOMA_OCR):
+    """OCR de uma página (PyMuPDF -> imagem -> Tesseract). Nunca levanta."""
+    try:
+        import io
+
+        import pytesseract
+        from PIL import Image
+
+        pagina = documento.load_page(indice)
+        pixmap = pagina.get_pixmap(dpi=int(dpi))
+        imagem = Image.open(io.BytesIO(pixmap.tobytes("png")))
+        return (pytesseract.image_to_string(imagem, lang=idioma) or "").strip()
+    except Exception:
+        return ""
+
+
+def _extrair_com_fitz(pdf_bytes, max_paginas, limite_chars, usar_ocr, ocr_por_pagina):
+    import fitz
+
+    documento = fitz.open(stream=pdf_bytes, filetype="pdf")
+    # Com o gancho de teste informado, o OCR é considerado disponível:
+    # o fake FAZ o papel do Tesseract (no CI não há o binário instalado).
+    ocr_ok = True if ocr_por_pagina is not None else (ocr_disponivel() if usar_ocr else False)
+    estatisticas = {
+        "paginas": len(documento),
+        "paginas_com_texto": 0,
+        "paginas_ocr": 0,
+        "ocr_disponivel": ocr_ok,
+    }
+    try:
+        partes = []
+        tamanho = 0
+        teto = min(len(documento), max(1, int(max_paginas or 1)))
+        for indice in range(teto):
+            trecho = (documento.load_page(indice).get_text("text") or "").strip()
+            if len(trecho) < LIMIAR_TEXTO_PAGINA_OCR and usar_ocr and ocr_ok:
+                # Página de imagem (ou quase vazia): a camada de texto não
+                # basta; o OCR lê o que está desenhado na página.
+                if ocr_por_pagina is not None:
+                    texto_ocr = (ocr_por_pagina(documento, indice) or "").strip()
+                else:
+                    texto_ocr = extrair_texto_pagina_ocr(documento, indice)
+                if len(texto_ocr) > len(trecho):
+                    trecho = texto_ocr
+                    estatisticas["paginas_ocr"] += 1
+            if not trecho:
+                continue
+            estatisticas["paginas_com_texto"] += 1
+            partes.append(trecho)
+            tamanho += len(trecho)
+            if tamanho >= int(limite_chars):
+                break
+        return "\n".join(partes), estatisticas
+    finally:
+        documento.close()
+
+
+def _extrair_com_pypdf2(pdf_bytes, max_paginas, limite_chars):
+    import io
+
+    import PyPDF2
+
+    reader = PyPDF2.PdfReader(io.BytesIO(pdf_bytes))
+    estatisticas = {
+        "paginas": len(reader.pages),
+        "paginas_com_texto": 0,
+        "paginas_ocr": 0,
+        "ocr_disponivel": False,
+    }
+    partes = []
+    tamanho = 0
+    teto = min(len(reader.pages), max(1, int(max_paginas or 1)))
+    for indice in range(teto):
+        trecho = (reader.pages[indice].extract_text() or "").strip()
+        if not trecho:
+            continue
+        estatisticas["paginas_com_texto"] += 1
+        partes.append(trecho)
+        tamanho += len(trecho)
+        if tamanho >= int(limite_chars):
+            break
+    return "\n".join(partes), estatisticas
+
+
+def extrair_texto_pdf_completo(
+    pdf_bytes,
+    max_paginas=80,
+    limite_chars=400_000,
+    usar_ocr=True,
+    ocr_por_pagina=None,
+):
+    """Texto completo do PDF, com OCR nas páginas de imagem.
+
+    Devolve ``(texto, estatisticas)``. ``ocr_por_pagina`` é um gancho de
+    teste: quando informado, é chamado no lugar do Tesseract real.
+    Nunca levanta exceção: PDF inválido ou falha total devolve "".
+    """
+    estatisticas_vazias = {
+        "paginas": 0,
+        "paginas_com_texto": 0,
+        "paginas_ocr": 0,
+        "ocr_disponivel": False,
+    }
+    if not pdf_bytes:
+        return "", dict(estatisticas_vazias)
+    try:
+        return _extrair_com_fitz(
+            pdf_bytes, max_paginas, limite_chars, usar_ocr, ocr_por_pagina
+        )
+    except Exception:
+        pass
+    try:
+        return _extrair_com_pypdf2(pdf_bytes, max_paginas, limite_chars)
+    except Exception:
+        return "", dict(estatisticas_vazias)
+
+
+def trechos_palavras_chave(texto, grupos=GRUPOS_TERMOS_GERENCIAL, janela=JANELA_TERMOS):
+    """Janelas do texto em torno da primeira ocorrência de cada grupo.
+
+    Devolve ``[(rotulo, trecho), ...]`` na ordem em que os grupos aparecem
+    no documento. Grupos sem ocorrência são ignorados.
+    """
+    bruto = str(texto or "")
+    if not bruto:
+        return []
+    lower = bruto.lower()
+    achados = []
+    for rotulo, termos in grupos:
+        melhor = -1
+        for termo in termos:
+            indice = lower.find(str(termo).lower())
+            if indice >= 0 and (melhor < 0 or indice < melhor):
+                melhor = indice
+        if melhor < 0:
+            continue
+        inicio = max(0, melhor - 80)
+        fim = min(len(bruto), melhor + int(janela))
+        trecho = " ".join(bruto[inicio:fim].split())
+        if trecho:
+            achados.append((melhor, rotulo, trecho))
+    achados.sort(key=lambda item: item[0])
+    return [(rotulo, trecho) for _pos, rotulo, trecho in achados]
+
+
+def compactar_texto_gerencial(texto, limite=15000):
+    """Compacta o texto do gerencial no teto, sem cortar o meio.
+
+    Guarda início (35%) + fim (35%) + janelas ancoradas em palavras-chave
+    (30%): WAULT, vacância, inquilinos, alavancagem, rendimento. Texto
+    curto passa intacto; texto cortado carrega o marcador "[...]".
+    """
+    bruto = " ".join(str(texto or "").split())
+    if not bruto:
+        return ""
+    if len(bruto) <= int(limite):
+        return bruto
+    teto = int(limite)
+    cabeca_chars = int(teto * 0.35)
+    cauda_chars = int(teto * 0.35)
+    inicio = bruto[:cabeca_chars].rstrip()
+    fim = bruto[-cauda_chars:].lstrip()
+    janelas = []
+    for _rotulo, trecho in trechos_palavras_chave(bruto):
+        nucleo = trecho[:60]
+        if not nucleo:
+            continue
+        if nucleo in inicio or nucleo in fim:
+            continue
+        if any(nucleo in existente for existente in janelas):
+            continue
+        janelas.append(trecho)
+    separador = "\n\n[...]\n\n"
+    orcamento_janelas = max(0, teto - len(inicio) - len(fim) - len(separador) * 2)
+    if janelas:
+        teto_janela = max(200, orcamento_janelas // len(janelas))
+        janelas = [trecho[:teto_janela].rstrip() for trecho in janelas]
+        partes = [inicio] + janelas + [fim]
+    else:
+        partes = [inicio, fim]
+    return separador.join(partes)[:teto]
+
+
+def texto_mais_rico(novo, antigo, margem=1.2):
+    """True quando o texto novo vale substituir o antigo guardado.
+
+    Vale quando é ao menos ``margem`` vezes maior, ou quando é maior e
+    traz um marcador gerencial (WAULT, vacância, inquilino, alavancagem)
+    que o antigo não tinha — caso do GARE11, cujo texto antigo era uma
+    sopa de números sem os inquilinos.
+    """
+    novo_limpo = " ".join(str(novo or "").split())
+    antigo_limpo = " ".join(str(antigo or "").split())
+    if not novo_limpo:
+        return False
+    if not antigo_limpo:
+        return True
+    if len(novo_limpo) >= len(antigo_limpo) * float(margem):
+        return True
+    if len(novo_limpo) > len(antigo_limpo):
+        novo_lower = novo_limpo.lower()
+        antigo_lower = antigo_limpo.lower()
+        return any(
+            marcador in novo_lower and marcador not in antigo_lower
+            for marcador in MARCADORES_GERENCIAL
+        )
+    return False
