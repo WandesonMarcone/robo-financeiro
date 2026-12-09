@@ -11,7 +11,14 @@ Este serviço espelha a pasta no catálogo: arquivos novos entram, arquivos
 removidos do Drive saem do catálogo. Não busca no Logo.dev — isso continua
 sendo papel do endpoint (``services/logo_service.resolver_logo_raiz``).
 A chave do catálogo é a RAIZ B3 da empresa para ações (PETR3/PETR4 -> PETR)
-e o ticker cheio para FIIs, igual ao desenho do item 74.
+e o ticker cheio para FIIs, ETFs e BDRs, igual ao desenho do item 74 e à
+chave que a carteira usa (``raizLogo`` do frontend: só ação usa a raiz).
+
+ETFs e BDRs vivem em subpastas próprias (``ETFs`` e ``BDRs``), criadas sob
+demanda pelo backfill de logos. Uma subpasta nova que ainda não existe
+não é erro: significa "ainda não há logos dessa classe" e a sincronização
+a trata como vazia. Ações e FIIs continuam obrigatórias — a ausência
+delas aborta a sincronização, como antes.
 
 Só o catálogo não basta para a logo aparecer: a carteira lê a VIEW
 ``carteira_api.logos``, que nasce de ``cache_logos_telegram`` (o catálogo
@@ -28,7 +35,7 @@ Regras de segurança:
   aborta a sincronização inteira, sem escrever nada — uma lista vazia por
   erro nunca pode ser confundida com "a pasta esvaziou" e apagar o catálogo;
 * linhas antigas por ticker (ex.: PETR4) não são tocadas: só saem as linhas
-  cujo ``drive_file_id`` não existe mais em nenhuma das duas pastas;
+  cujo ``drive_file_id`` não existe mais em nenhuma das pastas;
 * o catálogo é escrito numa única transação (upserts + remoções) — erro no
   banco desfaz tudo. O cache do Telegram é atualizado DEPOIS, num passo
   best-effort: cada registro é um commit próprio e uma falha ali não
@@ -362,12 +369,28 @@ def _sincronizar_cache_logos(session_factory, observado, para_remover,
     return cache_atualizado, cache_limpo, erros
 
 
-def sincronizar_logos(gerente_drive, session_factory, dry_run=False):
-    """Sincroniza as pastas Ações e FIIs com o catálogo. Devolve o resumo.
+def _listar_pasta_opcional(gerente_drive, tipo):
+    """Lista uma subpasta nova (ETFs/BDRs); pasta ausente = vazia.
 
-    Em ``dry_run`` nada é escrito: o resumo mostra o que mudaria.
-    Levanta ``SincronizacaoLogosError`` em falha de listagem ou de banco —
-    nesse caso nada foi escrito.
+    As pastas ETFs e BDRs só passam a existir quando o backfill grava a
+    primeira logo da classe. A ausência delas significa "ainda não há logos
+    dessa classe", não um erro — diferente de Ações/FIIs, que precisam
+    existir (a ausência delas aborta a sincronização). Qualquer outro erro
+    de listagem continua abortando: só ``ValueError`` ("subpasta não
+    encontrada") vira lista vazia.
+    """
+    try:
+        return gerente_drive.listar_logos_pasta(tipo)
+    except ValueError:
+        return []
+
+
+def sincronizar_logos(gerente_drive, session_factory, dry_run=False):
+    """Sincroniza as pastas Ações, FIIs, ETFs e BDRs com o catálogo.
+
+    Devolve o resumo. Em ``dry_run`` nada é escrito: o resumo mostra o que
+    mudaria. Levanta ``SincronizacaoLogosError`` em falha de listagem ou
+    de banco — nesse caso nada foi escrito.
     """
     try:
         arquivos_acoes = gerente_drive.listar_logos_pasta("acao")
@@ -376,12 +399,23 @@ def sincronizar_logos(gerente_drive, session_factory, dry_run=False):
         raise SincronizacaoLogosError(
             f"falha ao listar pastas de logos no Drive: {exc}"
         ) from exc
+    arquivos_etfs = _listar_pasta_opcional(gerente_drive, "etf")
+    arquivos_bdrs = _listar_pasta_opcional(gerente_drive, "bdr")
 
     mapa_acoes, colisoes_acoes = mapear_arquivos(arquivos_acoes, eh_fii=False)
     mapa_fiis, colisoes_fiis = mapear_arquivos(arquivos_fiis, eh_fii=True)
+    mapa_etfs, colisoes_etfs = mapear_arquivos(arquivos_etfs, eh_fii=True)
+    mapa_bdrs, colisoes_bdrs = mapear_arquivos(arquivos_bdrs, eh_fii=True)
     mapa = dict(mapa_acoes)
     mapa.update(mapa_fiis)
-    colisoes = list(colisoes_acoes) + list(colisoes_fiis)
+    mapa.update(mapa_etfs)
+    mapa.update(mapa_bdrs)
+    colisoes = (
+        list(colisoes_acoes)
+        + list(colisoes_fiis)
+        + list(colisoes_etfs)
+        + list(colisoes_bdrs)
+    )
 
     observado = {}
     for chave in sorted(mapa):
