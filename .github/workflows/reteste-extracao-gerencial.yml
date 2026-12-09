@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       ticker:
-        description: Ticker do FII (ex.: GGRC11)
+        description: "Ticker do FII (ex.: GGRC11)"
         required: true
         type: string
 
@@ -43,9 +43,9 @@ jobs:
 
       - name: Reteste extração gerencial
         env:
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          DATABASE_URL: <redacted>
+          GROQ_API_KEY: <redacted>
+          GEMINI_API_KEY: <redacted>
+          OPENROUTER_API_KEY: <redacted>
+          OPENAI_API_KEY: <redacted>
         run: python -m scripts.extrair_gerencial_fiis --ticker "${{ inputs.ticker }}" --limite 1
