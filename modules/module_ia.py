@@ -170,6 +170,7 @@ def analisar_fatos_com_ia(
     falhar_se_indisponivel=False,
     provedores_excluidos=None,
     retornar_metadados=False,
+    temperature=0.1,
 ) -> str:
     """Executa a cadeia de provedores usando apenas modelos ativos."""
     clientes = _clientes_configurados()
@@ -193,7 +194,7 @@ def analisar_fatos_com_ia(
                     {"role": "user", "content": prompt},
                 ],
                 "model": modelo,
-                "temperature": 0.1,
+                "temperature": temperature,
             }
             if response_format is not None:
                 argumentos["response_format"] = response_format
@@ -217,6 +218,7 @@ def analisar_fatos_com_dupla_ia(
     prompt: str,
     system_prompt: str = "Você é um analista financeiro institucional sênior.",
     response_format=None,
+    temperature=0.1,
 ):
     """Executa duas opiniões independentes e informa os provedores usados.
 
@@ -230,6 +232,7 @@ def analisar_fatos_com_dupla_ia(
         response_format=response_format,
         falhar_se_indisponivel=True,
         retornar_metadados=True,
+        temperature=temperature,
     )
     _, provedor_1, _modelo_1 = primeira
     segunda = analisar_fatos_com_ia(
@@ -239,6 +242,7 @@ def analisar_fatos_com_dupla_ia(
         falhar_se_indisponivel=True,
         provedores_excluidos={provedor_1},
         retornar_metadados=True,
+        temperature=temperature,
     )
     return primeira, segunda
 
