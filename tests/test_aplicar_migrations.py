@@ -158,7 +158,8 @@ class VersaoTest(unittest.TestCase):
                          "0032_carteira_gerenciais_fiis",
                          "0032_mercado_amplo_eod",
                          "0036_url_origem_documentos",
-                         "0037_retry_erros_documentos"):
+                         "0037_retry_erros_documentos",
+                         "0038_cnpj_ativos_cadastro"):
             self.assertIn(esperada, versoes)
 
 
@@ -397,5 +398,84 @@ class RunnerPostgresTest(unittest.TestCase):
             tmp.cleanup()
 
 
+@unittest.skipUnless(TEST_POSTGRES_URL, "sem Postgres (TEST_POSTGRES_URL ausente)")
+class BackfillCnpjAtivosPostgresTest(unittest.TestCase):
+    """Aplica a migration real 0038 num Postgres de teste com dados de exemplo.
+
+    Cobre o backfill do CNPJ em ``ativos`` (item 44): ON/PN da mesma
+    emissora, marcador PENDENTE-RENT4 que não pode ser resolvido, CNPJ
+    real divergente que não pode ser sobrescrito e idempotência.
+    """
+
+    def setUp(self):
+        self.engine = create_engine(TEST_POSTGRES_URL)
+        with self.engine.begin() as conn:
+            conn.execute(text("DROP TABLE IF EXISTS schema_migrations CASCADE"))
+            conn.execute(text("DROP TABLE IF EXISTS ativos CASCADE"))
+            conn.execute(text("DROP TABLE IF EXISTS cadastro_cnpj_acoes CASCADE"))
+            conn.execute(text("DROP TABLE IF EXISTS cadastro_cnpj_fiis CASCADE"))
+            conn.execute(text(
+                "CREATE TABLE ativos (id SERIAL PRIMARY KEY, ticker TEXT UNIQUE,"
+                " cnpj TEXT UNIQUE, tipo TEXT)"))
+            conn.execute(text(
+                "CREATE TABLE cadastro_cnpj_acoes (ticker TEXT PRIMARY KEY,"
+                " cnpj TEXT NOT NULL)"))
+            conn.execute(text(
+                "CREATE TABLE cadastro_cnpj_fiis (ticker TEXT PRIMARY KEY,"
+                " cnpj TEXT NOT NULL)"))
+            conn.execute(text(
+                "INSERT INTO ativos (ticker, cnpj, tipo) VALUES"
+                " ('PETR3', NULL, 'ACAO'), ('PETR4', NULL, 'ACAO'),"
+                " ('VALE3', NULL, 'ACAO'),"
+                " ('RENT3', '16.670.085/0001-55', 'ACAO'),"
+                " ('RENT4', 'PENDENTE-RENT4', 'ACAO'),"
+                " ('KNCR11', NULL, 'FII'), ('HSRE11', NULL, 'FII'),"
+                " ('DIVER3', '11.111.111/0001-11', 'ACAO'),"
+                " ('SEMCD3', NULL, 'ACAO')"))
+            conn.execute(text(
+                "INSERT INTO cadastro_cnpj_acoes (ticker, cnpj) VALUES"
+                " ('PETR3', '33000167000101'), ('PETR4', '33000167000101'),"
+                " ('VALE3', '33592510000154'),"
+                " ('RENT3', '16670085000155'), ('RENT4', '16670085000155'),"
+                " ('DIVER3', '22222222000122')"))
+            conn.execute(text(
+                "INSERT INTO cadastro_cnpj_fiis (ticker, cnpj) VALUES"
+                " ('KNCR11', '16706958000132'), ('HSRE11', '12345678000199')"))
+
+    def tearDown(self):
+        self.engine.dispose()
+
+    def _cnpjs(self):
+        with self.engine.connect() as conn:
+            return dict(conn.execute(
+                text("SELECT ticker, cnpj FROM ativos")).all())
+
+    def test_backfill_preenche_nulos_respeitando_unicidade(self):
+        sql = (DIRETORIO_REAL / "0038_cnpj_ativos_cadastro.sql").read_text(
+            encoding="utf-8")
+        aplicar_migration(self.engine, "0038_cnpj_ativos_cadastro", sql)
+        linhas = self._cnpjs()
+        # ON/PN: só o primeiro em ordem alfabética recebe o CNPJ.
+        self.assertEqual(linhas["PETR3"], "33000167000101")
+        self.assertIsNone(linhas["PETR4"])
+        self.assertEqual(linhas["VALE3"], "33592510000154")
+        self.assertEqual(linhas["KNCR11"], "16706958000132")
+        self.assertEqual(linhas["HSRE11"], "12345678000199")
+        # RENT4 fica com o marcador de propósito: RENT3 já guarda o CNPJ
+        # da Localiza (mesmo em formato com pontuação) — decisão da 0020.
+        self.assertEqual(linhas["RENT4"], "PENDENTE-RENT4")
+        self.assertEqual(linhas["RENT3"], "16.670.085/0001-55")
+        # CNPJ real divergente não é sobrescrito; sem cadastro, segue NULL.
+        self.assertEqual(linhas["DIVER3"], "11.111.111/0001-11")
+        self.assertIsNone(linhas["SEMCD3"])
+        self.assertIn("0038_cnpj_ativos_cadastro",
+                      listar_aplicadas(self.engine))
+        # Segunda execução: idempotente, nada muda.
+        with self.engine.begin() as conn:
+            conn.exec_driver_sql(sql)
+        self.assertEqual(self._cnpjs(), linhas)
+
+
 if __name__ == "__main__":
     unittest.main()
+
