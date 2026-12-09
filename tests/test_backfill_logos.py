@@ -182,17 +182,16 @@ def _tabelas_padrao(**extras):
 
 
 class TestResolverToken(unittest.TestCase):
-    def test_neon_tem_prioridade_sobre_o_ambiente(self):
+    def test_ambiente_tem_prioridade_sobre_o_neon(self):
         fabrica = _FabricaFalsa(_tabelas_padrao())
         with mock.patch.dict("os.environ", {"LOGO_DEV_TOKEN": "pk_ambiente"}):
-            self.assertEqual(resolver_token(fabrica), "pk_teste")
-
-    def test_ambiente_como_fallback(self):
-        tabelas = _tabelas_padrao()
-        tabelas["cache_logos_telegram"] = []
-        fabrica = _FabricaFalsa(tabelas)
-        with mock.patch.dict("os.environ", {"LOGO_DEV_TOKEN": "pk_ambiente"}):
             self.assertEqual(resolver_token(fabrica), "pk_ambiente")
+
+    def test_neon_como_fallback(self):
+        tabelas = _tabelas_padrao()
+        fabrica = _FabricaFalsa(tabelas)
+        with mock.patch.dict("os.environ", {}, clear=True):
+            self.assertEqual(resolver_token(fabrica), "pk_teste")
 
     def test_sem_neon_nem_ambiente(self):
         tabelas = _tabelas_padrao()
