@@ -25,15 +25,15 @@ exceções que SÃO do robô e estão no ledger: as views
 
 ## Estado atual
 
-Após o backfill de 08/12/2026, o ledger tem **39 linhas**: a linha antiga
+Após o backfill de 08/12/2026, o ledger tem **40 linhas**: a linha antiga
 `5b_snapshots_mercado` (de 20/08/2026, do esquema de nomes anterior às
 migrations numeradas) + 37 migrations verificadas uma a uma contra o
-banco real (0001–0035, incluindo as 8 dos números duplicados) + a 0036,
-aplicada em 08/12/2026 (ver abaixo). O diretório `migrations/versions/`
-tem **33 arquivos** — a 0011 foi removida do repo em 08/12/2026 (ver
-abaixo) e as 0001–0006 não têm arquivo. A 0037
-(`0037_retry_erros_documentos`) foi criada em 08/12/2026 e está
-**pendente** de aplicação (ver seção 0037 abaixo).
+banco real (0001–0035, incluindo as 8 dos números duplicados) + a 0036
+e a 0037, aplicadas em 08/12/2026 (ver abaixo). O diretório
+`migrations/versions/` tem **34 arquivos** — a 0011 foi removida do repo
+em 08/12/2026 (ver abaixo) e as 0001–0006 não têm arquivo. A 0038
+(`0038_cnpj_ativos_cadastro`) foi criada em 08/12/2026 e está
+**pendente** de aplicação (ver seção 0038 abaixo).
 
 **Atenção às datas:** a `aplicada_em` das 37 linhas do backfill é a data
 do backfill (08/12/2026), **não** a data real em que cada migration foi
@@ -100,20 +100,33 @@ apagadas por esta migration. **Aplicada em 08/12/2026** (coluna criada,
 36 documentos com o link original recuperado, índice criado, ledger com
 39 linhas); o `--check` fica verde para a 0036.
 
-### 0037 — retry de erros de documento (pendente de aplicação)
+### 0037 — retry de erros de documento (aplicada em 08/12/2026)
 
 A rotina de pendentes só seleciona PENDENTE/PENDENTE_ACAO: quem cai em
 ERRO_DOWNLOAD/ERRO_DRIVE virava estado final e nenhum job voltava a
 tentar (item 11 do espaço de Correções e Melhorias). A 0037 cria as
 colunas `tentativas_retry` (INTEGER, padrão 0) e `ultimo_retry_em`
 (TIMESTAMP, nulo) em `documentos_qualitativos`, que o job de retry usa
-para o limite de 1 tentativa por dia e de 3 no total. **Para aplicar:**
-rodar o runner (`python -m scripts.aplicar_migrations`, com backup
-antes, como qualquer migration); o `--check` fica verde quando a 0037
-entrar no ledger. O código que usa as colunas (PR da correção do item
-11) já está no `main` — sem a migration aplicada, as colunas não
-existem no Neon e o job de retry falha ao consultar (a migration é
-pré-requisito do código).
+para o limite de 1 tentativa por dia e de 3 no total. **Aplicada em
+08/12/2026** (colunas criadas, ledger com 40 linhas); o `--check` fica
+verde para a 0037.
+
+### 0038 — CNPJ em `ativos` a partir do cadastro (pendente de aplicação)
+
+A auditoria de 08/12/2026 encontrou 64 ações e o HSRE11 com CNPJ NULL
+em `ativos` (65 de 157 ativos) embora o CNPJ existisse em
+`cadastro_cnpj_acoes`/`cadastro_cnpj_fiis` (item 44 do espaço de
+Correções e Melhorias). A 0038 copia o CNPJ do cadastro para `ativos`
+onde ele está NULL ou é um marcador `PENDENTE-<TICKER>`, com as mesmas
+regras do sync de FIIs: um ticker por CNPJ (o primeiro em ordem
+alfabética; ON/PN compartilham o CNPJ e a coluna é única), sem
+sobrescrever um CNPJ real diferente e sem tocar no `PENDENTE-RENT4`
+(decisão da 0020: RENT3 já guarda o CNPJ da Localiza). Idempotente.
+**Para aplicar:** rodar o runner (`python -m scripts.aplicar_migrations`,
+com backup antes, como qualquer migration); o `--check` fica verde
+quando a 0038 entrar no ledger. O código que preenche na escrita já
+está no `main` (sync semanal da CVM e Radar) e não depende desta
+migration.
 
 ## Ressalvas da reconciliação de 08/12/2026
 
@@ -140,3 +153,4 @@ pré-requisito do código).
 Relatório completo da reconciliação: feito em 08/12/2026, arquivo por
 arquivo, contra o Neon real (o backfill em si já foi executado no Neon
 nessa mesma data e verificado: 38 linhas no ledger).
+
