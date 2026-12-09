@@ -2,8 +2,8 @@ name: Logos — sincronizar Drive com catálogo
 
 on:
   schedule:
-    # 06h30 de Brasília, todo dia: espelha a pasta Ícones B3 no catálogo.
-    - cron: '30 9 * * *'
+    # Toda hora, no minuto 0: espelha a pasta Ícones B3 no catálogo.
+    - cron: '0 * * * *'
   workflow_dispatch:
 
 permissions:
