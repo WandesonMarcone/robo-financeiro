@@ -453,6 +453,9 @@ class BackfillCnpjAtivosPostgresTest(unittest.TestCase):
     def test_backfill_preenche_nulos_respeitando_unicidade(self):
         sql = (DIRETORIO_REAL / "0038_cnpj_ativos_cadastro.sql").read_text(
             encoding="utf-8")
+        # aplicar_migration pressupõe o ledger criado (o executar() chama
+        # garantir_ledger antes); aqui o setUp derrubou o ledger.
+        garantir_ledger(self.engine)
         aplicar_migration(self.engine, "0038_cnpj_ativos_cadastro", sql)
         linhas = self._cnpjs()
         # ON/PN: só o primeiro em ordem alfabética recebe o CNPJ.
