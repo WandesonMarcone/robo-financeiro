@@ -1,0 +1,63 @@
+name: Logos — backfill de todas as classes
+
+# Backfill manual das logos de todos os ativos (ações, FIIs, ETFs, BDRs):
+# baixa da CDN do Logo.dev, salva na pasta Ícones B3 do Drive e deixa a
+# sincronização registrar tudo no catálogo e no cache. Sem agendamento:
+# roda só quando alguém dispara na mão, para validar na prática com
+# poucos ativos antes (use `classe` + `limite` + `dry_run`).
+on:
+  workflow_dispatch:
+    inputs:
+      classe:
+        description: "Classe de ativos (todas, acao, fii, etf, bdr)"
+        required: false
+        default: "todas"
+        type: choice
+        options:
+          - todas
+          - acao
+          - fii
+          - etf
+          - bdr
+      limite:
+        description: "Máximo de ativos (vazio = todos)"
+        required: false
+        default: ""
+        type: string
+      dry_run:
+        description: "Somente mostrar o que faria, sem baixar nem gravar"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backfill-logos
+  cancel-in-progress: false
+
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Instalar dependências
+        run: pip install -r requirements.txt
+      - name: Backfill de logos (Logo.dev -> Drive -> catálogo)
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          CLIENT_ID: ${{ secrets.CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.CLIENT_SECRET }}
+          REFRESH_TOKEN: ${{ secrets.REFRESH_TOKEN }}
+          DRIVE_ROOT_FOLDER_ID: ${{ secrets.DRIVE_ROOT_FOLDER_ID }}
+          LOGO_DEV_TOKEN: ${{ secrets.LOGO_DEV_TOKEN }}
+        run: >-
+          python -m scripts.backfill_logos
+          --classe "${{ inputs.classe }}"
+          --limite "${{ inputs.limite }}"
+          ${{ inputs.dry_run && '--dry-run' || '' }}
