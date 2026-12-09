@@ -42,6 +42,12 @@ Regras anti-invenção (duras, sem exceção):
   extraída com uma única chamada de IA de prompt reduzido (só
   alavancagem), para gastar o mínimo de tokens. Tipo
   desconhecido/ilegível é fail-open (extrai tudo normalmente).
+* Estabilidade da dupla checagem: o prompt guia a busca do WALT (nomes
+  usuais, conversão meses -> anos, sem calcular média de tabela de
+  vencimentos), só aceita inquilinos de lista textual (nunca só de
+  gráfico) e dá o critério explícito de fundo de papel; as chamadas de
+  extração usam temperatura 0 (determinísticas por modelo) e a validação
+  aceita evidência de duração em meses ou em anos e meses.
 
 Destinos:
 
@@ -75,6 +81,12 @@ LIMITE_TEXTO_PROMPT = 12000
 TOLERANCIA_WALT_ANOS = 0.10
 TOLERANCIA_PCT = 0.5
 TOLERANCIA_INQUILINO_PCT = 1.0
+
+# Temperatura das chamadas de extração (0 = determinístico por modelo:
+# mesma entrada, mesma saída). A dupla checagem usa dois modelos
+# diferentes, então a temperatura 0 não os faz concordar sozinha — ela
+# tira o ruído de amostragem e faz o reteste ser reproduzível.
+TEMPERATURA_EXTRACAO = 0.0
 
 # Faixas plausíveis; fora delas o campo é descartado, não "corrigido".
 WALT_MAX_ANOS = 30.0
@@ -155,16 +167,29 @@ REGRAS (o descumprimento invalida a extração):
 1. NUNCA invente, estime ou arredonde para "fechar" um número. Se o relatório
    não informar o dado, use null (ou lista vazia) e inclua o campo em
    campos_nao_informados. Ausência não é zero.
-2. WALT é o prazo médio dos CONTRATOS DE LOCAÇÃO (WAULT/WALE). Se o fundo é
-   de papel/CRI e só houver prazo médio da CARTEIRA DE CRIs, walt_anos fica
-   null, fundo_papel fica true e o prazo vai para
+2. WALT é o prazo médio dos CONTRATOS DE LOCAÇÃO. Procure por estes
+   nomes: "prazo médio (ponderado) dos contratos (de locação)", "WAULT",
+   "WALE", "vencimento médio (ponderado) dos contratos" ou "prazo médio
+   de vencimento dos contratos". O WALT pode estar em MESES (ex.:
+   "53 meses"): nesse caso divida por 12 e informe em anos (53 meses =
+   4,42 anos). Pode estar como anos e meses ("4 anos e 6 meses" =
+   4,5 anos). Informe SEMPRE em anos, com até 2 decimais. Se o relatório
+   trouxer apenas a tabela de vencimentos por ano, sem declarar o prazo
+   médio, walt_anos é null: não calcule a média por conta própria. Se o
+   fundo é de papel/CRI e só houver prazo médio da CARTEIRA DE CRIs,
+   walt_anos fica null, fundo_papel fica true e o prazo vai para
    prazo_medio_carteira_cri_anos. Nunca use prazo de CRI como WALT.
 3. alavancagem_pct é o % declarado no relatório (dívida/PL, LTV ou
    compromissadas/PL, conforme o relatório declarar). Não calcule a partir
    de balanço nem do informe mensal: se não estiver declarado, é null.
-4. Inquilinos: somente % DA RECEITA imobiliária. % sobre MWp, por imóvel,
-   por ABL ou de gráfico sem leitura segura NÃO valem: nesses casos liste
-   o nome com pct_receita null. Não some % por imóvel.
+4. Inquilinos: somente % DA RECEITA imobiliária, e somente de tabela ou
+   lista TEXTUAL de locatários do relatório ("principais locatários",
+   "maiores inquilinos"). Nomes lidos APENAS de gráfico, imagem ou legenda
+   de gráfico NÃO entram na lista: o texto extraído de gráfico não é
+   confiável e é a principal fonte de inquilino espúrio. % sobre MWp, por
+   imóvel, por ABL ou de gráfico NÃO valem: quando o inquilino está na
+   lista textual mas o % não é da receita, liste o nome com pct_receita
+   null. Não some % por imóvel.
 5. Vacância física e financeira são campos separados. Não converta
    ocupação em vacância (não faça 100 - ocupação) e não misture as duas.
 6. Para CADA número preenchido, inclua em evidencias um trecho LITERAL
@@ -172,6 +197,12 @@ REGRAS (o descumprimento invalida a extração):
    campo é tratado como não informado.
 7. data_referencia é a data de referência do relatório (AAAA-MM-DD) ou
    null se não for possível determinar.
+8. fundo_papel = true SOMENTE se o relatório indicar que a carteira é
+   formada por CRIs, LCIs, outros títulos de dívida ou cotas de outros
+   fundos E NÃO houver imóveis próprios com contratos de locação. Se o
+   relatório mencionar imóveis próprios, inquilinos, contratos de locação,
+   WAULT/WALE ou vacância de imóveis, fundo_papel = false. Em dúvida,
+   fundo_papel = false: extrair tudo normalmente é o comportamento seguro.
 """
 
 
@@ -425,6 +456,30 @@ def _valor_em_trecho(valor: float, trecho: str) -> bool:
     return any(_normalizar_texto(v) in trecho_norm for v in variantes)
 
 
+def _valor_duracao_em_trecho(valor_anos: float, trecho: str) -> bool:
+    """Aceita evidência de duração expressa em meses ou em anos e meses.
+
+    O WALT pode estar declarado como "53 meses" ou "4 anos e 6 meses";
+    nesses casos o trecho literal não contém o número em anos (4,42 /
+    4,5) e a checagem direta falharia, descartando um valor válido que o
+    prompt manda converter. Tolerância de 0,1 ano (~1 mês) cobre o
+    arredondamento da conversão.
+    """
+    texto = _normalizar_texto(trecho)
+    # "4 anos e 6 meses" -> 4 + 6/12.
+    for anos, meses in re.findall(
+        r"(\d+(?:[.,]\d+)?)\s*anos?\s*e\s*(\d+(?:[.,]\d+)?)\s*mes", texto
+    ):
+        total = float(anos.replace(",", ".")) + float(meses.replace(",", ".")) / 12.0
+        if abs(total - valor_anos) <= 0.1:
+            return True
+    # "53 meses" -> 53/12.
+    for meses in re.findall(r"(\d+(?:[.,]\d+)?)\s*mes", texto):
+        if abs(float(meses.replace(",", ".")) / 12.0 - valor_anos) <= 0.1:
+            return True
+    return False
+
+
 def _evidencia_de(extracao: dict, campo: str):
     for item in extracao.get("evidencias") or []:
         if item.get("campo") == campo:
@@ -489,7 +544,10 @@ def validar_extracao(extracao: dict, texto_fonte: str) -> tuple[dict, list[str]]
             descartar(campo, "sem trecho de evidência literal")
         elif trecho and _normalizar_texto(trecho) not in texto_norm:
             descartar(campo, "trecho de evidência não existe no texto-fonte")
-        elif not _valor_em_trecho(valor, trecho):
+        elif not _valor_em_trecho(valor, trecho) and not (
+            campo in ("walt_anos", "prazo_medio_carteira_cri_anos")
+            and _valor_duracao_em_trecho(valor, trecho)
+        ):
             descartar(campo, "trecho de evidência não contém o número informado")
 
     inquilinos_validos = []
@@ -527,6 +585,7 @@ def _extrair_uma_passada(texto: str, ticker: str, analisar=None) -> dict:
         prompt,
         system_prompt=SYSTEM_PROMPT,
         response_format={"type": "json_object"},
+        temperature=TEMPERATURA_EXTRACAO,
         falhar_se_indisponivel=True,
     )
     bruto = _limpar_json_resposta(resposta)
@@ -619,6 +678,7 @@ def extrair_dados_gerencial_dupla(
         prompt,
         system_prompt=SYSTEM_PROMPT,
         response_format={"type": "json_object"},
+        temperature=TEMPERATURA_EXTRACAO,
     )
     dados_1, _ = validar_extracao(
         _limpar_json_resposta(primeira[0]), texto
@@ -702,6 +762,7 @@ def _extrair_alavancagem_uma_passada(texto: str, ticker: str, analisar=None) -> 
         prompt,
         system_prompt=SYSTEM_PROMPT,
         response_format={"type": "json_object"},
+        temperature=TEMPERATURA_EXTRACAO,
         falhar_se_indisponivel=True,
     )
     bruto = _limpar_json_resposta(resposta)
@@ -749,6 +810,7 @@ def extrair_alavancagem_dupla(
         prompt,
         system_prompt=SYSTEM_PROMPT,
         response_format={"type": "json_object"},
+        temperature=TEMPERATURA_EXTRACAO,
     )
     dados_1, _ = _validar_alavancagem(
         _limpar_json_resposta(primeira[0]), texto
