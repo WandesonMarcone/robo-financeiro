@@ -10,10 +10,12 @@ chamar).
 Caminho de cadastro reutilizado (nada de novo aqui):
 
 * A inserção é a mesma de ``services/universo_acoes.py``:
-  ``INSERT INTO ativos(ticker, cnpj, tipo) VALUES (:ticker, NULL, :tipo)
-  ON CONFLICT(ticker) DO NOTHING``. O CNPJ fica NULL e é resolvido depois
-  pelos syncs existentes (CVM semanal para ações, cadastro de FIIs para
-  FIIs); o coletor FNET associa documentos de FII por ticker, sem CNPJ.
+  ``INSERT INTO ativos(ticker, cnpj, tipo) VALUES (:ticker, :cnpj, :tipo)
+  ON CONFLICT(ticker) DO NOTHING``. O CNPJ já vem do cadastro oficial
+  quando o ticker é conhecido (CVM para ações, cadastro de FIIs para
+  FIIs); quando não é conhecido, fica NULL e é resolvido depois pelos
+  syncs semanais; o coletor FNET associa documentos de FII por ticker,
+  sem CNPJ.
 * A linha da planilha (BD_Acoes/BD_Fiis) NÃO é criada neste run: o workflow
   do mercado amplo não tem credenciais do Google Sheets. Ela é criada pela
   noturna seguinte, pelos scrapers existentes, que adicionam sozinhos os
@@ -97,6 +99,49 @@ def _resumo_github(resultado, referencia):
         )
 
 
+def _cnpj_do_cadastro(sessao, ticker, classe):
+    """Devolve o CNPJ do cadastro oficial para o ticker, ou ``None``.
+
+    O cadastro é a fonte oficial (CVM): ações em ``cadastro_cnpj_acoes``,
+    FIIs em ``cadastro_cnpj_fiis``. Devolve ``None`` quando o ticker não
+    está no cadastro, quando o CNPJ já está em outro ativo (a coluna é
+    única no legado e ON/PN compartilham o CNPJ) ou quando o cadastro
+    ainda não existe (instalação nova, testes sem o cadastro). Nunca
+    levanta exceção: no pior caso o ativo entra com CNPJ NULL e o sync
+    semanal preenche depois. O rollback em caso de falha protege a
+    transação do chamador (no Postgres, uma consulta com erro aborta
+    a transação corrente).
+    """
+    tabela = ("cadastro_cnpj_fiis" if classe == "FII"
+              else "cadastro_cnpj_acoes")
+    try:
+        linha = sessao.execute(
+            text(f"SELECT cnpj FROM {tabela} WHERE ticker=:ticker"),
+            {"ticker": ticker}).first()
+    except Exception:
+        try:
+            sessao.rollback()
+        except Exception:
+            pass
+        return None
+    if not linha:
+        return None
+    cnpj = "".join(c for c in str(linha[0] or "") if c.isdigit())
+    if len(cnpj) != 14:
+        return None
+    try:
+        ocupado = sessao.execute(
+            text("SELECT 1 FROM ativos WHERE cnpj=:cnpj AND ticker<>:ticker"),
+            {"cnpj": cnpj, "ticker": ticker}).scalar()
+    except Exception:
+        try:
+            sessao.rollback()
+        except Exception:
+            pass
+        return None
+    return None if ocupado else cnpj
+
+
 def adicionar_ativos_aprovados(sessao, qualificados, referencia, *,
                                limite=LIMITE_ADICOES_POR_RUN):
     """Insere em ``ativos`` os eventos aprovados que ainda não são acompanhados.
@@ -137,12 +182,13 @@ def adicionar_ativos_aprovados(sessao, qualificados, referencia, *,
                 resultado["adiados_por_limite"].append({"ticker": ticker,
                                                         "classe": classe})
                 continue
+            cnpj = _cnpj_do_cadastro(sessao, ticker, classe)
             try:
                 sessao.execute(
                     text("INSERT INTO ativos(ticker,cnpj,tipo)"
-                         " VALUES (:ticker, NULL, :tipo)"
+                         " VALUES (:ticker, :cnpj, :tipo)"
                          " ON CONFLICT(ticker) DO NOTHING"),
-                    {"ticker": ticker, "tipo": classe})
+                    {"ticker": ticker, "cnpj": cnpj, "tipo": classe})
                 sessao.commit()
             except Exception as exc:
                 sessao.rollback()
@@ -169,3 +215,4 @@ def adicionar_ativos_aprovados(sessao, qualificados, referencia, *,
         logger.warning("Não foi possível registrar o resumo da adição",
                        exc_info=True)
     return resultado
+
