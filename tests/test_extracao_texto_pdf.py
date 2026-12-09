@@ -218,6 +218,78 @@ class TestTextoMaisRico(unittest.TestCase):
     def test_antigo_vazio_qualquer_novo_e_mais_rico(self):
         self.assertTrue(texto_mais_rico("algum texto", ""))
 
+    def _texto_antigo_gare11(self):
+        # Formato real do GARE11 (09/12/2026, doc 1397612, conferido no
+        # Neon): o texto antigo já tem as palavras-marcador, mas só como
+        # menção sem valor — o "wault" é a definição do rodapé, o
+        # "inquilino" e a "alavancagem" são palavras de uma linha de
+        # menu, o "carrefour" é um parágrafo descritivo e a "vacância"
+        # é um cabeçalho sem números. O resto é a sopa de números da
+        # página de visão geral.
+        sopa = "2,60 0,083 31 8,20 478 9,00 8,71 8,77 0,91 572,4 "
+        rodape = (
+            "(2) wault média ponderada do prazo dos contratos vigentes "
+            "de locação pela receita contratada (3) em regra cascata, "
+            "conforme previsto em regulamento do fundo."
+        )
+        menu = (
+            "imóveis e inquilinos alavancagem alavancagem perfil cris "
+            "e gestão de caixa gare na fila do pão posicionamento "
+            "carteiras recomendadas e demais seções do relatório."
+        )
+        descritivo = (
+            "o portfólio é composto pelo parque logístico de confins, "
+            "carrefour itapevi e nova santa rita, além de outros ativos "
+            "logísticos e de renda urbana distribuídos pelo país."
+        )
+        cabecalho = (
+            "vacância física vacância financeira indicadores de ocupação "
+            "do portfólio e demais métricas operacionais do fundo."
+        )
+        return (
+            sopa * 130
+            + rodape
+            + " "
+            + menu
+            + " "
+            + descritivo
+            + " "
+            + cabecalho
+            + " "
+            + sopa * 130
+        )
+
+    def test_novo_menor_com_marcador_com_valor_novo_e_mais_rico(self):
+        # Regressão do GARE11, prova 3 (09/12/2026, run 48313303895): o
+        # texto antigo já tinha as palavras-marcador sem nenhum valor
+        # junto, e o texto novo com OCR saiu mais curto mas com a tabela
+        # de verdade ("wault 8,77", "vacância 0,0%", inquilinos com %) —
+        # a palavra sozinha não distingue os dois textos, o valor sim.
+        antigo = self._texto_antigo_gare11()
+        novo = (
+            "Relatório gerencial outubro de 2026. Prazo médio dos "
+            "contratos WAULT 8,77 anos. Vacância 0,0% física e "
+            "financeira. Tabela de inquilinos: Grupo Carrefour 41%; "
+            "BAT 18%; GPA 12% da receita. Alavancagem de 6% do ativo. "
+        ) * 20
+        self.assertLess(len(novo), len(antigo))
+        self.assertGreaterEqual(len(" ".join(novo.split())), 1000)
+        self.assertTrue(texto_mais_rico(novo, antigo))
+
+    def test_novo_menor_com_marcador_sem_valor_nao_e_mais_rico(self):
+        # Mesmas palavras-marcador do caso anterior, mas sem nenhum
+        # número por perto: palavra presente não é dado presente.
+        antigo = self._texto_antigo_gare11()
+        novo = (
+            "Relatório gerencial. WAULT média ponderada do prazo dos "
+            "contratos vigentes de locação. Vacância física e "
+            "financeira. Tabela de inquilinos do portfólio. "
+            "Alavancagem do fundo. "
+        ) * 40
+        self.assertLess(len(novo), len(antigo))
+        self.assertGreaterEqual(len(" ".join(novo.split())), 1000)
+        self.assertFalse(texto_mais_rico(novo, antigo))
+
 
 if __name__ == "__main__":
     unittest.main()
