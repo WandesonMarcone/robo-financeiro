@@ -33,6 +33,10 @@ jobs:
       - name: Re-extrair texto do GARE11
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          CLIENT_ID: ${{ secrets.CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.CLIENT_SECRET }}
+          REFRESH_TOKEN: ${{ secrets.REFRESH_TOKEN }}
+          DRIVE_ROOT_FOLDER_ID: ${{ secrets.DRIVE_ROOT_FOLDER_ID }}
         run: python -m scripts.reextrair_texto_documentos --ticker GARE11 --limite 1
 
       - name: Extrair gerencial do GARE11
