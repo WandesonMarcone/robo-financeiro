@@ -23,15 +23,19 @@ Fluxo por ativo:
    registrar as logos novas no catálogo e no cache — é ela que garante a
    miniatura pública e o espelho no ``cache_logos_telegram``.
 
-Token do Logo.dev: lido dentro da execução a partir de uma URL Logo.dev
-já existente no Neon (``cache_logos_telegram.url_origem``), com fallback
-para a variável de ambiente ``LOGO_DEV_TOKEN``. O token guardado no Neon
-é a chave ``sk_`` do bot: ela só é usada dentro desta execução, no
-servidor, para baixar as imagens — nunca aparece em log, resumo ou erro
-(as URLs são registradas sem a querystring) e nunca é gravada no Drive,
-no catálogo ou no cache (esses guardam só a URL pública do Drive). Ao
-cobrir cada ativo, o backfill substitui a URL Logo.dev do cache pela URL
-do Drive, então a chave deixa de ser servida à carteira.
+Token do Logo.dev: lido dentro da execução a partir da variável de
+ambiente ``LOGO_DEV_TOKEN`` (chave publicável ``pk_``, guardada como
+segredo do repositório), com fallback para uma URL Logo.dev já existente
+no Neon (``cache_logos_telegram.url_origem``). O token guardado no Neon
+é a chave ``sk_`` do bot e o CDN do Logo.dev o rejeita com HTTP 401
+(run real de 09/12/2026: ABCB, ABEV e ALOS falharam), por isso ele é só
+fallback — o segredo do ambiente vence sempre que existir. Qualquer
+token é usado só dentro desta execução, no servidor, para baixar as
+imagens — nunca aparece em log, resumo ou erro (as URLs são registradas
+sem a querystring) e nunca é gravado no Drive, no catálogo ou no cache
+(esses guardam só a URL pública do Drive). Ao cobrir cada ativo, o
+backfill substitui a URL Logo.dev do cache pela URL do Drive, então a
+chave deixa de ser servida à carteira.
 
 Sem Brand API: só a CDN (500 mil requisições/mês no plano gratuito; o
 backfill faz no máximo 2 por ativo). Uso:
@@ -167,12 +171,17 @@ def extrair_token_url_logo_dev(url):
 
 
 def resolver_token(session_factory):
-    """Token do Logo.dev: primeiro do Neon, depois do ambiente.
+    """Token do Logo.dev: primeiro do ambiente, depois do Neon.
 
-    O Neon guarda URLs Logo.dev no ``cache_logos_telegram`` (registradas
-    pelo bot); o token delas é reutilizado aqui, sem nenhum segredo novo.
-    O valor nunca é registrado em log.
+    A variável ``LOGO_DEV_TOKEN`` guarda a chave publicável (``pk_``) do
+    Logo.dev; ela vence sempre. O Neon guarda URLs Logo.dev no
+    ``cache_logos_telegram`` (registradas pelo bot), e o token delas é
+    usado só como fallback — ele é a chave ``sk_`` do bot, que o CDN
+    rejeita com HTTP 401. O valor nunca é registrado em log.
     """
+    token = (os.environ.get("LOGO_DEV_TOKEN") or "").strip()
+    if token:
+        return token
     try:
         linhas = _consultar(session_factory, _SQL_TOKEN_NEON)
     except Exception:
@@ -182,8 +191,7 @@ def resolver_token(session_factory):
         token = extrair_token_url_logo_dev((linha or {}).get("url_origem"))
         if token:
             return token
-    token = (os.environ.get("LOGO_DEV_TOKEN") or "").strip()
-    return token or None
+    return None
 
 
 def _consultar(session_factory, sql, params=None):
@@ -353,8 +361,8 @@ def executar_backfill(
     if not token:
         resumo["ok"] = False
         resumo["erros"].append(
-            "token do Logo.dev indisponível: nenhuma URL Logo.dev no "
-            "cache_logos_telegram e LOGO_DEV_TOKEN ausente ou inválido."
+            "token do Logo.dev indisponível: LOGO_DEV_TOKEN ausente ou "
+            "inválido e nenhuma URL Logo.dev no cache_logos_telegram."
         )
         return resumo
     try:
