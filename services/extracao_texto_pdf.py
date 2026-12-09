@@ -59,6 +59,12 @@ MARCADORES_GERENCIAL = (
     "alavancagem",
 )
 
+# Tamanho mínimo (em caracteres, após normalizar espaços) para um texto
+# novo MAIS CURTO que o antigo valer a substituição: abaixo disso, mesmo
+# com marcador novo, o texto pode ser só um fragmento de OCR ou uma
+# página solta — não vale trocar o guardado por ele.
+TAMANHO_MINIMO_TEXTO_RICO = 1000
+
 JANELA_TERMOS = 600
 
 _cache_ocr_disponivel = None
@@ -265,10 +271,15 @@ def compactar_texto_gerencial(texto, limite=15000):
 def texto_mais_rico(novo, antigo, margem=1.2):
     """True quando o texto novo vale substituir o antigo guardado.
 
-    Vale quando é ao menos ``margem`` vezes maior, ou quando é maior e
-    traz um marcador gerencial (WAULT, vacância, inquilino, alavancagem)
-    que o antigo não tinha — caso do GARE11, cujo texto antigo era uma
-    sopa de números sem os inquilinos.
+    Vale quando é ao menos ``margem`` vezes maior, ou quando traz um
+    marcador gerencial (WAULT, vacância, inquilino, alavancagem) que o
+    antigo não tinha — mesmo sendo mais curto que o antigo, desde que
+    tenha o tamanho mínimo. Caso do GARE11: o texto antigo era uma
+    sopa de números sem os inquilinos e o texto novo com OCR saiu mais
+    curto (10.507 contra 14.129 caracteres) mas com a tabela de
+    inquilinos — texto mais curto com o conteúdo que faltava vale mais
+    que sopa de números longa. Texto novo minúsculo nunca substitui o
+    guardado, mesmo com marcador: pode ser um fragmento de OCR.
     """
     novo_limpo = " ".join(str(novo or "").split())
     antigo_limpo = " ".join(str(antigo or "").split())
@@ -278,11 +289,12 @@ def texto_mais_rico(novo, antigo, margem=1.2):
         return True
     if len(novo_limpo) >= len(antigo_limpo) * float(margem):
         return True
+    novo_lower = novo_limpo.lower()
+    antigo_lower = antigo_limpo.lower()
+    marcador_novo = any(
+        marcador in novo_lower and marcador not in antigo_lower
+        for marcador in MARCADORES_GERENCIAL
+    )
     if len(novo_limpo) > len(antigo_limpo):
-        novo_lower = novo_limpo.lower()
-        antigo_lower = antigo_limpo.lower()
-        return any(
-            marcador in novo_lower and marcador not in antigo_lower
-            for marcador in MARCADORES_GERENCIAL
-        )
-    return False
+        return marcador_novo
+    return marcador_novo and len(novo_limpo) >= TAMANHO_MINIMO_TEXTO_RICO

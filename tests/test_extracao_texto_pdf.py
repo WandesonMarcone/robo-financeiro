@@ -178,8 +178,39 @@ class TestTextoMaisRico(unittest.TestCase):
         novo = antigo + " Preenchimento sem conteúdo novo. " * 2
         self.assertFalse(texto_mais_rico(novo, antigo))
 
-    def test_novo_menor_nunca_e_mais_rico(self):
+    def test_novo_menor_sem_marcador_novo_nao_e_mais_rico(self):
         self.assertFalse(texto_mais_rico("curto", "x" * 1000))
+        self.assertFalse(texto_mais_rico("x" * 900, "x" * 1000))
+
+    def test_novo_menor_com_marcador_novo_e_mais_rico(self):
+        # Regressão do GARE11 (09/12/2026): o texto antigo é sopa de
+        # números sem os inquilinos e o texto novo com OCR sai mais curto
+        # mas com a tabela de inquilinos — tem que valer a troca.
+        antigo = "2,60 0,083 31 8,20 478 9,00 8,71 8,77 0,91 572,4 " * 250
+        novo = (
+            "Relatório gerencial outubro 2026. Prazo médio dos contratos "
+            "WAULT 8,77 anos. Vacância 0,0%. Tabela de locatários: Grupo "
+            "Carrefour 41%; BAT 18%; GPA 12% da receita. "
+        ) * 20
+        self.assertLess(len(novo), len(antigo))
+        self.assertTrue(texto_mais_rico(novo, antigo))
+
+    def test_novo_menor_com_marcador_acima_do_minimo_e_mais_rico(self):
+        antigo = "x" * 2000
+        novo = "WAULT 8,77 anos. " + "x" * 1000
+        self.assertLess(len(novo), len(antigo))
+        self.assertGreaterEqual(len(" ".join(novo.split())), 1000)
+        self.assertTrue(texto_mais_rico(novo, antigo))
+
+    def test_novo_menor_com_marcador_abaixo_do_minimo_nao_e_mais_rico(self):
+        antigo = "x" * 2000
+        novo = "WAULT 8,77 anos. " + "x" * 900
+        self.assertLess(len(novo), len(antigo))
+        self.assertLess(len(" ".join(novo.split())), 1000)
+        self.assertFalse(texto_mais_rico(novo, antigo))
+
+    def test_novo_minusculo_com_marcador_nao_e_mais_rico(self):
+        self.assertFalse(texto_mais_rico("Tabela de inquilinos.", "x" * 1000))
 
     def test_novo_vazio_nunca_e_mais_rico(self):
         self.assertFalse(texto_mais_rico("", "x" * 1000))
