@@ -65,8 +65,10 @@ URL_WEBHOOK_PADRAO = "https://robo-fii-v2.onrender.com"
 app = Flask(__name__)
 from services.admin_api import admin_api
 from services.portfolio_api import portfolio_api
+from services.logo_api import logo_api
 app.register_blueprint(admin_api)
 app.register_blueprint(portfolio_api)
+app.register_blueprint(logo_api)
 
 
 def _caminho_webhook():
