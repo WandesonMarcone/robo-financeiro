@@ -233,14 +233,25 @@ class _RepositorioCacheFalso:
 class _GerenteDriveFalso:
     """Drive falso: lista pastas e registra chamadas de tornar pública."""
 
-    def __init__(self, acoes=None, fiis=None, falhar=False):
-        self.arquivos = {"acao": list(acoes or []), "fii": list(fiis or [])}
+    def __init__(self, acoes=None, fiis=None, etfs=None, bdrs=None,
+                 falhar=False, ausentes=None):
+        self.arquivos = {
+            "acao": list(acoes or []),
+            "fii": list(fiis or []),
+            "etf": list(etfs or []),
+            "bdr": list(bdrs or []),
+        }
         self.publicadas = []
         self.falhar = falhar
+        self.ausentes = set(ausentes or [])
 
     def listar_logos_pasta(self, tipo):
         if self.falhar:
             raise RuntimeError("Drive indisponível")
+        if tipo in self.ausentes:
+            raise ValueError(
+                f"Subpasta de logos não encontrada (tipo={tipo!r})"
+            )
         return list(self.arquivos.get(tipo, []))
 
     def tornar_logo_publica(self, file_id):
@@ -536,6 +547,54 @@ class TestSincronizarLogos(unittest.TestCase):
         # de novo na próxima abertura do ativo.
         self.assertEqual(resumo["cache_atualizado"], [])
         self.assertEqual(repositorio.registrados, [])
+
+
+class TestSincronizarEtfsBdrs(unittest.TestCase):
+    """ETFs e BDRs: subpastas próprias, chave pelo ticker cheio."""
+
+    def _sincronizar(self, gerente, fabrica, repositorio=None, **kwargs):
+        if repositorio is None:
+            repositorio = _RepositorioCacheFalso()
+        with mock.patch.object(
+            sincronizacao_logos, "_miniatura_publica", return_value=True
+        ):
+            with mock.patch.object(
+                sincronizacao_logos,
+                "RepositorioLogos",
+                lambda session_factory: repositorio,
+            ):
+                return sincronizar_logos(gerente, fabrica, **kwargs)
+
+    def test_pastas_etf_bdr_mapeiam_pelo_ticker_cheio(self):
+        gerente = _GerenteDriveFalso(
+            etfs=[{"id": "id-bova", "name": "BOVA11.png"}],
+            bdrs=[{"id": "id-aapl", "name": "AAPL34.png"}],
+        )
+        fabrica = _FabricaFalsa([])
+        resumo = self._sincronizar(gerente, fabrica)
+        self.assertEqual(resumo["adicionados"], ["AAPL34", "BOVA11"])
+        self.assertEqual(resumo["removidos"], [])
+        self.assertEqual(
+            resumo["cache_atualizado"], ["AAPL34", "BOVA11"]
+        )
+
+    def test_pastas_etf_bdr_ausentes_nao_abortam(self):
+        # As pastas novas só existem depois do primeiro backfill: a
+        # ausência delas significa "ainda não há logos dessa classe".
+        gerente = _GerenteDriveFalso(
+            acoes=[{"id": "id-itub", "name": "ITUB4.png"}],
+            ausentes={"etf", "bdr"},
+        )
+        fabrica = _FabricaFalsa([])
+        resumo = self._sincronizar(gerente, fabrica)
+        self.assertEqual(resumo["adicionados"], ["ITUB"])
+
+    def test_pasta_acoes_ausente_continua_abortando(self):
+        gerente = _GerenteDriveFalso(ausentes={"acao"})
+        fabrica = _FabricaFalsa([])
+        with self.assertRaises(SincronizacaoLogosError):
+            self._sincronizar(gerente, fabrica)
+        self.assertEqual(fabrica.sessao.executados, [])
 
 
 class TestSincronizarCacheLogos(unittest.TestCase):
