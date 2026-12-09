@@ -1,6 +1,6 @@
 -- Backfill do CNPJ em `ativos` a partir dos cadastros oficiais (item 44 do espaço).
 -- Auditoria de 08/12/2026: 64 ações e o HSRE11 tinham CNPJ NULL em `ativos`
--- (65 de 157 ativos, 41%) embora o CNPJ existisse em `cadastro_cnpj_acoes`
+-- (65 de 157 ativos) embora o CNPJ existisse em `cadastro_cnpj_acoes`
 -- e `cadastro_cnpj_fiis`. Os syncs populavam o cadastro, mas nunca copiavam
 -- o valor para `ativos.cnpj` — o sync de ações nem tocava na tabela, e o
 -- de FIIs já copiava (services/cadastro_cnpj_fiis.py). O código que usa
@@ -17,6 +17,10 @@
 --   o CNPJ da Localiza e a 0020 decidiu não vincular documentos CVM a RENT4;
 -- * linhas com um CNPJ real diferente do cadastro não são tocadas (divergência
 --   que precisa de revisão humana, não de sobrescrita silenciosa).
+-- Observação: o runner aplica o arquivo com `exec_driver_sql`, que envia
+-- o SQL cru ao psycopg — por isso o curinga do LIKE está escapado como '%%'
+-- (no psql, '%%' equivale ao curinga simples). Nunca escreva o curinga
+-- sozinho neste arquivo: o psycopg lê até os comentários procurando placeholder.
 -- Idempotente: uma segunda execução não altera nada (não há mais linhas
 -- NULL/PENDENTE- com CNPJ livre no cadastro). Não cria nem altera tabelas.
 -- Aplicar com o runner (`python -m scripts.aplicar_migrations`, com backup
@@ -28,7 +32,7 @@ WITH representantes AS (
     SELECT DISTINCT ON (c.cnpj) c.ticker, c.cnpj
     FROM cadastro_cnpj_acoes c
     JOIN ativos a ON a.ticker = c.ticker
-    WHERE a.cnpj IS NULL OR a.cnpj LIKE 'PENDENTE-%'
+    WHERE a.cnpj IS NULL OR a.cnpj LIKE 'PENDENTE-%%'
     ORDER BY c.cnpj, c.ticker
 )
 UPDATE ativos a
@@ -46,7 +50,7 @@ WITH representantes AS (
     SELECT DISTINCT ON (c.cnpj) c.ticker, c.cnpj
     FROM cadastro_cnpj_fiis c
     JOIN ativos a ON a.ticker = c.ticker
-    WHERE a.cnpj IS NULL OR a.cnpj LIKE 'PENDENTE-%'
+    WHERE a.cnpj IS NULL OR a.cnpj LIKE 'PENDENTE-%%'
     ORDER BY c.cnpj, c.ticker
 )
 UPDATE ativos a
@@ -58,3 +62,4 @@ WHERE a.ticker = r.ticker
       WHERE regexp_replace(x.cnpj, '[^0-9]', '', 'g') = r.cnpj
         AND x.ticker <> r.ticker
   );
+
