@@ -100,6 +100,37 @@ def combinar_mapas_oficiais(mapas_por_ano):
         referencias.pop(ticker, None)
     return mapa, referencias, ambiguos
 
+def preencher_cnpj_ativos(sessao, cadastros):
+    """Copia o CNPJ do cadastro oficial para ``ativos`` quando ele está vazio.
+
+    Regra (a mesma do sync de FIIs em ``services/cadastro_cnpj_fiis.py``):
+    só preenche quando ``ativos.cnpj`` está NULL ou é um marcador
+    ``PENDENTE-<TICKER>`` e nenhum outro ativo já guarda esse CNPJ. A
+    coluna é única no legado e ON/PN da mesma emissora compartilham o
+    CNPJ, então só um ticker por CNPJ fica com ele — o primeiro em ordem
+    alfabética, porque os tickers são processados nessa ordem e o
+    ``NOT EXISTS`` bloqueia os demais. Um CNPJ real diferente do cadastro
+    nunca é sobrescrito: divergência assim precisa de revisão humana.
+
+    ``cadastros`` é um dict ticker -> cnpj (só dígitos, como no cadastro).
+    Devolve a lista de tickers atualizados, em ordem alfabética. Não faz
+    commit: quem chama decide a transação.
+    """
+    atualizados = []
+    for ticker in sorted(cadastros):
+        cnpj = cnpj_valido(cadastros.get(ticker))
+        if not cnpj:
+            continue
+        resultado = sessao.execute(text("""
+            UPDATE ativos SET cnpj=:cnpj
+            WHERE ticker=:ticker AND (cnpj IS NULL OR cnpj LIKE 'PENDENTE-%')
+              AND NOT EXISTS (SELECT 1 FROM ativos x WHERE x.cnpj=:cnpj AND x.ticker<>:ticker)
+        """), {"ticker": ticker, "cnpj": cnpj})
+        if resultado.rowcount:
+            atualizados.append(ticker)
+    return atualizados
+
+
 def sincronizar(session_factory=None, planilha=None, coletor=None, hoje=None,
                 anos_retroativos=3):
     if session_factory is None:
@@ -124,10 +155,15 @@ def sincronizar(session_factory=None, planilha=None, coletor=None, hoje=None,
         with session_factory() as s:
             from services.catalogo_central import espelhar_acoes_oficiais
             espelho = espelhar_acoes_oficiais(s)
+            # O cadastro já está completo, mas `ativos.cnpj` pode seguir
+            # NULL: este sync nunca copiou o CNPJ para o legado (item 44).
+            atualizados = preencher_cnpj_ativos(
+                s, {t: r.get("cnpj") for t, r in anteriores.items()})
             s.commit()
         return {"universo":len(autorizados),"confirmados":len(autorizados),"novos":0,
                 "alterados":[],"nao_localizados":[],"ambiguos":[],"fontes_consultadas":[],"falhas_fontes":[],
-                "catalogo":espelho}
+                "catalogo":espelho,
+                "cnpj_ativos_atualizados": atualizados}
     hoje = hoje or date.today()
     # A FCA do ano corrente pode ainda não trazer uma companhia recém-listada,
     # em reorganização societária ou com a publicação pendente. Nunca usamos o
@@ -161,7 +197,9 @@ def sincronizar(session_factory=None, planilha=None, coletor=None, hoje=None,
     with session_factory() as s:
         s.execute(text(DDL))
         anteriores = {r["ticker"]: r["cnpj"] for r in s.execute(text("SELECT ticker,cnpj FROM cadastro_cnpj_acoes")).mappings()}
-        # Uma transação, sem modificar tabelas com unicidade legada do CNPJ.
+        # Uma transação. O preenchimento de `ativos.cnpj` respeita a
+        # unicidade legada (ver `preencher_cnpj_ativos`): só um ticker
+        # por CNPJ e nunca sobrescreve um CNPJ real.
         s.execute(text("""
             INSERT INTO cadastro_cnpj_acoes(ticker,cnpj,nome_emissor,setor,codigo_cvm,fonte,referencia_fonte)
             VALUES (:ticker,:cnpj,:nome_emissor,:setor,:codigo_cvm,:fonte,:referencia_fonte)
@@ -181,6 +219,11 @@ def sincronizar(session_factory=None, planilha=None, coletor=None, hoje=None,
                 UPDATE fila_fundamentos_acoes SET proxima_tentativa=NOW()
                 WHERE ticker=:ticker AND estado<>'EM_COLETA'
             """), [{"ticker":t} for t in mudaram])
+        # O cadastro oficial é a fonte da verdade, mas `ativos.cnpj`
+        # nunca foi preenchido por este sync (item 44): preenche aqui os
+        # tickers confirmados, com a mesma regra do sync de FIIs.
+        atualizados = preencher_cnpj_ativos(
+            s, {t: mapa[t]["cnpj"] for t in selecionados})
         from services.catalogo_central import espelhar_acoes_oficiais
         espelho = espelhar_acoes_oficiais(s)
         s.commit()
@@ -190,4 +233,6 @@ def sincronizar(session_factory=None, planilha=None, coletor=None, hoje=None,
             "nao_localizados":sorted(universo-set(selecionados)),
             "ambiguos":sorted(universo & set(ambiguos)),
             "fontes_consultadas": [item[3] for item in mapas_por_ano],
-            "falhas_fontes": erros_fontes, "catalogo":espelho}
+            "falhas_fontes": erros_fontes, "catalogo":espelho,
+            "cnpj_ativos_atualizados": atualizados}
+

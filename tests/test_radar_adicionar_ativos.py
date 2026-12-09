@@ -25,6 +25,24 @@ def _engine_com_ativos():
     return engine
 
 
+def _engine_com_cadastro():
+    engine = _engine_com_ativos()
+    with engine.begin() as conn:
+        conn.exec_driver_sql(
+            "CREATE TABLE cadastro_cnpj_acoes (ticker TEXT PRIMARY KEY,"
+            " cnpj TEXT NOT NULL)")
+        conn.exec_driver_sql(
+            "CREATE TABLE cadastro_cnpj_fiis (ticker TEXT PRIMARY KEY,"
+            " cnpj TEXT NOT NULL)")
+        conn.exec_driver_sql(
+            "INSERT INTO cadastro_cnpj_acoes (ticker, cnpj) VALUES"
+            " ('NOVA3', '33000167000101')")
+        conn.exec_driver_sql(
+            "INSERT INTO cadastro_cnpj_fiis (ticker, cnpj) VALUES"
+            " ('NOVO11', '16706958000132')")
+    return engine
+
+
 def _evento(ticker, classe="ACAO"):
     return {"ticker": ticker, "classe": classe, "referencia": date(2026, 12, 7),
             "preco_atual": Decimal("10"), "variacao": Decimal("-5"),
@@ -162,6 +180,39 @@ class RadarAdicionarAtivosTest(unittest.TestCase):
             os.unlink(caminho)
 
 
+    def test_aprovado_com_cnpj_no_cadastro_e_inserido_com_cnpj(self):
+        engine = _engine_com_cadastro()
+        with Session(engine) as sessao:
+            resultado = adicionar_ativos_aprovados(
+                sessao, [_evento("NOVA3", "ACAO"), _evento("NOVO11", "FII")],
+                date(2026, 12, 7))
+            linhas = sessao.execute(
+                text("SELECT ticker, cnpj, tipo FROM ativos ORDER BY ticker")).all()
+        self.assertEqual(resultado["adicionados"],
+                         [{"ticker": "NOVA3", "classe": "ACAO"},
+                          {"ticker": "NOVO11", "classe": "FII"}])
+        self.assertEqual([(t, c, tipo) for t, c, tipo in linhas],
+                         [("NOVA3", "33000167000101", "ACAO"),
+                          ("NOVO11", "16706958000132", "FII")])
+
+    def test_cnpj_ja_usado_por_outro_ticker_entra_com_null(self):
+        engine = _engine_com_cadastro()
+        with engine.begin() as conn:
+            conn.exec_driver_sql(
+                "INSERT INTO ativos (ticker, cnpj, tipo)"
+                " VALUES ('VELH3', '33000167000101', 'ACAO')")
+        with Session(engine) as sessao:
+            resultado = adicionar_ativos_aprovados(
+                sessao, [_evento("NOVA3", "ACAO")], date(2026, 12, 7))
+            cnpj = sessao.execute(
+                text("SELECT cnpj FROM ativos WHERE ticker='NOVA3'")).scalar()
+        # NOVA3 é outra classe da mesma emissora de VELH3: o CNPJ já tem
+        # dono no legado, então entra NULL e o sync semanal não duplica.
+        self.assertEqual(resultado["adicionados"],
+                         [{"ticker": "NOVA3", "classe": "ACAO"}])
+        self.assertIsNone(cnpj)
+
+
 class CalcularRankingDescritivosTest(unittest.TestCase):
     def test_calcular_ranking_inclui_descritivos_no_evento(self):
         """As 4 chaves da lista Brapi chegam ao evento (mesmo formato de
@@ -278,3 +329,4 @@ class ExecutarRankingAdicionarTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

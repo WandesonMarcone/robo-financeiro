@@ -1,6 +1,11 @@
 import unittest
 import pandas as pd
-from services.cadastro_cnpj_oficial import cnpj_valido, extrair_cadastro, combinar_mapas_oficiais
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import Session
+from services.cadastro_cnpj_oficial import (
+    cnpj_valido, extrair_cadastro, combinar_mapas_oficiais,
+    preencher_cnpj_ativos,
+)
 
 class TestCadastroCNPJ(unittest.TestCase):
     def test_digitos(self):
@@ -48,3 +53,95 @@ class TestCadastroCNPJ(unittest.TestCase):
         ])
         self.assertNotIn("TEST3", mapa)
         self.assertNotIn("TEST3", referencias)
+
+
+def _engine_com_ativos_e_cadastro():
+    engine = create_engine("sqlite:///:memory:")
+    with engine.begin() as conn:
+        conn.exec_driver_sql(
+            "CREATE TABLE ativos (id INTEGER PRIMARY KEY, ticker TEXT UNIQUE,"
+            " cnpj TEXT UNIQUE, tipo TEXT)")
+    return engine
+
+
+class TestPreencherCnpjAtivos(unittest.TestCase):
+    def test_preenche_nulos_quando_cadastro_tem_o_cnpj(self):
+        engine = _engine_com_ativos_e_cadastro()
+        with engine.begin() as conn:
+            conn.exec_driver_sql(
+                "INSERT INTO ativos (ticker, cnpj, tipo) VALUES"
+                " ('PETR3', NULL, 'ACAO'), ('VALE3', NULL, 'ACAO')")
+        with Session(engine) as sessao:
+            atualizados = preencher_cnpj_ativos(sessao, {
+                "PETR3": "33000167000101", "VALE3": "33592510000154"})
+            linhas = dict(sessao.execute(
+                text("SELECT ticker, cnpj FROM ativos")).all())
+        self.assertEqual(atualizados, ["PETR3", "VALE3"])
+        self.assertEqual(linhas["PETR3"], "33000167000101")
+        self.assertEqual(linhas["VALE3"], "33592510000154")
+
+    def test_so_um_ticker_por_cnpj_on_pn_e_segunda_passada_nao_muda_nada(self):
+        engine = _engine_com_ativos_e_cadastro()
+        with engine.begin() as conn:
+            conn.exec_driver_sql(
+                "INSERT INTO ativos (ticker, cnpj, tipo) VALUES"
+                " ('PETR3', NULL, 'ACAO'), ('PETR4', NULL, 'ACAO')")
+        with Session(engine) as sessao:
+            atualizados = preencher_cnpj_ativos(sessao, {
+                "PETR3": "33000167000101", "PETR4": "33000167000101"})
+            linhas = dict(sessao.execute(
+                text("SELECT ticker, cnpj FROM ativos")).all())
+            segunda = preencher_cnpj_ativos(sessao, {
+                "PETR3": "33000167000101", "PETR4": "33000167000101"})
+        # Só o primeiro em ordem alfabética recebe o CNPJ; o outro fica NULL.
+        self.assertEqual(atualizados, ["PETR3"])
+        self.assertEqual(linhas["PETR3"], "33000167000101")
+        self.assertIsNone(linhas["PETR4"])
+        self.assertEqual(segunda, [])
+
+    def test_marcador_pendente_e_substituido_quando_o_cnpj_esta_livre(self):
+        engine = _engine_com_ativos_e_cadastro()
+        with engine.begin() as conn:
+            conn.exec_driver_sql(
+                "INSERT INTO ativos (ticker, cnpj, tipo) VALUES"
+                " ('KNCR11', 'PENDENTE-KNCR11', 'FII')")
+        with Session(engine) as sessao:
+            atualizados = preencher_cnpj_ativos(sessao, {
+                "KNCR11": "16706958000132"})
+            cnpj = sessao.execute(
+                text("SELECT cnpj FROM ativos WHERE ticker='KNCR11'")).scalar()
+        self.assertEqual(atualizados, ["KNCR11"])
+        self.assertEqual(cnpj, "16706958000132")
+
+    def test_nao_toca_cnpj_real_nem_marcador_cujo_cnpj_ja_tem_dono(self):
+        engine = _engine_com_ativos_e_cadastro()
+        with engine.begin() as conn:
+            conn.exec_driver_sql(
+                "INSERT INTO ativos (ticker, cnpj, tipo) VALUES"
+                " ('RENT3', '16670085000155', 'ACAO'),"
+                " ('RENT4', 'PENDENTE-RENT4', 'ACAO'),"
+                " ('DIVER3', '11111111000111', 'ACAO')")
+        with Session(engine) as sessao:
+            atualizados = preencher_cnpj_ativos(sessao, {
+                "RENT4": "16670085000155", "DIVER3": "22222222000122"})
+            linhas = dict(sessao.execute(
+                text("SELECT ticker, cnpj FROM ativos")).all())
+        # RENT4 fica com o marcador de propósito (RENT3 já guarda o CNPJ
+        # da Localiza, decisão da 0020) e DIVER3 mantém o CNPJ real.
+        self.assertEqual(atualizados, [])
+        self.assertEqual(linhas["RENT4"], "PENDENTE-RENT4")
+        self.assertEqual(linhas["DIVER3"], "11111111000111")
+
+    def test_cnpj_invalido_ou_ausente_e_ignorado(self):
+        engine = _engine_com_ativos_e_cadastro()
+        with engine.begin() as conn:
+            conn.exec_driver_sql(
+                "INSERT INTO ativos (ticker, cnpj, tipo) VALUES"
+                " ('TEST3', NULL, 'ACAO')")
+        with Session(engine) as sessao:
+            atualizados = preencher_cnpj_ativos(sessao, {
+                "TEST3": "123", "FALTA3": "33000167000101"})
+            cnpj = sessao.execute(
+                text("SELECT cnpj FROM ativos WHERE ticker='TEST3'")).scalar()
+        self.assertEqual(atualizados, [])
+        self.assertIsNone(cnpj)
