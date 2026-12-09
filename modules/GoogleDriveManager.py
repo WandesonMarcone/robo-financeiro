@@ -24,6 +24,16 @@ _ALIAS_PASTA_ACOES = (
     "Ações",
     "Acoes",
 )
+_PASTA_LOGOS_ETFS = "ETFs"
+_PASTA_LOGOS_BDRS = "BDRs"
+_ALIAS_PASTA_ETFS = (
+    "ETFs",
+    "ETF",
+)
+_ALIAS_PASTA_BDRS = (
+    "BDRs",
+    "BDR",
+)
 _EXTENSOES_LOGO = (".png", ".jpg", ".jpeg", ".webp", ".gif")
 _CAMPOS_ARQUIVO_LOGO = "files(id,name,mimeType,shortcutDetails)"
 _LOGOS_FOLDER_PADRAO = "1CwnYl7lq5U49vVr-BZBNC737tfvyyhuW"
@@ -490,11 +500,23 @@ class GoogleDriveManager:
         return {"id": meta.get("id"), "name": meta.get("name")}
 
     def _nome_subpasta_logo(self, tipo):
-        return _PASTA_LOGOS_FIIS if str(tipo or "").lower().startswith("fii") else _PASTA_LOGOS_ACOES
+        texto = str(tipo or "").lower()
+        if texto.startswith("fii"):
+            return _PASTA_LOGOS_FIIS
+        if texto.startswith("etf"):
+            return _PASTA_LOGOS_ETFS
+        if texto.startswith("bdr"):
+            return _PASTA_LOGOS_BDRS
+        return _PASTA_LOGOS_ACOES
 
     def _aliases_subpasta_logo(self, tipo):
-        if str(tipo or "").lower().startswith("fii"):
+        texto = str(tipo or "").lower()
+        if texto.startswith("fii"):
             return _ALIAS_PASTA_FIIS
+        if texto.startswith("etf"):
+            return _ALIAS_PASTA_ETFS
+        if texto.startswith("bdr"):
+            return _ALIAS_PASTA_BDRS
         return _ALIAS_PASTA_ACOES
 
     def _subpasta_logos(self, tipo, criar=False):
@@ -577,7 +599,7 @@ class GoogleDriveManager:
         return None
 
     def buscar_logo_catalogo(self, ticker: str, tipo: str = ""):
-        """Localiza a logo no catálogo Ícones B3/Ações|FIIs. Não cria pastas."""
+        """Localiza a logo no catálogo Ícones B3/Ações|FIIs|ETFs|BDRs. Não cria pastas."""
         chave = str(ticker or "").strip().upper()
         if not chave:
             return None
@@ -594,7 +616,7 @@ class GoogleDriveManager:
         return self._buscar_logo_na_pasta(raiz["id"], chave)
 
     def listar_logos_pasta(self, tipo):
-        """Lista os arquivos da subpasta de logos (Ações ou FIIs).
+        """Lista os arquivos da subpasta de logos (Ações, FIIs, ETFs ou BDRs).
 
         Devolve dicts ``{id, name, mimeType}`` com atalhos já resolvidos
         para o arquivo real. Levanta ``ValueError`` quando a subpasta não é
@@ -647,7 +669,7 @@ class GoogleDriveManager:
         return buf.getvalue()
 
     def salvar_logo_catalogo(self, ticker: str, conteudo_bytes: bytes, tipo: str = "", mime_type: str = "image/png"):
-        """Grava logo nova em Ações/FIIs. Não sobrescreve e não torna pública."""
+        """Grava logo nova em Ações/FIIs/ETFs/BDRs. Não sobrescreve e não torna pública."""
         chave = str(ticker or "").strip().upper()
         if not chave or not conteudo_bytes:
             return None
