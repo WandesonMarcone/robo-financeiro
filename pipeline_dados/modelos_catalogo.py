@@ -28,12 +28,14 @@ Isso NAO cria/altera nada em producao: ``create_all`` continua opt-in
 from datetime import datetime
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     Column,
     DateTime,
     ForeignKey,
     Index,
     Integer,
+    Numeric,
     String,
     Text,
     UniqueConstraint,
@@ -77,6 +79,30 @@ class Empresa(BaseCatalogo):
     # CNPJ pode ser nulo apenas para registros ainda nao conciliados com uma
     # fonte oficial. O PostgreSQL/SQLite permitem varios NULL em coluna unica.
     cnpj = Column(String(20), nullable=True, index=True)
+    # Raiz de 4 letras do ticker (ex.: PETR). Chave provisória do vínculo
+    # (migração 0039): identifica a empresa quando o CNPJ ainda não é
+    # conhecido. Uma raiz aponta para no máximo uma empresa (verificado
+    # em 10/12/2026); uma empresa pode ter duas raízes (troca de ticker,
+    # ex.: EMBJ3/EMBR3) — por isso a unicidade é por raiz, não por CNPJ.
+    raiz = Column(String(10), nullable=True, index=True)
+    # Valor total da empresa (migração 0039): soma do valor de cada
+    # classe (ON + PN + units). Fica UMA vez aqui; cada ticker guarda só
+    # o valor da sua classe e herda o total para exibição. Nunca somar
+    # os tickers (hoje a fonte já reporta o total por ticker).
+    valor_mercado_total = Column(Numeric(28, 2), nullable=True)
+    # Total de ações da empresa (migração 0039): fica UMA vez aqui, não
+    # por ticker. Verificado em 10/12/2026: o "Nro. Ações" do Fundamentus
+    # é o total da empresa, igual para ON e PN — não é quantidade por
+    # classe. Sem fonte no sistema hoje; fica NULL até a primeira
+    # captura. A quantidade POR CLASSE (quantas ON, quantas PN) está na
+    # estrutura de capital da CVM (ITR/DFP, "Composição do Capital
+    # Social", ou Formulário de Referência) e a extração dela é
+    # follow-up.
+    qtd_acoes_total = Column(BigInteger, nullable=True)
+    # Quantidade de acionistas (migração 0039): dado da EMPRESA, nunca
+    # soma por ticker (um mesmo acionista pode ter ON e PN). Nenhuma
+    # fonte do sistema a traz hoje; fica NULL até a primeira captura.
+    qtd_acionistas = Column(Integer, nullable=True)
     nome = Column(String(255), nullable=False, index=True)
     razao_social = Column(String(255), nullable=True)
     nome_comercial = Column(String(255), nullable=True)
