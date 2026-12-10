@@ -634,9 +634,11 @@ class RepositorioCatalogo:
 
         Por padrao NAO cria o ativo: o ticker precisa existir em ``ativos`` ou
         ser criado explicitamente por um importador de fonte oficial. Quando
-        ``criar_ativo=True``, o CNPJ financeiro recebe o placeholder
-        ``PENDENTE-<TICKER>`` porque a coluna legada exige unicidade por ativo e
-        o CNPJ real pertence a empresa (que pode ter varios tickers).
+        ``criar_ativo=True``, o CNPJ do cadastro oficial é gravado em
+        ``ativos`` — e pode se repetir entre tickers da mesma empresa (ON e
+        PN): desde a migração 0039 o CNPJ é único por EMPRESA, não por
+        ticker. Só quando o CNPJ não é conhecido o ativo recebe o
+        placeholder ``PENDENTE-<TICKER>``.
 
         Se o ativo ja estiver vinculado a OUTRA empresa, levanta
         :class:`ConflitoVinculoAtivo`; o vinculo existente nunca e trocado
@@ -680,11 +682,11 @@ class RepositorioCatalogo:
                     cnpj_oficial = normalizar_cnpj(linha[0]) if linha else None
                 except Exception:
                     cnpj_oficial = None
-                if cnpj_oficial and session.query(Ativo).filter(Ativo.cnpj == cnpj_oficial).first():
-                    # A tabela legada exige CNPJ único; o cadastro oficial por
-                    # ticker continua preservando o vínculo sem duplicar a
-                    # identidade física no legado.
-                    cnpj_oficial = None
+                # Modelo por empresa (migração 0039): o CNPJ pode se
+                # repetir entre tickers da mesma empresa (ON e PN) — a
+                # regra antiga ("um ticker por CNPJ", que zerava o CNPJ
+                # aqui) foi revertida. Só fica PENDENTE quando o CNPJ
+                # não é conhecido.
                 ativo = Ativo(
                     ticker=chave,
                     cnpj=cnpj_oficial or f"PENDENTE-{chave}",

@@ -11,11 +11,14 @@ Caminho de cadastro reutilizado (nada de novo aqui):
 
 * A inserção é a mesma de ``services/universo_acoes.py``:
   ``INSERT INTO ativos(ticker, cnpj, tipo) VALUES (:ticker, :cnpj, :tipo)
-  ON CONFLICT(ticker) DO NOTHING``. O CNPJ já vem do cadastro oficial
+  ON CONFLICT(ticker) DO NOTHING``. O CNPJ vem do cadastro oficial
   quando o ticker é conhecido (CVM para ações, cadastro de FIIs para
-  FIIs); quando não é conhecido, fica NULL e é resolvido depois pelos
-  syncs semanais; o coletor FNET associa documentos de FII por ticker,
-  sem CNPJ.
+  FIIs) ou do ticker irmão com a mesma raiz (Plano A); quando não é
+  conhecido, fica NULL e é resolvido depois pelos syncs semanais. Depois
+  de inserir, o ticker é vinculado à empresa (``services.empresas``):
+  pelo CNPJ quando conhecido, pela raiz de 4 letras quando não
+  (Plano B, provisório) — assim um ticker novo já herda os dados da
+  empresa de um irmão que esteja no sistema.
 * A linha da planilha (BD_Acoes/BD_Fiis) NÃO é criada neste run: o workflow
   do mercado amplo não tem credenciais do Google Sheets. Ela é criada pela
   noturna seguinte, pelos scrapers existentes, que adicionam sozinhos os
@@ -28,7 +31,9 @@ Latências honestas (o ativo entra no universo hoje, os documentos não):
   documentos dele como PENDENTE (janela de 30 dias).
 * Ações: os documentos (IPE/CVM) só começam a fluir depois que o sync
   semanal da CVM resolver o CNPJ e a próxima varredura IPE rodar — até
-  ~1 semana no pior caso.
+  ~1 semana no pior caso. Com o vínculo pela raiz (Plano B), os
+  documentos da empresa já aparecem para o ticker novo assim que um
+  irmão estiver no sistema, sem esperar o CNPJ.
 
 O que este módulo NÃO faz:
 
@@ -55,6 +60,12 @@ import logging
 import os
 
 from sqlalchemy import text
+
+from services.empresas import (
+    FONTE_VINCULO_RADAR,
+    resolver_cnpj_ticker,
+    vincular_ticker_a_empresa,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -100,46 +111,22 @@ def _resumo_github(resultado, referencia):
 
 
 def _cnpj_do_cadastro(sessao, ticker, classe):
-    """Devolve o CNPJ do cadastro oficial para o ticker, ou ``None``.
+    """Devolve o CNPJ do ticker (Plano A), ou ``None``.
 
-    O cadastro é a fonte oficial (CVM): ações em ``cadastro_cnpj_acoes``,
-    FIIs em ``cadastro_cnpj_fiis``. Devolve ``None`` quando o ticker não
-    está no cadastro, quando o CNPJ já está em outro ativo (a coluna é
-    única no legado e ON/PN compartilham o CNPJ) ou quando o cadastro
-    ainda não existe (instalação nova, testes sem o cadastro). Nunca
-    levanta exceção: no pior caso o ativo entra com CNPJ NULL e o sync
-    semanal preenche depois. O rollback em caso de falha protege a
-    transação do chamador (no Postgres, uma consulta com erro aborta
-    a transação corrente).
+    Ordem (``services.empresas.resolver_cnpj_ticker``): (a) o cadastro
+    oficial (CVM para ações, cadastro de FIIs para FIIs); (b) o ticker
+    irmão com a mesma raiz de 4 letras que já esteja no sistema. O CNPJ
+    pode se repetir entre tickers da mesma empresa (ON e PN): desde a
+    migração 0039 ele é único por EMPRESA, não por ticker, e é justamente
+    essa repetição que vincula os irmãos à mesma empresa. Devolve ``None``
+    quando o ticker não está em nenhuma das fontes — nesse caso o ativo
+    entra com CNPJ NULL e é vinculado pela raiz (Plano B). Nunca levanta
+    exceção: no pior caso o ativo entra sem CNPJ e o sync semanal
+    preenche depois. O rollback em caso de falha protege a transação do
+    chamador (no Postgres, uma consulta com erro aborta a transação
+    corrente).
     """
-    tabela = ("cadastro_cnpj_fiis" if classe == "FII"
-              else "cadastro_cnpj_acoes")
-    try:
-        linha = sessao.execute(
-            text(f"SELECT cnpj FROM {tabela} WHERE ticker=:ticker"),
-            {"ticker": ticker}).first()
-    except Exception:
-        try:
-            sessao.rollback()
-        except Exception:
-            pass
-        return None
-    if not linha:
-        return None
-    cnpj = "".join(c for c in str(linha[0] or "") if c.isdigit())
-    if len(cnpj) != 14:
-        return None
-    try:
-        ocupado = sessao.execute(
-            text("SELECT 1 FROM ativos WHERE cnpj=:cnpj AND ticker<>:ticker"),
-            {"cnpj": cnpj, "ticker": ticker}).scalar()
-    except Exception:
-        try:
-            sessao.rollback()
-        except Exception:
-            pass
-        return None
-    return None if ocupado else cnpj
+    return resolver_cnpj_ticker(sessao, ticker, classe)
 
 
 def adicionar_ativos_aprovados(sessao, qualificados, referencia, *,
@@ -194,6 +181,12 @@ def adicionar_ativos_aprovados(sessao, qualificados, referencia, *,
                 sessao.rollback()
                 resultado["falhas"].append({"ticker": ticker, "erro": str(exc)})
                 continue
+            # Modelo por empresa: vincula o ticker à empresa pelo CNPJ
+            # (Plano A) ou, sem CNPJ, pela raiz de 4 letras (Plano B).
+            # Nunca levanta exceção e nunca bloqueia a adição: se o
+            # vínculo falhar, o sync semanal resolve depois.
+            vincular_ticker_a_empresa(sessao, ticker, cnpj=cnpj,
+                                      fonte=FONTE_VINCULO_RADAR)
             adicionados += 1
             resultado["adicionados"].append({"ticker": ticker, "classe": classe})
     except Exception as exc:  # pragma: no cover - defesa final

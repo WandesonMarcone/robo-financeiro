@@ -28,8 +28,17 @@ class Ativo(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     ticker: Mapped[str] = mapped_column(String(10), unique=True, nullable=False)
-    cnpj: Mapped[str] = mapped_column(String(20), unique=True, nullable=False)
+    # Modelo por empresa (migração 0039): o CNPJ é único por EMPRESA
+    # (em `empresas.cnpj`), não por ticker — ON e PN da mesma emissora
+    # guardam o MESMO CNPJ em `ativos`, e ele pode ser NULL até o sync
+    # CVM resolver. A restrição UNIQUE do legado foi removida na 0039.
+    cnpj: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
     tipo: Mapped[TipoAtivo] = mapped_column(Enum(TipoAtivo), nullable=False)
+    # Auditoria de entrada (migração 0039): quando o ativo entrou e por
+    # qual caminho (RADAR_AUTO_ADD, SINCRONIZAR_UNIVERSO, ...). Linhas
+    # antigas ficam NULL (sem dado inventado).
+    criado_em: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    fonte: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
 
     dados_acoes: Mapped[List["DadosFinanceirosAcoes"]] = relationship(back_populates="ativo", cascade="all, delete-orphan")
     dados_fiis: Mapped[List["DadosFinanceirosFiis"]] = relationship(back_populates="ativo", cascade="all, delete-orphan")
@@ -159,6 +168,12 @@ class DocumentosQualitativos(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     ativo_id: Mapped[int] = mapped_column(ForeignKey('ativos.id'), nullable=False, index=True) # 👈 Índice adicionado
+    # Modelo por empresa (migração 0039): a empresa dona do documento.
+    # Todos os tickers da empresa veem os documentos dela (a exibição
+    # busca por `empresa_id` ou pelos tickers da empresa); o `ativo_id`
+    # continua sendo o ticker representante. NULL em documentos antigos
+    # até o backfill da 0039 (ou quando o ativo ainda não tem empresa).
+    empresa_id: Mapped[Optional[int]] = mapped_column(ForeignKey('empresas.id'), nullable=True, index=True)
     data_publicacao: Mapped[date] = mapped_column(Date, nullable=False, index=True)          # 👈 Índice adicionado para ordenação rápida
     tipo_documento: Mapped[str] = mapped_column(String(255), nullable=False)
 

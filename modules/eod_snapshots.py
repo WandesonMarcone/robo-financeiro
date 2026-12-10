@@ -19,6 +19,10 @@ ABA_ACOES = "BD_Acoes"
 ABA_FIIS = "BD_FIIs"
 FUSO_SP = "America/Sao_Paulo"
 FONTE_SHEETS = "Google Sheets"
+# Origem do fechamento usado no snapshot mínimo de um órfão (ticker do
+# sistema fora da planilha): a importação das 02:00 já grava o pregão de
+# todo o mercado em `mercado_cotacoes_eod`.
+FONTE_COTACAO_EOD = "mercado_cotacoes_eod"
 HORA_FECHAMENTO_EOD = 18
 
 # Indices 0-based das abas, alinhados ao scraper (A=0).
@@ -207,6 +211,74 @@ def _ler_aba(planilha, nome):
     return aba.get_all_values()
 
 
+def _completar_orfaos(sessao, payloads_acoes, payloads_fiis, data_ref,
+                    agora_dt=None):
+    """Acrescenta aos payloads os tickers do sistema fora da planilha.
+
+    A noturna cobre TODOS os ativos do sistema (``ativos``), não só a
+    planilha: a checagem EOD (``auditar_cobertura_snapshots``) já espera
+    esse universo (122 ações / 35 FIIs) e falhava porque os órfãos (em
+    ``ativos``, fora da planilha — 25 em 10/12/2026) nunca ganhavam
+    snapshot. O órfão ganha um snapshot mínimo com o fechamento do dia,
+    lido de ``mercado_cotacoes_eod`` (a importação das 02:00 já grava o
+    pregão de todo o mercado). Só o preço entra — os demais indicadores
+    ficam para quando o garimpo criar a linha do ticker na planilha
+    (o rodízio da noturna continua lendo a planilha, porque ele escreve
+    os indicadores nas linhas dela; trocar o universo do rodízio é
+    follow-up). Sem cotação no dia, o ticker continua sem snapshot
+    (não se inventa preço) e a checagem lista a falta como antes.
+    Nunca levanta exceção: em falha, devolve os payloads como estavam
+    (a cobertura não piora). Devolve (adicionados_acoes, adicionados_fiis).
+    """
+    try:
+        from sqlalchemy import text
+
+        from services.empresas import universo_sistema
+
+        universo = universo_sistema(sessao)
+        if not universo["acoes"] and not universo["fiis"]:
+            return 0, 0
+        cotacoes = {}
+        for ticker, fechamento in sessao.execute(
+            text("SELECT ticker, fechamento FROM mercado_cotacoes_eod "
+                 "WHERE data_referencia=:dia"),
+            {"dia": data_ref},
+        ).all():
+            try:
+                preco = float(fechamento)
+            except (TypeError, ValueError):
+                continue
+            if preco > 0:
+                cotacoes[str(ticker).strip().upper()] = preco
+        adicionados = {"acoes": 0, "fiis": 0}
+        for chave, payloads in (("acoes", payloads_acoes),
+                                ("fiis", payloads_fiis)):
+            presentes = {str(p.get("ticker") or "").strip().upper()
+                         for p in payloads}
+            for ticker in universo[chave]:
+                if ticker in presentes or ticker not in cotacoes:
+                    continue
+                payload = _payload_meta(ticker, agora_dt)
+                payload["fonte"] = FONTE_COTACAO_EOD
+                payload["fonte_primaria"] = FONTE_COTACAO_EOD
+                payload["url_origem"] = None
+                payload["preco"] = cotacoes[ticker]
+                payloads.append(payload)
+                adicionados[chave] += 1
+        if adicionados["acoes"] or adicionados["fiis"]:
+            logger.info(
+                "EOD snapshots: órfãos completados a partir de %s: "
+                "ações=%s FIIs=%s data=%s",
+                FONTE_COTACAO_EOD, adicionados["acoes"],
+                adicionados["fiis"], data_ref,
+            )
+        return adicionados["acoes"], adicionados["fiis"]
+    except Exception as exc:
+        logger.warning("EOD snapshots: órfãos não completados (%s); "
+                       "segue só com a planilha.", type(exc).__name__)
+        return 0, 0
+
+
 def persistir_catalogo_sheets(planilha, agora_dt=None, session_factory=None):
     """Le o catalogo completo das abas e tenta gravar no Neon.
 
@@ -218,6 +290,25 @@ def persistir_catalogo_sheets(planilha, agora_dt=None, session_factory=None):
         data_ref = data_referencia_eod(agora_dt)
         payloads_acoes = montar_payloads_acoes(linhas_acoes, agora_dt)
         payloads_fiis = montar_payloads_fiis(linhas_fiis, agora_dt)
+        # Noturna cobre o sistema inteiro: completa os tickers de
+        # `ativos` que não estão na planilha com o fechamento do dia
+        # (best-effort; sem ele, segue só com a planilha).
+        try:
+            fabrica = session_factory
+            if fabrica is None:
+                from pipeline_dados.conexao import obter_session_factory
+
+                fabrica = obter_session_factory()
+            sessao_orfaos = fabrica()
+            try:
+                _completar_orfaos(sessao_orfaos, payloads_acoes,
+                                  payloads_fiis, data_ref, agora_dt)
+            finally:
+                sessao_orfaos.close()
+        except Exception as exc:
+            logger.warning("EOD snapshots: universo do sistema indisponível "
+                           "(%s); segue só com a planilha.",
+                           type(exc).__name__)
         from pipeline_dados.repositorio_snapshots import persistir_snapshots
 
         resumo = persistir_snapshots(
