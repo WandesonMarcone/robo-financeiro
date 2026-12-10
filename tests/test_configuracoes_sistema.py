@@ -5,12 +5,14 @@ from sqlalchemy.orm import sessionmaker
 
 from pipeline_dados.banco_dados import Base
 from services.configuracoes_sistema import (
+    TIPOS_DOCUMENTOS_PADRAO,
     definir_janela_documentos_dias,
     definir_regras_documentos,
     definir_tipos_documentos,
     obter_janela_documentos_dias,
     obter_regras_documentos,
     obter_tipos_documentos,
+    tipo_documento_permitido,
 )
 
 
@@ -60,6 +62,42 @@ class ConfiguracoesSistemaTest(unittest.TestCase):
         self.assertEqual(resultado["ACAO"], {"days": 7, "types": ["Comunicado ao Mercado"]})
         self.assertEqual(resultado["FII"], {"days": 60, "types": ["Informe Mensal"]})
         self.assertEqual(obter_regras_documentos(self.session)["FII"], {"days": 60, "types": ["Informe Mensal"]})
+
+    def test_regras_padrao_fii_contem_os_tipos_novos(self):
+        # Sessao fresca, sem nada salvo: valem os padroes.
+        regras = obter_regras_documentos(self.session)
+        tipos = regras["FII"]["types"]
+        novos = [
+            "Comunicado ao Mercado",
+            "Ata de Assembleia",
+            "Assembleia Geral",
+            "Nova Emissao de Cotas",
+            "Oferta Publica",
+            "Proposta Emissão de Cotas",
+            "Laudo de Avaliacao",
+            "Relatorio Anual",
+            "Relatorio do Administrador",
+            "Regulamento",
+            "Prospecto",
+            "Alteracao de Regulamento",
+            "Relatório do Representante de Cotistas",
+            "Carta Consulta",
+            "Sumário das Decisões",
+            "Proposta do Administrador",
+            "Rentabilidade",
+        ]
+        self.assertEqual(len(TIPOS_DOCUMENTOS_PADRAO["FII"]), 27)
+        for tipo in novos:
+            self.assertIn(tipo, tipos)
+            self.assertTrue(tipo_documento_permitido(tipo, "FII", self.session))
+        for tipo in (
+            "Comunicado ao Mercado",
+            "Ata de Assembleia",
+            "Oferta Publica",
+            "Rentabilidade",
+        ):
+            self.assertTrue(tipo_documento_permitido(tipo, "FII", self.session))
+        self.assertFalse(tipo_documento_permitido("Outros", "FII", self.session))
 
     def test_definir_regras_lista_vazia_desliga_a_classe_informada(self):
         # Desmarcar todos os tipos de uma classe (lista vazia) desliga a coleta dela,
