@@ -1,7 +1,7 @@
 import inspect
 import unittest
 import urllib.error
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 from sqlalchemy import create_engine, text
@@ -323,10 +323,11 @@ class ImportarDescritivosTest(unittest.TestCase):
             conn.exec_driver_sql('CREATE TABLE catalogo_acoes_fiis (ticker TEXT PRIMARY KEY, classe TEXT, nome TEXT, setor TEXT, subsetor TEXT, valor_mercado NUMERIC, fonte_cadastro TEXT)')
 
     def cotacao(self, ticker, classe, preco=50, mudanca=5, nome=None,
-                setor=None, subsetor=None, valor_mercado=None):
+                setor=None, subsetor=None, valor_mercado=None,
+                volume=200000):
         return {"ticker": ticker, "classe": classe, "preco": Decimal(str(preco)),
                 "variacao_dia": Decimal(str(mudanca)), "data": self.ref,
-                "volume": Decimal("200000"), "nome": nome or ticker,
+                "volume": Decimal(str(volume)), "nome": nome or ticker,
                 "setor": setor, "subsetor": subsetor,
                 "valor_mercado": (Decimal(str(valor_mercado))
                                   if valor_mercado is not None else None)}
@@ -338,8 +339,8 @@ class ImportarDescritivosTest(unittest.TestCase):
                  self.cotacao('FIIR11', 'FII', 97, -3),
                  self.cotacao('NVDC34', 'BDR', nome='NVDC34',
                               setor='Electronic Technology', subsetor='Semiconductors',
-                              valor_mercado=17991824770815.746),
-                 self.cotacao('IVVB11', 'ETF', nome='IVVB11')]
+                              valor_mercado=17991824770815.746, volume=25_000_000),
+                 self.cotacao('IVVB11', 'ETF', nome='IVVB11', volume=15_000_000)]
         with Session(self.engine) as sessao:
             importar(sessao, ativos, lote1, self.ref, 'BRAPI_LIST', self.minimos)
             linha = sessao.execute(text(
@@ -357,8 +358,9 @@ class ImportarDescritivosTest(unittest.TestCase):
             lote2 = [self.cotacao('ACAO3', 'ACAO', 90, -10),
                      self.cotacao('FIIR11', 'FII', 97, -3),
                      self.cotacao('NVDC34', 'BDR', nome='NVDC34', setor='Other',
-                                  subsetor='Other', valor_mercado=1),
-                     self.cotacao('IVVB11', 'ETF', nome='IVVB11')]
+                                  subsetor='Other', valor_mercado=1,
+                                  volume=25_000_000),
+                     self.cotacao('IVVB11', 'ETF', nome='IVVB11', volume=15_000_000)]
             importar(sessao, ativos, lote2, self.ref, 'BRAPI_LIST', self.minimos)
             linha = sessao.execute(text(
                 "SELECT nome,setor,subsetor,valor_mercado FROM instrumentos_internacionais "
@@ -372,14 +374,14 @@ class ImportarDescritivosTest(unittest.TestCase):
                   ('BDR', 'NVDC34'), ('ETF', 'IVVB11')}
         lote1 = [self.cotacao('ACAO3', 'ACAO', 90, -10),
                  self.cotacao('FIIR11', 'FII', 97, -3),
-                 self.cotacao('NVDC34', 'BDR', nome='NVDC34'),
-                 self.cotacao('IVVB11', 'ETF', nome='IVVB11')]
+                 self.cotacao('NVDC34', 'BDR', nome='NVDC34', volume=25_000_000),
+                 self.cotacao('IVVB11', 'ETF', nome='IVVB11', volume=15_000_000)]
         with Session(self.engine) as sessao:
             importar(sessao, ativos, lote1, self.ref, 'BRAPI_LIST', self.minimos)
             ativos2 = ativos | {('BDR', 'AAPL34')}
             lote2 = lote1 + [self.cotacao('AAPL34', 'BDR', nome='Apple Inc.',
                                           setor='Technology', subsetor='Consumer Electronics',
-                                          valor_mercado=3000000000000)]
+                                          valor_mercado=3000000000000, volume=25_000_000)]
             importar(sessao, ativos2, lote2, self.ref, 'BRAPI_LIST', self.minimos)
             linha = sessao.execute(text(
                 "SELECT nome,setor FROM instrumentos_internacionais "
@@ -479,8 +481,8 @@ class ImportarDescritivosTest(unittest.TestCase):
                   ('BDR', 'NVDC34'), ('ETF', 'IVVB11')}
         lote = [self.cotacao('ACAO3', 'ACAO', 90, -10),
                 self.cotacao('FIIR11', 'FII', 97, -3),
-                self.cotacao('NVDC34', 'BDR', nome='NVDC34'),
-                self.cotacao('IVVB11', 'ETF', nome='IVVB11')]
+                self.cotacao('NVDC34', 'BDR', nome='NVDC34', volume=25_000_000),
+                self.cotacao('IVVB11', 'ETF', nome='IVVB11', volume=15_000_000)]
         with Session(engine) as sessao:
             resultado = importar(sessao, ativos, lote, self.ref,
                                  'BRAPI_LIST', self.minimos)
@@ -491,6 +493,98 @@ class ImportarDescritivosTest(unittest.TestCase):
                 "SELECT nome FROM instrumentos_internacionais "
                 "WHERE ticker='NVDC34'")).first()
             self.assertEqual(linha[0], 'NVDC34')
+
+    def _semear_historico(self, sessao, ticker, classe, volumes):
+        """Grava volumes de pregões anteriores em mercado_cotacoes_eod."""
+        for i, volume in enumerate(volumes):
+            sessao.execute(text(
+                "INSERT INTO mercado_cotacoes_eod "
+                "(data_referencia,classe,ticker,fechamento,variacao_dia,"
+                "volume_financeiro_estimado,fonte) "
+                "VALUES (:dia,:classe,:ticker,50,0,:volume,'BRAPI_LIST')"),
+                {"dia": self.ref - timedelta(days=i + 1), "classe": classe,
+                 "ticker": ticker, "volume": str(volume)})
+        sessao.commit()
+
+    def test_etf_novo_abaixo_do_piso_nao_e_registrado(self):
+        """ETF novo com volume do dia abaixo de R$ 10M não entra no catálogo
+        (sem histórico, a média usa o volume do dia da lista da Brapi) —
+        mas o fechamento EOD continua gravado com o mercado inteiro."""
+        ativos = {('ACAO', 'ACAO3'), ('FII', 'FIIR11'),
+                  ('BDR', 'NVDC34'), ('ETF', 'BAIX11')}
+        lote = [self.cotacao('ACAO3', 'ACAO', 90, -10),
+                self.cotacao('FIIR11', 'FII', 97, -3),
+                self.cotacao('NVDC34', 'BDR', nome='NVDC34', volume=25_000_000),
+                self.cotacao('BAIX11', 'ETF', nome='BAIX11', volume=9_000_000)]
+        with Session(self.engine) as sessao:
+            importar(sessao, ativos, lote, self.ref, 'BRAPI_LIST', self.minimos)
+            self.assertIsNone(sessao.execute(text(
+                "SELECT ticker FROM instrumentos_internacionais "
+                "WHERE ticker='BAIX11'")).first())
+            self.assertEqual(sessao.execute(text(
+                "SELECT COUNT(*) FROM mercado_cotacoes_eod")).scalar(), 4)
+
+    def test_bdr_novo_acima_do_piso_pela_media_de_5_pregoes_e_registrado(self):
+        """BDR novo cujo volume do dia (R$ 10M) está abaixo do piso de
+        R$ 20M, mas cuja média dos últimos 5 pregões é R$ 26M, entra no
+        catálogo — a média usa o EOD, que já contém o pregão de hoje."""
+        ativos = {('ACAO', 'ACAO3'), ('FII', 'FIIR11'),
+                  ('BDR', 'NVDC34'), ('ETF', 'IVVB11')}
+        lote = [self.cotacao('ACAO3', 'ACAO', 90, -10),
+                self.cotacao('FIIR11', 'FII', 97, -3),
+                self.cotacao('NVDC34', 'BDR', nome='NVDC34', volume=10_000_000),
+                self.cotacao('IVVB11', 'ETF', nome='IVVB11', volume=15_000_000)]
+        with Session(self.engine) as sessao:
+            self._semear_historico(sessao, 'NVDC34', 'BDR', [30_000_000] * 4)
+            importar(sessao, ativos, lote, self.ref, 'BRAPI_LIST', self.minimos)
+            linha = sessao.execute(text(
+                "SELECT nome FROM instrumentos_internacionais "
+                "WHERE ticker='NVDC34'")).first()
+            self.assertEqual(linha[0], 'NVDC34')
+
+    def test_preco_menor_que_um_real_nao_e_registrado(self):
+        """ETF novo com volume alto (R$ 50M) mas preço abaixo de R$ 1,00
+        não entra no catálogo — mesmo piso de preço do Radar."""
+        ativos = {('ACAO', 'ACAO3'), ('FII', 'FIIR11'),
+                  ('BDR', 'NVDC34'), ('ETF', 'PENN11')}
+        lote = [self.cotacao('ACAO3', 'ACAO', 90, -10),
+                self.cotacao('FIIR11', 'FII', 97, -3),
+                self.cotacao('NVDC34', 'BDR', nome='NVDC34', volume=25_000_000),
+                self.cotacao('PENN11', 'ETF', preco=0.50, nome='PENN11',
+                             volume=50_000_000)]
+        with Session(self.engine) as sessao:
+            importar(sessao, ativos, lote, self.ref, 'BRAPI_LIST', self.minimos)
+            self.assertIsNone(sessao.execute(text(
+                "SELECT ticker FROM instrumentos_internacionais "
+                "WHERE ticker='PENN11'")).first())
+            self.assertEqual(sessao.execute(text(
+                "SELECT COUNT(*) FROM mercado_cotacoes_eod")).scalar(), 4)
+
+    def test_linha_existente_nao_e_tocada_pelo_filtro(self):
+        """Os 10+10 mantidos: linha já cadastrada não é apagada nem alterada
+        pelo filtro, mesmo com o volume do dia muito abaixo do piso — o
+        filtro só barra NOVOS registros."""
+        ativos = {('ACAO', 'ACAO3'), ('FII', 'FIIR11'),
+                  ('BDR', 'NVDC34'), ('ETF', 'IVVB11')}
+        lote = [self.cotacao('ACAO3', 'ACAO', 90, -10),
+                self.cotacao('FIIR11', 'FII', 97, -3),
+                self.cotacao('NVDC34', 'BDR', nome='NVDC34', volume=100),
+                self.cotacao('IVVB11', 'ETF', nome='IVVB11', volume=15_000_000)]
+        with Session(self.engine) as sessao:
+            sessao.execute(text(
+                "INSERT INTO instrumentos_internacionais "
+                "(ticker,tipo,nome,simbolo_yahoo_br,setor,subsetor,valor_mercado,"
+                "fonte_cadastro,ativo) VALUES "
+                "('NVDC34','BDR','NVIDIA Corporation','NVDC34.SA','Technology',"
+                "'Semiconductors',17991824770815.746,'COLETA_NOTURNA',TRUE)"))
+            sessao.commit()
+            importar(sessao, ativos, lote, self.ref, 'BRAPI_LIST', self.minimos)
+            linha = sessao.execute(text(
+                "SELECT nome,setor,fonte_cadastro FROM instrumentos_internacionais "
+                "WHERE ticker='NVDC34'")).first()
+            self.assertEqual(linha[0], 'NVIDIA Corporation')
+            self.assertEqual(linha[1], 'Technology')
+            self.assertEqual(linha[2], 'COLETA_NOTURNA')
 
     def test_importar_sem_tabela_de_catalogo_nao_perde_o_fechamento(self):
         """Migration 0034 ainda não aplicada: o catálogo falha, mas o
