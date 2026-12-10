@@ -47,12 +47,26 @@ def obter_tipos_documentos(session=None):
             session.close()
 
 def definir_tipos_documentos(tipos, session=None):
-    permitidos = {k: list(dict.fromkeys(str(x).strip() for x in (tipos or {}).get(k, []) if str(x).strip())) for k in TIPOS_DOCUMENTOS_PADRAO}
+    """Salva os tipos aceitos na coleta, sem apagar as classes nao informadas.
+
+    Antes, uma classe ausente do payload era zerada (``.get(k, [])``), o que
+    apagava silenciosamente os tipos da outra classe. Agora so as classes
+    presentes no payload sao atualizadas; as demais mantem o valor salvo
+    (ou o padrao, se ainda nao houver nada salvo).
+    """
     propria = session is None
     if propria:
         from atualizador_documentos import SessionDB
         session = SessionDB()
     try:
+        atuais = obter_tipos_documentos(session)
+        entrada = tipos or {}
+        permitidos = {}
+        for k in TIPOS_DOCUMENTOS_PADRAO:
+            if k in entrada:
+                permitidos[k] = list(dict.fromkeys(str(x).strip() for x in entrada.get(k, []) if str(x).strip()))
+            else:
+                permitidos[k] = list(atuais.get(k, TIPOS_DOCUMENTOS_PADRAO[k]))
         item = session.get(ConfiguracaoSistema, CHAVE_TIPOS_DOCUMENTOS)
         valor = json.dumps(permitidos, ensure_ascii=False)
         if item is None:
@@ -100,11 +114,25 @@ def obter_regras_documentos(session=None):
 
 
 def definir_regras_documentos(regras, session=None):
+    """Salva as regras por classe, sem redefinir as classes nao informadas.
+
+    Antes, uma classe ausente do payload voltava ao padrao (todos os tipos,
+    30 dias), o que apagava silenciosamente a configuracao da outra classe.
+    Agora so as classes presentes no payload sao atualizadas; as demais
+    mantem a regra salva (ou o padrao, se ainda nao houver nada salvo).
+    """
+    entrada = regras or {}
+    atuais = obter_regras_documentos(session)
     normalizadas = {}
     for classe, padrao in REGRAS_DOCUMENTOS_PADRAO.items():
-        bruto = (regras or {}).get(classe, {})
-        dias = normalizar_janela_documentos_dias(bruto.get("days", padrao["days"]))
-        tipos = list(dict.fromkeys(str(x).strip() for x in bruto.get("types", padrao["types"]) if str(x).strip()))
+        if classe in entrada:
+            bruto = entrada.get(classe, {}) or {}
+            dias = normalizar_janela_documentos_dias(bruto.get("days", padrao["days"]))
+            tipos = list(dict.fromkeys(str(x).strip() for x in bruto.get("types", padrao["types"]) if str(x).strip()))
+        else:
+            base = atuais.get(classe, padrao)
+            dias = normalizar_janela_documentos_dias(base.get("days", padrao["days"]))
+            tipos = list(dict.fromkeys(str(x).strip() for x in base.get("types", padrao["types"]) if str(x).strip()))
         normalizadas[classe] = {"days": dias, "types": tipos}
     propria = session is None
     if propria:
