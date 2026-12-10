@@ -94,7 +94,13 @@ class QualidadeMercadoAmploTest(unittest.TestCase):
 
     def test_etf_bdr_aprovados_so_pelo_movimento_sem_fundamentus(self):
         """Radar unificado: ETF/BDR não têm fundamentos; o movimento acima
-        do limite já é o sinal. Nenhuma consulta ao Fundamentus de FII."""
+        do limite já é o sinal. Nenhuma consulta ao Fundamentus de FII.
+
+        Sem a tabela de EOD, a consulta de volume falha e o filtro cai no
+        fallback de resiliência (aprova só pelo movimento) — é o que este
+        teste cobre. Com volume disponível, vale o piso (ver os testes de
+        volume abaixo).
+        """
         engine = create_engine("sqlite:///:memory:")
         with engine.begin() as conn:
             conn.exec_driver_sql("CREATE TABLE oportunidades_triagem (ticker TEXT, classe TEXT, fonte TEXT, referencia_em DATE, criado_em DATETIME, elegivel BOOLEAN)")
@@ -150,6 +156,169 @@ class QualidadeMercadoAmploTest(unittest.TestCase):
         criterios = json.loads(guardadas["criterios"])
         self.assertEqual(motivos, [{"criterio": "movimento", "resultado": "APROVADO", "valor": 5.0}])
         self.assertEqual(criterios, {"variacao": 5.0})
+
+    def _motor_com_eod(self, linhas_eod, triagem=(), ativos=(), snapshots=()):
+        """Motor SQLite com as tabelas mínimas + mercado_cotacoes_eod.
+
+        linhas_eod: lista de (ticker, classe, data, volume).
+        triagem: lista de (ticker, elegivel, referencia_em).
+        ativos: lista de (id, ticker).
+        snapshots: lista de (id, ativo_id, data_referencia, pvp, dy, liquidez).
+        """
+        engine = create_engine("sqlite:///:memory:")
+        with engine.begin() as conn:
+            conn.exec_driver_sql("CREATE TABLE oportunidades_triagem (ticker TEXT, classe TEXT, fonte TEXT, referencia_em DATE, criado_em DATETIME, elegivel BOOLEAN)")
+            conn.exec_driver_sql("CREATE TABLE ativos (id INTEGER, ticker TEXT)")
+            conn.exec_driver_sql("CREATE TABLE snapshots_fiis (id INTEGER, ativo_id INTEGER, data_referencia DATE, pvp NUMERIC, dy NUMERIC, liquidez NUMERIC)")
+            conn.exec_driver_sql("CREATE TABLE mercado_cotacoes_eod (data_referencia DATE, classe TEXT, ticker TEXT, fechamento NUMERIC, variacao_dia NUMERIC, volume_financeiro_estimado NUMERIC, fonte TEXT)")
+        with Session(engine) as sessao:
+            for ticker, elegivel, referencia_em in triagem:
+                sessao.execute(text(
+                    "INSERT INTO oportunidades_triagem "
+                    "(ticker, classe, fonte, referencia_em, criado_em, elegivel) "
+                    "VALUES (:ticker, 'ACAO', 'TRIAGEM_MERCADO', :ref, :ref, :elegivel)"),
+                    {"ticker": ticker, "ref": referencia_em, "elegivel": elegivel})
+            for id_, ticker in ativos:
+                sessao.execute(text("INSERT INTO ativos (id, ticker) VALUES (:id, :ticker)"),
+                               {"id": id_, "ticker": ticker})
+            for id_, ativo_id, data_ref, pvp, dy, liquidez in snapshots:
+                # O SQLite não liga Decimal em SQL cru: converte para float
+                # (a coluna é NUMERIC e o valor é só dado de teste).
+                sessao.execute(text(
+                    "INSERT INTO snapshots_fiis "
+                    "(id, ativo_id, data_referencia, pvp, dy, liquidez) "
+                    "VALUES (:id, :ativo_id, :data, :pvp, :dy, :liquidez)"),
+                    {"id": id_, "ativo_id": ativo_id, "data": data_ref,
+                     "pvp": float(pvp), "dy": float(dy), "liquidez": float(liquidez)})
+            for ticker, classe, dia, volume in linhas_eod:
+                sessao.execute(text(
+                    "INSERT INTO mercado_cotacoes_eod "
+                    "(data_referencia, classe, ticker, fechamento, variacao_dia, "
+                    "volume_financeiro_estimado, fonte) "
+                    "VALUES (:dia, :classe, :ticker, 50, 5, :volume, 'BRAPI_LIST')"),
+                    {"dia": dia, "classe": classe, "ticker": ticker, "volume": volume})
+            sessao.commit()
+        return engine
+
+    def _dias_eod(self):
+        return [date(2026, 11, 27), date(2026, 11, 30), date(2026, 12, 1),
+                date(2026, 12, 2), date(2026, 12, 3)]
+
+    def test_etf_abaixo_do_piso_de_volume_nao_aprovado(self):
+        """ETF com volume médio < R$ 10M não entra no Mercado em Foco."""
+        linhas = [("PEQU11", "ETF", dia, 5_000_000) for dia in self._dias_eod()]
+        engine = self._motor_com_eod(linhas)
+        eventos = [{"ticker": "PEQU11", "classe": "ETF", "variacao": 5.0,
+                    "preco_atual": Decimal("50")}]
+        with patch("services.qualidade_mercado_amplo._buscar_indicadores_fii_fundamentus",
+                   return_value={}):
+            with Session(engine) as sessao:
+                aprovados, contagem = filtrar_por_oportunidade(sessao, eventos, date(2026, 12, 3))
+        self.assertEqual(aprovados, [])
+        self.assertEqual(contagem, {"aprovados": 0, "reprovados": 1, "sem_dados": 0})
+
+    def test_bdr_abaixo_do_piso_de_volume_nao_aprovado(self):
+        """BDR com volume médio < R$ 20M não entra no Mercado em Foco."""
+        linhas = [("PEQU34", "BDR", dia, 10_000_000) for dia in self._dias_eod()]
+        engine = self._motor_com_eod(linhas)
+        eventos = [{"ticker": "PEQU34", "classe": "BDR", "variacao": 5.0,
+                    "preco_atual": Decimal("50")}]
+        with patch("services.qualidade_mercado_amplo._buscar_indicadores_fii_fundamentus",
+                   return_value={}):
+            with Session(engine) as sessao:
+                aprovados, contagem = filtrar_por_oportunidade(sessao, eventos, date(2026, 12, 3))
+        self.assertEqual(aprovados, [])
+        self.assertEqual(contagem, {"aprovados": 0, "reprovados": 1, "sem_dados": 0})
+
+    def test_etf_bdr_acima_dos_pisos_aprovados(self):
+        """ETF >= R$ 10M e BDR >= R$ 20M de volume médio são aprovados."""
+        dias = self._dias_eod()
+        linhas = ([("GRAN11", "ETF", dia, 15_000_000) for dia in dias]
+                 + [("GRAN34", "BDR", dia, 25_000_000) for dia in dias])
+        engine = self._motor_com_eod(linhas)
+        eventos = [{"ticker": "GRAN11", "classe": "ETF", "variacao": 5.0,
+                    "preco_atual": Decimal("50")},
+                   {"ticker": "GRAN34", "classe": "BDR", "variacao": -5.0,
+                    "preco_atual": Decimal("50")}]
+        with patch("services.qualidade_mercado_amplo._buscar_indicadores_fii_fundamentus",
+                   return_value={}):
+            with Session(engine) as sessao:
+                aprovados, contagem = filtrar_por_oportunidade(sessao, eventos, date(2026, 12, 3))
+        self.assertEqual([item["ticker"] for item in aprovados], ["GRAN11", "GRAN34"])
+        self.assertEqual(contagem, {"aprovados": 2, "reprovados": 0, "sem_dados": 0})
+        self.assertEqual(aprovados[0]["criterios_aprovados"],
+                         ["movimento", "volume", "preco"])
+
+    def test_acao_fii_nao_mudam_com_filtro_de_volume(self):
+        """O filtro de volume só vale para ETF/BDR: ação e FII aprovados
+        pela triagem seguem aprovados, e o ETF sem volume segue fora."""
+        linhas = [("PEQU11", "ETF", dia, 5_000_000) for dia in self._dias_eod()]
+        engine = self._motor_com_eod(
+            linhas,
+            triagem=[("BOAA3", 1, date(2026, 12, 3))],
+            ativos=[(1, "BOOM11")],
+            snapshots=[(1, 1, date(2026, 12, 3), Decimal("0.95"),
+                        Decimal("0.12"), Decimal("10000000"))])
+        eventos = [{"ticker": "BOAA3", "classe": "ACAO"},
+                   {"ticker": "BOOM11", "classe": "FII"},
+                   {"ticker": "PEQU11", "classe": "ETF", "variacao": 5.0,
+                    "preco_atual": Decimal("50")}]
+        with patch("services.qualidade_mercado_amplo._buscar_indicadores_fii_fundamentus",
+                   return_value={}):
+            with Session(engine) as sessao:
+                aprovados, contagem = filtrar_por_oportunidade(sessao, eventos, date(2026, 12, 3))
+        self.assertEqual([item["ticker"] for item in aprovados], ["BOAA3", "BOOM11"])
+        self.assertEqual(contagem, {"aprovados": 2, "reprovados": 1, "sem_dados": 0})
+
+    def test_falha_na_consulta_de_volume_mantem_comportamento_anterior(self):
+        """Resiliência: se a consulta de volume falhar, ETF/BDR seguem
+        aprovados só pelo movimento, como antes do filtro."""
+        engine = create_engine("sqlite:///:memory:")
+        with engine.begin() as conn:
+            conn.exec_driver_sql("CREATE TABLE oportunidades_triagem (ticker TEXT, classe TEXT, fonte TEXT, referencia_em DATE, criado_em DATETIME, elegivel BOOLEAN)")
+            conn.exec_driver_sql("CREATE TABLE ativos (id INTEGER, ticker TEXT)")
+            conn.exec_driver_sql("CREATE TABLE snapshots_fiis (id INTEGER, ativo_id INTEGER, data_referencia DATE, pvp NUMERIC, dy NUMERIC, liquidez NUMERIC)")
+        eventos = [{"ticker": "IVVB11", "classe": "ETF", "variacao": -6.0,
+                    "preco_atual": Decimal("80")},
+                   {"ticker": "AAPL34", "classe": "BDR", "variacao": 5.0,
+                    "preco_atual": Decimal("50")}]
+        with patch("services.qualidade_mercado_amplo._buscar_indicadores_fii_fundamentus",
+                   return_value={}), \
+             patch("services.qualidade_mercado_amplo._medias_volume_recente",
+                   side_effect=RuntimeError("banco fora")):
+            with Session(engine) as sessao:
+                aprovados, contagem = filtrar_por_oportunidade(sessao, eventos, date(2026, 12, 3))
+        self.assertEqual([item["ticker"] for item in aprovados], ["IVVB11", "AAPL34"])
+        self.assertEqual(contagem, {"aprovados": 2, "reprovados": 0, "sem_dados": 0})
+        self.assertEqual(aprovados[0]["criterios_aprovados"], ["movimento"])
+
+    def test_filtro_usa_media_de_5_pregoes_e_nao_o_volume_do_dia(self):
+        """A média de 5 pregões decide: ETF com dia fraco mas média alta passa."""
+        dias = self._dias_eod()
+        volumes = [30_000_000, 30_000_000, 30_000_000, 30_000_000, 1_000_000]
+        linhas = [("MEDI11", "ETF", dia, vol) for dia, vol in zip(dias, volumes)]
+        engine = self._motor_com_eod(linhas)
+        eventos = [{"ticker": "MEDI11", "classe": "ETF", "variacao": 5.0,
+                    "preco_atual": Decimal("50")}]
+        with patch("services.qualidade_mercado_amplo._buscar_indicadores_fii_fundamentus",
+                   return_value={}):
+            with Session(engine) as sessao:
+                aprovados, contagem = filtrar_por_oportunidade(sessao, eventos, date(2026, 12, 3))
+        self.assertEqual([item["ticker"] for item in aprovados], ["MEDI11"])
+        self.assertEqual(contagem, {"aprovados": 1, "reprovados": 0, "sem_dados": 0})
+
+    def test_etf_com_preco_abaixo_de_1_real_nao_aprovado(self):
+        """Volume acima do piso não salva ETF com preço abaixo de R$ 1,00."""
+        linhas = [("BARA11", "ETF", dia, 15_000_000) for dia in self._dias_eod()]
+        engine = self._motor_com_eod(linhas)
+        eventos = [{"ticker": "BARA11", "classe": "ETF", "variacao": 5.0,
+                    "preco_atual": Decimal("0.50")}]
+        with patch("services.qualidade_mercado_amplo._buscar_indicadores_fii_fundamentus",
+                   return_value={}):
+            with Session(engine) as sessao:
+                aprovados, contagem = filtrar_por_oportunidade(sessao, eventos, date(2026, 12, 3))
+        self.assertEqual(aprovados, [])
+        self.assertEqual(contagem, {"aprovados": 0, "reprovados": 1, "sem_dados": 0})
 
     def test_numero_para_auditoria(self):
         self.assertEqual(_numero_para_auditoria(Decimal("0.95")), 0.95)
