@@ -451,10 +451,19 @@ class ModeloPorEmpresaPostgresTest(unittest.TestCase):
                 "INSERT INTO empresas (id, cnpj, nome, situacao) VALUES"
                 " (1, '33000167000101', 'Petróleo Brasileiro S.A.',"
                 " 'confirmada')"))
+            # O id explícito não avança a sequência do SERIAL: sem isto,
+            # o primeiro INSERT da migração pediria id=1 e violaria a PK.
+            conn.execute(text(
+                "SELECT setval('empresas_id_seq',"
+                " (SELECT MAX(id) FROM empresas))"))
+            # PETR3 e PETR4 têm o MESMO CNPJ em grafias diferentes (como
+            # em produção): PETR3 formatado, PETR4 só dígitos. Assim o
+            # seed cabe na UNIQUE de ativos.cnpj pré-0039 e a migração
+            # normaliza os dois para o mesmo valor.
             conn.execute(text(
                 "INSERT INTO ativos (ticker, cnpj, tipo) VALUES"
                 " ('PETR3', '33.000.167/0001-01', 'ACAO'),"
-                " ('PETR4', '33.000.167/0001-01', 'ACAO'),"
+                " ('PETR4', '33000167000101', 'ACAO'),"
                 " ('BSLI3', '00000208000100', 'ACAO'),"
                 " ('BSLI4', NULL, 'ACAO'),"
                 " ('RENT3', '16670085000155', 'ACAO'),"
