@@ -190,6 +190,63 @@ def _escala_quantidade(linha):
     return 1.0
 
 
+# Métricas de quantidade de ações da "Composição do Capital Social" (DFP/ITR).
+_METRICAS_CAPITAL = (
+    "acoes_ordinarias",
+    "acoes_preferenciais",
+    "acoes_emitidas",
+    "acoes_tesouraria",
+    "acoes_circulacao_ex_tesouraria",
+)
+
+
+def _corrigir_escala_capital(fatos_por_chave):
+    """Converte para unidades as quantidades de ações que vieram em milhares.
+
+    O CSV de composição de capital da CVM não traz nenhuma coluna de escala:
+    cada empresa informa a quantidade na unidade que quiser. BB, Petrobras e
+    Bradesco informam em unidades; Itaú, Ambev, Vale e Santander informam em
+    milhares. Sem esta correção, a quantidade gravada fica ~1000x menor que a
+    real e o DCF divide o valor da empresa por um número 1000x menor (preço
+    por ação absurdo, como R$ 31.122,49 para o ITUB4).
+
+    A correção usa o próprio lote extraído: lucro líquido / LPA diluído
+    aproxima a média ponderada de ações do período. Se a quantidade informada
+    está de 100x a 10000x abaixo desse implícito, ela estava em milhares e as
+    cinco métricas de capital do período são multiplicadas por 1000. A banda
+    é segura contra desdobramentos (fatores de até 10:1) e contra
+    reestruturações (ex.: Azul, razão 0,26, não é tocada). Sem lucro ou LPA
+    no lote (ex.: SANB4 e CSUD3 trazem LPA 0 na própria DRE da CVM), a
+    quantidade fica como veio — limitação conhecida, não silenciada.
+    """
+    por_fim = {}
+    for (fim, metrica), fato in fatos_por_chave.items():
+        if metrica in _METRICAS_CAPITAL or metrica in (
+            "lucro_liquido",
+            "lpa_diluido",
+            "lpa_basico",
+        ):
+            por_fim.setdefault(fim, {})[metrica] = fato
+    for fatos in por_fim.values():
+        quantidade = fatos.get("acoes_circulacao_ex_tesouraria", {}).get("valor")
+        lucro = fatos.get("lucro_liquido", {}).get("valor")
+        lpa = (
+            fatos.get("lpa_diluido", {}).get("valor")
+            or fatos.get("lpa_basico", {}).get("valor")
+        )
+        if not quantidade or not lucro or not lpa:
+            continue
+        try:
+            razao = abs(lucro / lpa) / quantidade
+        except (TypeError, ValueError, ZeroDivisionError):
+            continue
+        if 100 <= razao <= 10000:
+            for metrica in _METRICAS_CAPITAL:
+                fato = fatos.get(metrica)
+                if fato is not None and fato.get("valor"):
+                    fato["valor"] = fato["valor"] * 1000
+
+
 def _arquivos_demonstracoes(pacote, documento, ano):
     prefixo = documento.lower() + "_cia_aberta_"
     demonstracoes = ("BPA_con", "BPP_con", "DRE_con", "DFC_MI_con", "DFC_MD_con")
@@ -305,6 +362,9 @@ def extrair_demonstracoes_cvm(conteudo, ticker, cnpj, documento, ano):
                             "qualidade_fonte": "DERIVADO" if metrica == "acoes_circulacao_ex_tesouraria" else "OFICIAL",
                             "url_origem": URL_CVM[documento].format(ano=ano), "_prioridade": versao,
                         }
+    # A composição de capital da CVM não traz escala: corrige as quantidades
+    # que vieram em milhares antes de persistir (ver _corrigir_escala_capital).
+    _corrigir_escala_capital(fatos_por_chave)
     fatos = []
     for fato in fatos_por_chave.values():
         fato.pop("_prioridade", None)
@@ -746,3 +806,4 @@ def coletar_fundamentos_valuation(ticker, anos=5, planilha=None, session_factory
         "ordem_persistencia": "FONTE_NEON_ESPELHO_SHEETS",
         **({"espelho_lote": espelho_lote} if espelho_lote is not None else {}),
     }
+
