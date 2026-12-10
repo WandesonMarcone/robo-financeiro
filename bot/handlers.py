@@ -400,10 +400,15 @@ def callback_menu_inteligencia(call):
         )
         from services.planilhas import buscar_ativo_na_planilha
 
+        # Modelo por empresa (migração 0039): os documentos pertencem à
+        # empresa — todos os tickers dela (ON e PN) veem os mesmos
+        # documentos, mesmo os gravados antes da empresa existir.
+        from services.empresas import ids_ativos_da_empresa
+        ids_empresa = ids_ativos_da_empresa(session, ativo.id)
         docs_recentes = (
             session.query(DocumentosQualitativos)
             .filter(
-                DocumentosQualitativos.ativo_id == ativo.id,
+                DocumentosQualitativos.ativo_id.in_(ids_empresa),
                 DocumentosQualitativos.status_processamento == "SALVO_DRIVE",
             )
             .order_by(DocumentosQualitativos.data_publicacao.desc())
