@@ -56,11 +56,14 @@ class TestCadastroCNPJ(unittest.TestCase):
 
 
 def _engine_com_ativos_e_cadastro():
+    # Schema pós-migração 0039: o CNPJ é único por EMPRESA, não por
+    # ticker — por isso NÃO há UNIQUE em `cnpj` (ON e PN da mesma
+    # emissora guardam o mesmo CNPJ).
     engine = create_engine("sqlite:///:memory:")
     with engine.begin() as conn:
         conn.exec_driver_sql(
             "CREATE TABLE ativos (id INTEGER PRIMARY KEY, ticker TEXT UNIQUE,"
-            " cnpj TEXT UNIQUE, tipo TEXT)")
+            " cnpj TEXT, tipo TEXT)")
     return engine
 
 
@@ -80,7 +83,10 @@ class TestPreencherCnpjAtivos(unittest.TestCase):
         self.assertEqual(linhas["PETR3"], "33000167000101")
         self.assertEqual(linhas["VALE3"], "33592510000154")
 
-    def test_so_um_ticker_por_cnpj_on_pn_e_segunda_passada_nao_muda_nada(self):
+    def test_on_pn_recebem_o_mesmo_cnpj_e_segunda_passada_nao_muda_nada(self):
+        # Modelo por empresa (migração 0039): o CNPJ é único por EMPRESA,
+        # não por ticker — ON e PN da mesma emissora recebem o MESMO CNPJ.
+        # A regra antiga ("só um ticker por CNPJ") foi revertida.
         engine = _engine_com_ativos_e_cadastro()
         with engine.begin() as conn:
             conn.exec_driver_sql(
@@ -93,10 +99,9 @@ class TestPreencherCnpjAtivos(unittest.TestCase):
                 text("SELECT ticker, cnpj FROM ativos")).all())
             segunda = preencher_cnpj_ativos(sessao, {
                 "PETR3": "33000167000101", "PETR4": "33000167000101"})
-        # Só o primeiro em ordem alfabética recebe o CNPJ; o outro fica NULL.
-        self.assertEqual(atualizados, ["PETR3"])
+        self.assertEqual(atualizados, ["PETR3", "PETR4"])
         self.assertEqual(linhas["PETR3"], "33000167000101")
-        self.assertIsNone(linhas["PETR4"])
+        self.assertEqual(linhas["PETR4"], "33000167000101")
         self.assertEqual(segunda, [])
 
     def test_marcador_pendente_e_substituido_quando_o_cnpj_esta_livre(self):
@@ -113,7 +118,12 @@ class TestPreencherCnpjAtivos(unittest.TestCase):
         self.assertEqual(atualizados, ["KNCR11"])
         self.assertEqual(cnpj, "16706958000132")
 
-    def test_nao_toca_cnpj_real_nem_marcador_cujo_cnpj_ja_tem_dono(self):
+    def test_nao_toca_cnpj_real_e_marcador_da_mesma_empresa_e_preenchido(self):
+        # Modelo por empresa (migração 0039): RENT4 é a mesma empresa que
+        # RENT3 (Localiza), então recebe o MESMO CNPJ — o marcador
+        # PENDENTE-RENT4 era um artefato da regra antiga ("um ticker por
+        # CNPJ", migração 0020) e é resolvido pelo modelo por empresa.
+        # DIVER3 mantém o CNPJ real (nunca é sobrescrito).
         engine = _engine_com_ativos_e_cadastro()
         with engine.begin() as conn:
             conn.exec_driver_sql(
@@ -126,10 +136,8 @@ class TestPreencherCnpjAtivos(unittest.TestCase):
                 "RENT4": "16670085000155", "DIVER3": "22222222000122"})
             linhas = dict(sessao.execute(
                 text("SELECT ticker, cnpj FROM ativos")).all())
-        # RENT4 fica com o marcador de propósito (RENT3 já guarda o CNPJ
-        # da Localiza, decisão da 0020) e DIVER3 mantém o CNPJ real.
-        self.assertEqual(atualizados, [])
-        self.assertEqual(linhas["RENT4"], "PENDENTE-RENT4")
+        self.assertEqual(atualizados, ["RENT4"])
+        self.assertEqual(linhas["RENT4"], "16670085000155")
         self.assertEqual(linhas["DIVER3"], "11111111000111")
 
     def test_cnpj_invalido_ou_ausente_e_ignorado(self):
