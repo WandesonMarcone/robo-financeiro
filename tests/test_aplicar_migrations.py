@@ -399,6 +399,167 @@ class RunnerPostgresTest(unittest.TestCase):
 
 
 @unittest.skipUnless(TEST_POSTGRES_URL, "sem Postgres (TEST_POSTGRES_URL ausente)")
+class ModeloPorEmpresaPostgresTest(unittest.TestCase):
+    """Aplica a migration real 0039 num Postgres de teste com dados de exemplo.
+
+    Cobre o modelo por empresa: normalização do CNPJ para só dígitos,
+    preenchimento dos CNPJs NULL a partir do cadastro (inclusive o
+    marcador PENDENTE-RENT4), empresa provisória para o ticker sem CNPJ,
+    vínculo de todos os tickers (ON e PN na mesma empresa), associação
+    dos documentos à empresa, valor total da empresa e idempotência.
+    """
+
+    def setUp(self):
+        self.engine = create_engine(TEST_POSTGRES_URL)
+        with self.engine.begin() as conn:
+            for tabela in ("schema_migrations", "empresa_ativos",
+                           "documentos_qualitativos", "empresas", "ativos",
+                           "cadastro_cnpj_acoes", "cadastro_cnpj_fiis",
+                           "catalogo_acoes_fiis", "snapshots_acoes"):
+                conn.execute(text(f"DROP TABLE IF EXISTS {tabela} CASCADE"))
+            conn.execute(text(
+                "CREATE TABLE ativos (id SERIAL PRIMARY KEY,"
+                " ticker TEXT UNIQUE, cnpj TEXT UNIQUE, tipo TEXT)"))
+            conn.execute(text(
+                "CREATE TABLE empresas (id SERIAL PRIMARY KEY,"
+                " cnpj TEXT UNIQUE, nome TEXT NOT NULL,"
+                " fonte TEXT, situacao TEXT, evidencia TEXT,"
+                " criado_em TIMESTAMPTZ, atualizado_em TIMESTAMPTZ)"))
+            conn.execute(text(
+                "CREATE TABLE empresa_ativos (id SERIAL PRIMARY KEY,"
+                " empresa_id INTEGER NOT NULL REFERENCES empresas(id),"
+                " ativo_id INTEGER NOT NULL REFERENCES ativos(id),"
+                " fonte TEXT, evidencia TEXT, criado_em TIMESTAMPTZ,"
+                " UNIQUE(empresa_id, ativo_id), UNIQUE(ativo_id))"))
+            conn.execute(text(
+                "CREATE TABLE documentos_qualitativos (id SERIAL PRIMARY KEY,"
+                " ativo_id INTEGER, data_publicacao DATE)"))
+            conn.execute(text(
+                "CREATE TABLE cadastro_cnpj_acoes (ticker TEXT PRIMARY KEY,"
+                " cnpj TEXT NOT NULL, nome_emissor TEXT)"))
+            conn.execute(text(
+                "CREATE TABLE cadastro_cnpj_fiis (ticker TEXT PRIMARY KEY,"
+                " cnpj TEXT NOT NULL, nome_oficial TEXT)"))
+            conn.execute(text(
+                "CREATE TABLE catalogo_acoes_fiis (ticker TEXT PRIMARY KEY,"
+                " classe TEXT, valor_mercado NUMERIC(28,2))"))
+            conn.execute(text(
+                "CREATE TABLE snapshots_acoes (id SERIAL PRIMARY KEY,"
+                " ativo_id INTEGER, data_referencia DATE,"
+                " valor_mercado NUMERIC)"))
+            conn.execute(text(
+                "INSERT INTO empresas (id, cnpj, nome, situacao) VALUES"
+                " (1, '33000167000101', 'Petróleo Brasileiro S.A.',"
+                " 'confirmada')"))
+            conn.execute(text(
+                "INSERT INTO ativos (ticker, cnpj, tipo) VALUES"
+                " ('PETR3', '33.000.167/0001-01', 'ACAO'),"
+                " ('PETR4', '33.000.167/0001-01', 'ACAO'),"
+                " ('BSLI3', '00000208000100', 'ACAO'),"
+                " ('BSLI4', NULL, 'ACAO'),"
+                " ('RENT3', '16670085000155', 'ACAO'),"
+                " ('RENT4', 'PENDENTE-RENT4', 'ACAO'),"
+                " ('VALE3', NULL, 'ACAO'),"
+                " ('HSRE11', NULL, 'FII')"))
+            conn.execute(text(
+                "INSERT INTO empresa_ativos (empresa_id, ativo_id, fonte)"
+                " VALUES (1, 1, 'BASE_INICIAL')"))
+            conn.execute(text(
+                "INSERT INTO documentos_qualitativos (id, ativo_id) VALUES"
+                " (10, 1)"))
+            conn.execute(text(
+                "INSERT INTO cadastro_cnpj_acoes (ticker, cnpj, nome_emissor)"
+                " VALUES ('BSLI4', '00000208000100', 'BRB Banco de Brasília'),"
+                " ('RENT4', '16670085000155', 'Localiza Rent a Car'),"
+                " ('VALE3', '33592510000154', 'Vale S.A.')"))
+            conn.execute(text(
+                "INSERT INTO catalogo_acoes_fiis (ticker, classe, valor_mercado)"
+                " VALUES ('PETR3', 'ACAO', 557480251328)"))
+            conn.execute(text(
+                "INSERT INTO snapshots_acoes (ativo_id, data_referencia,"
+                " valor_mercado) VALUES (7, '2026-12-09', 400000000000)"))
+
+    def tearDown(self):
+        self.engine.dispose()
+
+    def _cnpjs(self):
+        with self.engine.connect() as conn:
+            return dict(conn.execute(
+                text("SELECT ticker, cnpj FROM ativos")).all())
+
+    def _empresas(self):
+        with self.engine.connect() as conn:
+            return {r["cnpj"]: dict(r) for r in conn.execute(text(
+                "SELECT id, cnpj, nome, raiz, situacao, valor_mercado_total,"
+                " qtd_acoes_total, qtd_acionistas FROM empresas")).mappings()}
+
+    def test_modelo_por_empresa_completa_vinculos_e_cnpjs(self):
+        sql = (DIRETORIO_REAL / "0039_modelo_por_empresa.sql").read_text(
+            encoding="utf-8")
+        self.assertNotIn("%", sql)
+        garantir_ledger(self.engine)
+        aplicar_migration(self.engine, "0039_modelo_por_empresa", sql)
+        cnpjs = self._cnpjs()
+        # Normalização para só dígitos (PETR3 estava formatado).
+        self.assertEqual(cnpjs["PETR3"], "33000167000101")
+        self.assertEqual(cnpjs["PETR4"], "33000167000101")
+        # Preenchimento a partir do cadastro (BSLI4, VALE3) e do marcador
+        # PENDENTE-RENT4; ON e PN passam a ter o MESMO CNPJ.
+        self.assertEqual(cnpjs["BSLI4"], "00000208000100")
+        self.assertEqual(cnpjs["RENT4"], "16670085000155")
+        self.assertEqual(cnpjs["VALE3"], "33592510000154")
+        # HSRE11 continua NULL: o CNPJ dele não está no cadastro.
+        self.assertIsNone(cnpjs["HSRE11"])
+        empresas = self._empresas()
+        # Petrobras não duplicou; BSLI, RENT e VALE foram criadas; HSRE11
+        # ganhou uma provisória pela raiz, sem CNPJ.
+        self.assertEqual(len(empresas), 5)
+        self.assertEqual(empresas["33000167000101"]["raiz"], "PETR")
+        self.assertIsNone(empresas[None]["cnpj"])
+        self.assertEqual(empresas[None]["raiz"], "HSRE")
+        self.assertEqual(empresas[None]["situacao"], "pendente")
+        # Valor total da empresa: do catálogo (Petrobras) e do snapshot
+        # mais recente (Vale, sem valor no catálogo).
+        self.assertEqual(
+            float(empresas["33000167000101"]["valor_mercado_total"]),
+            557480251328)
+        self.assertEqual(
+            float(empresas["33592510000154"]["valor_mercado_total"]),
+            400000000000)
+        # Sem fonte de acionistas nem de total de ações: NULL, sem inventar.
+        self.assertIsNone(empresas["33000167000101"]["qtd_acionistas"])
+        self.assertIsNone(empresas["33000167000101"]["qtd_acoes_total"])
+        with self.engine.connect() as conn:
+            links = dict(conn.execute(text(
+                "SELECT a.ticker, ea.empresa_id FROM empresa_ativos ea"
+                " JOIN ativos a ON a.id = ea.ativo_id")).all())
+            self.assertEqual(len(links), 8)
+            # ON e PN na MESMA empresa.
+            self.assertEqual(links["PETR3"], links["PETR4"])
+            self.assertEqual(links["PETR3"], 1)
+            self.assertEqual(links["BSLI3"], links["BSLI4"])
+            self.assertEqual(links["RENT3"], links["RENT4"])
+            doc_empresa = conn.execute(text(
+                "SELECT empresa_id FROM documentos_qualitativos"
+                " WHERE id = 10")).scalar()
+            self.assertEqual(doc_empresa, 1)
+            # A UNIQUE de ativos.cnpj foi removida: dois tickers com o
+            # mesmo CNPJ agora cabem.
+            conn.execute(text(
+                "INSERT INTO ativos (ticker, cnpj, tipo) VALUES"
+                " ('PETR5', '33000167000101', 'ACAO')"))
+            self.assertIn("0039_modelo_por_empresa",
+                          listar_aplicadas(self.engine))
+        # Segunda execução: idempotente, nada muda.
+        cnpjs_antes = self._cnpjs()
+        empresas_antes = self._empresas()
+        with self.engine.begin() as conn:
+            conn.exec_driver_sql(sql)
+        self.assertEqual(self._cnpjs(), cnpjs_antes)
+        self.assertEqual(self._empresas(), empresas_antes)
+
+
+@unittest.skipUnless(TEST_POSTGRES_URL, "sem Postgres (TEST_POSTGRES_URL ausente)")
 class BackfillCnpjAtivosPostgresTest(unittest.TestCase):
     """Aplica a migration real 0038 num Postgres de teste com dados de exemplo.
 
