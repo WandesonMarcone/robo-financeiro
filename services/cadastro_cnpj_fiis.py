@@ -10,6 +10,8 @@ import zipfile
 
 from sqlalchemy import text
 
+from services.empresas import confirmar_empresa_por_cnpj
+
 URL_CADASTRO = "https://dados.cvm.gov.br/dados/FI/CAD/DADOS/registro_fundo_classe.zip"
 
 
@@ -81,13 +83,20 @@ def sincronizar(session_factory=None, conteudo=None):
                   nome_oficial=EXCLUDED.nome_oficial,fonte=EXCLUDED.fonte,
                   referencia_fonte=EXCLUDED.referencia_fonte,validado_em=NOW()
             """), {"ticker": ticker, "cnpj": linha["cnpj"], "nome": linha["nome"], "fonte": URL_CADASTRO})
-            # Atualiza o legado somente quando não há conflito de CNPJ entre
-            # tickers históricos do mesmo fundo.
-            sessao.execute(text("""
+            # Modelo por empresa (migração 0039): o CNPJ é único por
+            # EMPRESA, não por ticker — preenche TODOS os tickers do fundo
+            # com o mesmo CNPJ e confirma o vínculo à empresa. A regra
+            # antiga ("um ticker por CNPJ") foi revertida.
+            resultado = sessao.execute(text("""
                 UPDATE ativos SET cnpj=:cnpj
                 WHERE ticker=:ticker AND (cnpj IS NULL OR cnpj LIKE 'PENDENTE-%')
-                  AND NOT EXISTS (SELECT 1 FROM ativos x WHERE x.cnpj=:cnpj AND x.ticker<>:ticker)
             """), {"ticker": ticker, "cnpj": linha["cnpj"]})
+            if resultado.rowcount:
+                try:
+                    confirmar_empresa_por_cnpj(
+                        sessao, ticker, linha["cnpj"], commit=False)
+                except Exception:
+                    pass
             gravados.append(ticker)
         sessao.commit()
     return {"gravados": sorted(gravados), "pendentes": sorted(pendentes), "ambiguos": sorted(ambiguos)}
