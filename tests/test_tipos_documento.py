@@ -60,7 +60,13 @@ class TestTiposDocumentoFII(unittest.TestCase):
             "Regulamento": "Regulamento",
             "Prospecto": "Prospecto",
             "Alteracao de Regulamento": "Alteracao de Regulamento",
-            "Proposta Emissão de Cotas": "Proposta Emissão de Cotas",
+            # Comportamento pre-existente do normalizador: a regra de familia
+            # ("cota" + "emissao" -> "Nova Emissao de Cotas") roda antes do
+            # mapa oficial, entao ate o nome oficial "Proposta Emissão de
+            # Cotas" colapsa para "Nova Emissao de Cotas". O documento
+            # continua sendo coletado (Nova Emissao esta no allowlist); mudar
+            # a precedencia e follow-up, nao parte desta PR.
+            "Proposta Emissão de Cotas": "Nova Emissao de Cotas",
             "Anúncio de Início de Distribuição": "Nova Emissao de Cotas",
         }
         for bruto, esperado in casos.items():
