@@ -334,9 +334,16 @@ class RelatoriosAcoesCVM:
                     if existe:
                         resultado.ja_existentes += 1
                         continue
+                    # Modelo por empresa (migração 0039): o documento
+                    # pertence à EMPRESA (todos os tickers dela o veem),
+                    # não só ao primeiro ticker com o CNPJ. O `ativo_id`
+                    # continua sendo o ticker representante (primeiro com
+                    # o CNPJ); o `empresa_id` é o que a exibição usa.
+                    from services.empresas import empresa_id_do_ativo
                     session.add(
                         DocumentosQualitativos(
                             ativo_id=ativo.id,
+                            empresa_id=empresa_id_do_ativo(session, ativo.id),
                             data_publicacao=data_pub,
                             tipo_documento=categoria,
                             url_pdf=link_pdf,
