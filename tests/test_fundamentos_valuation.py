@@ -46,6 +46,36 @@ def _zip_dfp_controladora(ano=2024):
     return conteudo.getvalue()
 
 
+def _zip_dfp_com_capital(ano=2025, ord=30, pref=20, total=50, tesouraria=5,
+                         lucro_mil=100, lpa="2,00", incluir_lpa=True):
+    """DFP com DRE (lucro + LPA) e arquivo de composição de capital da CVM.
+
+    O lucro vem em MIL e o LPA em UNIDADE, como no arquivo real; a
+    composição de capital não traz coluna de escala, como no arquivo real.
+    """
+    campos = "CNPJ_CIA;DT_REFER;DT_INI_EXERC;DT_FIM_EXERC;ORDEM_EXERC;CD_CONTA;DS_CONTA;VL_CONTA;ESCALA_MOEDA\n"
+    linhas = [
+        f"00.000.000/0001-91;{ano}-12-31;{ano}-01-01;{ano}-12-31;ÚLTIMO;3.11;Lucro do período;{lucro_mil};MIL",
+    ]
+    if incluir_lpa:
+        linhas.append(
+            f"00.000.000/0001-91;{ano}-12-31;{ano}-01-01;{ano}-12-31;ÚLTIMO;3.99.02.01;Lucro por ação diluído;{lpa};UNIDADE"
+        )
+    dre = campos + "\n".join(linhas)
+    campos_cap = "CNPJ_CIA;DT_REFER;VERSAO;DENOM_CIA;QT_ACAO_ORDIN_CAP_INTEGR;QT_ACAO_PREF_CAP_INTEGR;QT_ACAO_TOTAL_CAP_INTEGR;QT_ACAO_ORDIN_TESOURO;QT_ACAO_PREF_TESOURO;QT_ACAO_TOTAL_TESOURO\n"
+    capital = campos_cap + (
+        f"00.000.000/0001-91;{ano}-12-31;1;EMPRESA TESTE;{ord};{pref};{total};0;0;{tesouraria}"
+    )
+    conteudo = io.BytesIO()
+    with zipfile.ZipFile(conteudo, "w") as pacote:
+        pacote.writestr(f"dfp_cia_aberta_DRE_con_{ano}.csv", dre.encode("latin1"))
+        pacote.writestr(
+            f"dfp_cia_aberta_composicao_capital_{ano}.csv",
+            capital.encode("latin1"),
+        )
+    return conteudo.getvalue()
+
+
 class FundamentosValuationTest(unittest.TestCase):
     def test_plano_bancario_nao_confunde_provisoes_com_patrimonio(self):
         self.assertIsNone(_metrica("2.03", "Provisões"))
@@ -64,6 +94,55 @@ class FundamentosValuationTest(unittest.TestCase):
         self.assertEqual(mapa["lpa_diluido"]["valor"], 2.0)
         self.assertEqual(mapa["patrimonio_liquido"]["valor"], 500_000)
         self.assertTrue(all(item["ticker"] == "BBAS3" for item in fatos))
+
+    def test_corrige_escala_capital_em_milhares(self):
+        # Lucro 100 MIL (100.000) / LPA 2,00 -> ~50.000 ações implícitas;
+        # capital informado como 50 (milhares) é multiplicado por 1000.
+        fatos = extrair_demonstracoes_cvm(
+            _zip_dfp_com_capital(), "TEST3", "00.000.000/0001-91", "DFP", 2025,
+        )
+        mapa = {item["metrica"]: item for item in fatos}
+        self.assertEqual(mapa["acoes_ordinarias"]["valor"], 30_000)
+        self.assertEqual(mapa["acoes_preferenciais"]["valor"], 20_000)
+        self.assertEqual(mapa["acoes_emitidas"]["valor"], 50_000)
+        self.assertEqual(mapa["acoes_tesouraria"]["valor"], 5_000)
+        self.assertEqual(mapa["acoes_circulacao_ex_tesouraria"]["valor"], 45_000)
+        self.assertEqual(mapa["lucro_liquido"]["valor"], 100_000)
+
+    def test_nao_corrige_escala_quando_quantidade_ja_esta_em_unidades(self):
+        # Quantidade informada em unidades (50.000) coincide com o implícito.
+        fatos = extrair_demonstracoes_cvm(
+            _zip_dfp_com_capital(ord=30_000, pref=20_000, total=50_000,
+                                 tesouraria=5_000),
+            "TEST3", "00.000.000/0001-91", "DFP", 2025,
+        )
+        mapa = {item["metrica"]: item for item in fatos}
+        self.assertEqual(mapa["acoes_emitidas"]["valor"], 50_000)
+        self.assertEqual(mapa["acoes_circulacao_ex_tesouraria"]["valor"], 45_000)
+
+    def test_nao_corrige_escala_em_reestruturacao(self):
+        # Razão 0,26 (implícito 50.000, informado 192.308) não está na banda
+        # de milhares: reestruturação, não erro de unidade.
+        fatos = extrair_demonstracoes_cvm(
+            _zip_dfp_com_capital(ord=192_308, pref=0, total=192_308,
+                                 tesouraria=0),
+            "TEST3", "00.000.000/0001-91", "DFP", 2025,
+        )
+        mapa = {item["metrica"]: item for item in fatos}
+        self.assertEqual(mapa["acoes_emitidas"]["valor"], 192_308)
+        self.assertEqual(mapa["acoes_circulacao_ex_tesouraria"]["valor"], 192_308)
+
+    def test_nao_corrige_escala_sem_lpa_no_lote(self):
+        # Sem LPA no lote não há como inferir a escala: a quantidade fica
+        # como veio (limitação conhecida; ex.: SANB4 e CSUD3 trazem LPA 0
+        # na própria DRE da CVM).
+        fatos = extrair_demonstracoes_cvm(
+            _zip_dfp_com_capital(incluir_lpa=False),
+            "TEST3", "00.000.000/0001-91", "DFP", 2025,
+        )
+        mapa = {item["metrica"]: item for item in fatos}
+        self.assertEqual(mapa["acoes_emitidas"]["valor"], 50)
+        self.assertEqual(mapa["acoes_circulacao_ex_tesouraria"]["valor"], 45)
 
     def test_prioriza_lucro_atribuido_a_controladora(self):
         fatos = extrair_demonstracoes_cvm(
@@ -156,3 +235,4 @@ class FundamentosValuationTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
