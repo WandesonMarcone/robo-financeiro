@@ -17,6 +17,20 @@ from services.mercado_amplo import calcular_ranking, verificar_cobertura
 from services.qualidade_mercado_amplo import filtrar_por_oportunidade
 from services.radar_adicionar_ativos import adicionar_ativos_aprovados
 
+# Filtro de qualidade do cadastro de ETF/BDR (2026-12-10, decisão do usuário:
+# só os 10 mais líquidos de cada classe ficam no catálogo; um ETF/BDR novo
+# só entra se passar no piso de liquidez e de preço). Distribuição do último
+# pregão com dados (2026-12-09, único dia de EOD para ETF/BDR): ETFs com
+# volume >= R$ 10M são 15 de 265; BDRs com volume >= R$ 20M são 14 de 876.
+# O 10º ETF mantido (GOLD11, ~R$ 33M/dia) e o 10º BDR mantido (TSLA34,
+# ~R$ 66M/dia) passam com folga de ~3x. O filtro só vale para o registro de
+# descritivos de ETF/BDR novo: o fechamento EOD continua com o mercado
+# inteiro e ação/FII não passam por ele.
+VOLUME_MINIMO_ETF = 10_000_000
+VOLUME_MINIMO_BDR = 20_000_000
+PRECO_MINIMO_INSTRUMENTO = 1.0
+JANELA_MEDIA_VOLUME_DIAS = 5
+
 
 def importar(sessao, ativos, cotacoes, referencia, fonte, minimos):
     anterior = sessao.execute(text("""
@@ -204,6 +218,72 @@ def carregar_cotacoes(sessao, referencia):
     return atual, historico
 
 
+def _medias_volume_recente(sessao, tickers):
+    """Volume financeiro médio diário dos últimos pregões, por ticker.
+
+    Uma consulta só, sobre os últimos JANELA_MEDIA_VOLUME_DIAS dias com
+    carga em mercado_cotacoes_eod — o pregão de hoje já está gravado quando
+    o importar registra os descritivos. Ticker sem linha no período não
+    aparece no retorno: quem chama usa o volume do dia, que veio na lista
+    da Brapi. Um ticker que faltou em algum pregão tem a média calculada
+    só sobre os dias em que aparece.
+    """
+    linhas = sessao.execute(text(
+        "SELECT ticker, volume_financeiro_estimado FROM mercado_cotacoes_eod "
+        "WHERE classe IN ('ETF', 'BDR') AND data_referencia IN ("
+        "SELECT DISTINCT data_referencia FROM mercado_cotacoes_eod "
+        "ORDER BY data_referencia DESC LIMIT :janela)"),
+        {"janela": JANELA_MEDIA_VOLUME_DIAS}).all()
+    somas = {}
+    for ticker, volume in linhas:
+        if ticker not in tickers or volume is None:
+            continue
+        soma, dias = somas.get(ticker, (Decimal(0), 0))
+        somas[ticker] = (soma + Decimal(str(volume)), dias + 1)
+    return {ticker: soma / dias for ticker, (soma, dias) in somas.items()}
+
+
+def _filtrar_etf_bdr_novos(sessao, itens):
+    """Só deixa passar ETF/BDR novo que cumpre o piso de liquidez e preço.
+
+    Para cada ticker novo: volume financeiro médio diário dos últimos 5
+    pregões (mercado_cotacoes_eod, que já contém o pregão de hoje) >= piso
+    da classe (R$ 10M ETF, R$ 20M BDR) E preço >= R$ 1,00. Ticker novo sem
+    histórico no EOD usa o volume do dia, que veio na lista da Brapi.
+    Linhas já cadastradas passam direto: o INSERT é ON CONFLICT DO NOTHING,
+    então elas nunca seriam tocadas — o filtro só barra NOVOS registros e
+    nunca apaga nem altera o que já está no catálogo (os 10+10 mantidos).
+    """
+    if not itens:
+        return itens
+    existentes = {linha[0] for linha in sessao.execute(
+        text("SELECT ticker FROM instrumentos_internacionais")).all()}
+    novos = [item for item in itens if item["ticker"] not in existentes]
+    if not novos:
+        return itens
+    medias = _medias_volume_recente(
+        sessao, {item["ticker"] for item in novos})
+    pisos = {"ETF": Decimal(str(VOLUME_MINIMO_ETF)),
+             "BDR": Decimal(str(VOLUME_MINIMO_BDR))}
+    preco_minimo = Decimal(str(PRECO_MINIMO_INSTRUMENTO))
+    aprovados = []
+    for item in itens:
+        if item["ticker"] in existentes:
+            aprovados.append(item)
+            continue
+        volume_medio = medias.get(item["ticker"])
+        if volume_medio is None:
+            # Sem histórico no EOD: usa o volume do dia, da lista da Brapi.
+            volume_medio = Decimal(str(item.get("volume") or 0))
+        preco = Decimal(str(item.get("preco") or 0))
+        if volume_medio >= pisos[item["classe"]] and preco >= preco_minimo:
+            aprovados.append(item)
+        else:
+            print(f"⏭️ {item['ticker']} ({item['classe']}) fora do catálogo: "
+                  f"volume médio R$ {volume_medio:,.0f} / preço R$ {preco}")
+    return aprovados
+
+
 def _registrar_descritivos_novos(sessao, cotacoes, fonte):
     """Grava os descritivos dos ativos novos nos catálogos (4 classes).
 
@@ -214,7 +294,11 @@ def _registrar_descritivos_novos(sessao, cotacoes, fonte):
     tocadas — nem o nome, nem setor, nem categoria. O país não vem na
     lista da Brapi e é completado depois pela coleta noturna (Yahoo),
     só para ETF/BDR.
-    - ETF/BDR -> instrumentos_internacionais (migration 0034).
+    - ETF/BDR -> instrumentos_internacionais (migration 0034). Só entra
+      ETF/BDR novo que passa no filtro de qualidade por liquidez
+      (_filtrar_etf_bdr_novos): média de 5 pregões >= R$ 10M (ETF) ou
+      R$ 20M (BDR) e preço >= R$ 1,00. Linhas já cadastradas não são
+      afetadas pelo filtro.
     - ACAO/FII -> catalogo_acoes_fiis (migration 0035). Não há lugar
       adequado no `ativos` (exige CNPJ, que a lista não traz, e não tem
       colunas de nome/setor) nem na planilha (a noturna reescreve B/C
@@ -224,7 +308,7 @@ def _registrar_descritivos_novos(sessao, cotacoes, fonte):
     (ex.: migration ainda não aplicada) não impede o outro nem perde
     o fechamento já validado.
     """
-    def _linhas(classes):
+    def _linhas(itens):
         return [{
             "ticker": item["ticker"], "classe": item["classe"],
             "nome": item.get("nome") or item["ticker"],
@@ -232,17 +316,17 @@ def _registrar_descritivos_novos(sessao, cotacoes, fonte):
             "valor_mercado": (str(item["valor_mercado"])
                               if item.get("valor_mercado") is not None else None),
             "fonte": fonte,
-        } for item in cotacoes if item["classe"] in classes]
+        } for item in itens]
 
     catalogos = (
-        ("instrumentos_internacionais", _linhas({"ETF", "BDR"}),
+        ("instrumentos_internacionais", {"ETF", "BDR"},
          """INSERT INTO instrumentos_internacionais
                 (ticker, tipo, nome, simbolo_yahoo_br, setor, subsetor,
                  valor_mercado, fonte_cadastro, ativo)
             VALUES (:ticker, :classe, :nome, :yahoo, :setor, :subsetor,
                     :valor_mercado, :fonte, TRUE)
             ON CONFLICT (ticker) DO NOTHING"""),
-        ("catalogo_acoes_fiis", _linhas({"ACAO", "FII"}),
+        ("catalogo_acoes_fiis", {"ACAO", "FII"},
          """INSERT INTO catalogo_acoes_fiis
                 (ticker, classe, nome, setor, subsetor, valor_mercado,
                  fonte_cadastro)
@@ -251,10 +335,16 @@ def _registrar_descritivos_novos(sessao, cotacoes, fonte):
             ON CONFLICT (ticker) DO NOTHING"""),
     )
     total = 0
-    for tabela, linhas, sql in catalogos:
-        if not linhas:
+    for tabela, classes, sql in catalogos:
+        itens = [item for item in cotacoes if item["classe"] in classes]
+        if not itens:
             continue
         try:
+            if tabela == "instrumentos_internacionais":
+                itens = _filtrar_etf_bdr_novos(sessao, itens)
+                if not itens:
+                    continue
+            linhas = _linhas(itens)
             if tabela == "instrumentos_internacionais":
                 linhas = [{**linha, "yahoo": f"{linha['ticker']}.SA"}
                          for linha in linhas]
