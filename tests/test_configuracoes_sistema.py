@@ -6,7 +6,11 @@ from sqlalchemy.orm import sessionmaker
 from pipeline_dados.banco_dados import Base
 from services.configuracoes_sistema import (
     definir_janela_documentos_dias,
+    definir_regras_documentos,
+    definir_tipos_documentos,
     obter_janela_documentos_dias,
+    obter_regras_documentos,
+    obter_tipos_documentos,
 )
 
 
@@ -30,6 +34,46 @@ class ConfiguracoesSistemaTest(unittest.TestCase):
             definir_janela_documentos_dias(0, self.session)
         with self.assertRaises(ValueError):
             definir_janela_documentos_dias(366, self.session)
+
+    def test_definir_tipos_preserva_classe_nao_informada(self):
+        # Salva os tipos das duas classes e depois atualiza so ACAO: FII nao pode ser zerado.
+        definir_tipos_documentos(
+            {"ACAO": ["Fato Relevante"], "FII": ["Informe Mensal"]}, self.session
+        )
+        resultado = definir_tipos_documentos({"ACAO": ["Comunicado ao Mercado"]}, self.session)
+        self.assertEqual(resultado["ACAO"], ["Comunicado ao Mercado"])
+        self.assertEqual(resultado["FII"], ["Informe Mensal"])
+        self.assertEqual(obter_tipos_documentos(self.session)["FII"], ["Informe Mensal"])
+
+    def test_definir_regras_preserva_classe_nao_informada(self):
+        # Salva as regras das duas classes e depois atualiza so ACAO: FII nao pode voltar ao padrao.
+        definir_regras_documentos(
+            {
+                "ACAO": {"days": 14, "types": ["Fato Relevante"]},
+                "FII": {"days": 60, "types": ["Informe Mensal"]},
+            },
+            self.session,
+        )
+        resultado = definir_regras_documentos(
+            {"ACAO": {"days": 7, "types": ["Comunicado ao Mercado"]}}, self.session
+        )
+        self.assertEqual(resultado["ACAO"], {"days": 7, "types": ["Comunicado ao Mercado"]})
+        self.assertEqual(resultado["FII"], {"days": 60, "types": ["Informe Mensal"]})
+        self.assertEqual(obter_regras_documentos(self.session)["FII"], {"days": 60, "types": ["Informe Mensal"]})
+
+    def test_definir_regras_lista_vazia_desliga_a_classe_informada(self):
+        # Desmarcar todos os tipos de uma classe (lista vazia) desliga a coleta dela,
+        # sem tocar na outra classe.
+        definir_regras_documentos(
+            {
+                "ACAO": {"days": 30, "types": ["Fato Relevante"]},
+                "FII": {"days": 30, "types": ["Informe Mensal"]},
+            },
+            self.session,
+        )
+        resultado = definir_regras_documentos({"FII": {"days": 30, "types": []}}, self.session)
+        self.assertEqual(resultado["FII"], {"days": 30, "types": []})
+        self.assertEqual(resultado["ACAO"], {"days": 30, "types": ["Fato Relevante"]})
 
 
 if __name__ == "__main__":
