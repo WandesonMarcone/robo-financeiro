@@ -16,7 +16,7 @@ JANELA_DOCUMENTOS_MAXIMA = 365
 DATA_MINIMA_DOCUMENTAL = date(2026, 12, 1)
 
 TIPOS_DOCUMENTOS_PADRAO = {
-    "FII": ["Relatorio Gerencial", "Fato Relevante", "Informe Mensal", "Aviso aos Cotistas", "Demonstracoes Financeiras", "Rendimentos", "Apresentação Trimestral De Resultados", "Informe Trimestral", "Edital de Convocacao", "Boletim de Voto a Distancia"],
+    "FII": ["Relatorio Gerencial", "Fato Relevante", "Informe Mensal", "Aviso aos Cotistas", "Demonstracoes Financeiras", "Rendimentos", "Apresentação Trimestral De Resultados", "Informe Trimestral", "Edital de Convocacao", "Boletim de Voto a Distancia", "Comunicado ao Mercado", "Ata de Assembleia", "Assembleia Geral", "Nova Emissao de Cotas", "Oferta Publica", "Proposta Emissão de Cotas", "Laudo de Avaliacao", "Relatorio Anual", "Relatorio do Administrador", "Regulamento", "Prospecto", "Alteracao de Regulamento", "Relatório do Representante de Cotistas", "Carta Consulta", "Sumário das Decisões", "Proposta do Administrador", "Rentabilidade"],
     "ACAO": ["Fato Relevante", "Aviso aos Acionistas", "Comunicado ao Mercado", "Demonstracoes Financeiras", "Apresentação de Resultados", "Edital de Convocacao", "Boletim de Voto a Distancia"],
 }
 
