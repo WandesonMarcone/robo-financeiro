@@ -195,22 +195,54 @@ class RadarAdicionarAtivosTest(unittest.TestCase):
                          [("NOVA3", "33000167000101", "ACAO"),
                           ("NOVO11", "16706958000132", "FII")])
 
-    def test_cnpj_ja_usado_por_outro_ticker_entra_com_null(self):
+    def test_cnpj_ja_usado_por_outro_ticker_entra_com_cnpj_repetido(self):
+        # Modelo por empresa (migração 0039): o CNPJ é único por EMPRESA,
+        # não por ticker. NOVA3 é outra classe da mesma emissora de VELH3:
+        # entra COM o CNPJ (repetido) e é vinculada à mesma empresa — a
+        # regra antiga ("um ticker por CNPJ", que deixava o segundo com
+        # NULL) foi revertida.
         engine = _engine_com_cadastro()
         with engine.begin() as conn:
             conn.exec_driver_sql(
+                "CREATE TABLE empresas (id INTEGER PRIMARY KEY,"
+                " cnpj TEXT UNIQUE, nome TEXT NOT NULL, raiz TEXT,"
+                " fonte TEXT, situacao TEXT, evidencia TEXT,"
+                " criado_em TIMESTAMP, atualizado_em TIMESTAMP)")
+            conn.exec_driver_sql(
+                "CREATE TABLE empresa_ativos (id INTEGER PRIMARY KEY,"
+                " empresa_id INTEGER NOT NULL, ativo_id INTEGER NOT NULL,"
+                " fonte TEXT, evidencia TEXT, criado_em TIMESTAMP,"
+                " UNIQUE(empresa_id, ativo_id), UNIQUE(ativo_id))")
+            conn.exec_driver_sql(
                 "INSERT INTO ativos (ticker, cnpj, tipo)"
                 " VALUES ('VELH3', '33000167000101', 'ACAO')")
+            # VELH3 já está vinculada à empresa dela (como acontece quando
+            # um ticker entra pelo fluxo normal).
+            conn.exec_driver_sql(
+                "INSERT INTO empresas (id, cnpj, nome, raiz, fonte,"
+                " situacao) VALUES (1, '33000167000101', 'VELHA SA',"
+                " 'VELH', 'TESTE', 'confirmada')")
+            conn.exec_driver_sql(
+                "INSERT INTO empresa_ativos (empresa_id, ativo_id, fonte)"
+                " VALUES (1, 1, 'TESTE')")
         with Session(engine) as sessao:
             resultado = adicionar_ativos_aprovados(
                 sessao, [_evento("NOVA3", "ACAO")], date(2026, 12, 7))
             cnpj = sessao.execute(
                 text("SELECT cnpj FROM ativos WHERE ticker='NOVA3'")).scalar()
-        # NOVA3 é outra classe da mesma emissora de VELH3: o CNPJ já tem
-        # dono no legado, então entra NULL e o sync semanal não duplica.
+            empresa_velh = sessao.execute(
+                text("SELECT empresa_id FROM empresa_ativos ea"
+                     " JOIN ativos a ON a.id=ea.ativo_id"
+                     " WHERE a.ticker='VELH3'")).scalar()
+            empresa_nova = sessao.execute(
+                text("SELECT empresa_id FROM empresa_ativos ea"
+                     " JOIN ativos a ON a.id=ea.ativo_id"
+                     " WHERE a.ticker='NOVA3'")).scalar()
         self.assertEqual(resultado["adicionados"],
                          [{"ticker": "NOVA3", "classe": "ACAO"}])
-        self.assertIsNone(cnpj)
+        self.assertEqual(cnpj, "33000167000101")
+        self.assertIsNotNone(empresa_nova)
+        self.assertEqual(empresa_nova, empresa_velh)
 
 
 class CalcularRankingDescritivosTest(unittest.TestCase):
