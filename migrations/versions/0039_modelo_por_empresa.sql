@@ -19,9 +19,13 @@
 --   remover, não seria possível preencher o CNPJ em todos os tickers nem
 --   normalizar o formato (58 CNPJs estavam formatados e 89 só com
 --   dígitos; normalizar cria duplicatas entre irmãos).
--- * Os CNPJs de `ativos` são normalizados para só dígitos.
--- * Os 9 CNPJs NULL são preenchidos a partir de `cadastro_cnpj_acoes`
---   (valores verificados em 10/12/2026, todos batem com o ticker irmão):
+-- * Os CNPJs de `ativos` são normalizados para só dígitos. Marcadores
+--   PENDENTE-<TICKER> não são normalizados (o passo 5 os pula e o passo
+--   6 os resolve pelo cadastro); normalizar um marcador o corromperia
+--   para só os dígitos do ticker.
+-- * Os 9 CNPJs NULL e os marcadores PENDENTE-<TICKER> são preenchidos
+--   a partir de `cadastro_cnpj_acoes` (valores verificados em
+--   10/12/2026, todos batem com o ticker irmão):
 --   BEES4=28127603000178, BRSR6=92702067000196, BSLI4=00000208000100,
 --   CLSC4=83878892000155, DEXP4=02193750000152, ISAE4=02998611000104,
 --   POMO4=88611835000129, SANB4=90400888000142, SAPR4=76484013000145.
@@ -86,17 +90,23 @@ CREATE INDEX IF NOT EXISTS ix_documentos_empresa_id
 -- 4. O CNPJ deixa de ser único por ticker (agora é único por empresa).
 ALTER TABLE ativos DROP CONSTRAINT IF EXISTS ativos_cnpj_key;
 
--- 5. Normalizar os CNPJs existentes para só dígitos.
+-- 5. Normalizar os CNPJs existentes para só dígitos. Marcadores
+-- PENDENTE-<TICKER> são pulados aqui (o passo 6 os resolve pelo
+-- cadastro); normalizar um marcador o corromperia para só os dígitos
+-- do ticker.
 UPDATE ativos
 SET cnpj = regexp_replace(cnpj, '[^0-9]', '', 'g')
-WHERE cnpj IS NOT NULL AND cnpj ~ '[^0-9]';
+WHERE cnpj IS NOT NULL AND cnpj ~ '[^0-9]'
+  AND left(cnpj, 9) <> 'PENDENTE-';
 
--- 6. Preencher os 9 CNPJs NULL a partir do cadastro (o HSRE11 não está
--- no cadastro e continua NULL de propósito).
+-- 6. Preencher os 9 CNPJs NULL e os marcadores PENDENTE-<TICKER> a
+-- partir do cadastro (o HSRE11 não está no cadastro e continua NULL
+-- de propósito).
 UPDATE ativos a
 SET cnpj = regexp_replace(c.cnpj, '[^0-9]', '', 'g')
 FROM cadastro_cnpj_acoes c
-WHERE a.ticker = c.ticker AND a.cnpj IS NULL;
+WHERE a.ticker = c.ticker
+  AND (a.cnpj IS NULL OR a.cnpj = 'PENDENTE-' || a.ticker);
 
 -- 7. Preencher a raiz nas empresas que já existem (pelo CNPJ).
 UPDATE empresas e
