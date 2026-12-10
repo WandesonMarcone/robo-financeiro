@@ -6,6 +6,8 @@ from datetime import date
 
 from sqlalchemy import text, inspect
 
+from services.empresas import confirmar_empresa_por_cnpj
+
 DDL = """
 CREATE TABLE IF NOT EXISTS cadastro_cnpj_acoes (
     ticker VARCHAR(20) PRIMARY KEY,
@@ -105,16 +107,17 @@ def preencher_cnpj_ativos(sessao, cadastros):
 
     Regra (a mesma do sync de FIIs em ``services/cadastro_cnpj_fiis.py``):
     só preenche quando ``ativos.cnpj`` está NULL ou é um marcador
-    ``PENDENTE-<TICKER>`` e nenhum outro ativo já guarda esse CNPJ. A
-    coluna é única no legado e ON/PN da mesma emissora compartilham o
-    CNPJ, então só um ticker por CNPJ fica com ele — o primeiro em ordem
-    alfabética, porque os tickers são processados nessa ordem e o
-    ``NOT EXISTS`` bloqueia os demais. Um CNPJ real diferente do cadastro
-    nunca é sobrescrito: divergência assim precisa de revisão humana.
+    ``PENDENTE-<TICKER>``. Desde a migração 0039 o CNPJ é único por
+    EMPRESA, não por ticker: ON e PN da mesma emissora recebem o MESMO
+    CNPJ (a regra antiga, que deixava só um ticker por CNPJ, foi
+    revertida — era ela que deixava os 9 tickers PN sem CNPJ). Um CNPJ
+    real diferente do cadastro nunca é sobrescrito: divergência assim
+    precisa de revisão humana. Depois de preencher, confirma o vínculo
+    do ticker à empresa pelo CNPJ (``confirmar_empresa_por_cnpj``), sem
+    fazer commit: quem chama decide a transação.
 
     ``cadastros`` é um dict ticker -> cnpj (só dígitos, como no cadastro).
-    Devolve a lista de tickers atualizados, em ordem alfabética. Não faz
-    commit: quem chama decide a transação.
+    Devolve a lista de tickers atualizados, em ordem alfabética.
     """
     atualizados = []
     for ticker in sorted(cadastros):
@@ -124,10 +127,16 @@ def preencher_cnpj_ativos(sessao, cadastros):
         resultado = sessao.execute(text("""
             UPDATE ativos SET cnpj=:cnpj
             WHERE ticker=:ticker AND (cnpj IS NULL OR cnpj LIKE 'PENDENTE-%')
-              AND NOT EXISTS (SELECT 1 FROM ativos x WHERE x.cnpj=:cnpj AND x.ticker<>:ticker)
         """), {"ticker": ticker, "cnpj": cnpj})
         if resultado.rowcount:
             atualizados.append(ticker)
+            # Modelo por empresa: o CNPJ chegou — confirma o vínculo do
+            # ticker à empresa (merge da provisória, se havia). Sem
+            # commit aqui: a transação é do chamador.
+            try:
+                confirmar_empresa_por_cnpj(sessao, ticker, cnpj, commit=False)
+            except Exception:
+                pass
     return atualizados
 
 
@@ -197,9 +206,16 @@ def sincronizar(session_factory=None, planilha=None, coletor=None, hoje=None,
     with session_factory() as s:
         s.execute(text(DDL))
         anteriores = {r["ticker"]: r["cnpj"] for r in s.execute(text("SELECT ticker,cnpj FROM cadastro_cnpj_acoes")).mappings()}
-        # Uma transação. O preenchimento de `ativos.cnpj` respeita a
-        # unicidade legada (ver `preencher_cnpj_ativos`): só um ticker
-        # por CNPJ e nunca sobrescreve um CNPJ real.
+        # Uma transação. O preenchimento de `ativos.cnpj` preenche
+        # TODOS os tickers da empresa com o mesmo CNPJ (ver
+        # `preencher_cnpj_ativos`) e nunca sobrescreve um CNPJ real.
+        # O cadastro continua cobrindo só os tickers acompanhados: manter
+        # o registro completo da B3 seria desproporcional (empresas
+        # realmente novas são raras; a maioria dos tickers novos é irmão
+        # de empresa já acompanhada). Para uma ação nova sem irmão, o
+        # CNPJ é resolvido por busca isolada sob demanda (ver
+        # `services/empresas.resolver_cnpj_ticker`, fonte (c)) e o
+        # vínculo provisório pela raiz segura o ativo até lá.
         s.execute(text("""
             INSERT INTO cadastro_cnpj_acoes(ticker,cnpj,nome_emissor,setor,codigo_cvm,fonte,referencia_fonte)
             VALUES (:ticker,:cnpj,:nome_emissor,:setor,:codigo_cvm,:fonte,:referencia_fonte)
