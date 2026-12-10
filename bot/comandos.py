@@ -668,6 +668,7 @@ def callback_executar_comando(call):
         "cmd_status": ("/status", status_banco),
         "cmd_forcar_varredura": ("/forcar_varredura", acionar_varredura_manual),
         "cmd_forcar_docs_acoes": ("/forcar_docs_acoes", rodar_docs_acoes),
+        "cmd_forcar_documentos": ("/forcar_documentos", forcar_documentos_ativo),
         "cmd_processar_acoes_ia": ("/processar_acoes_ia", rodar_ia_acoes),
         "cmd_forcar_cvm": ("/forcar_cvm", rodar_cvm),
         "cmd_forcar_fiis": ("/forcar_fiis", cmd_forcar_fiis),

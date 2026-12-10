@@ -244,6 +244,11 @@ TIPOS_DOC_FII = {
     "36": "Boletim de Voto a Distancia",
     "37": "Esclarecimento",
     "38": "Justificacao",
+    "39": "Relatório do Representante de Cotistas",
+    "40": "Carta Consulta",
+    "41": "Sumário das Decisões",
+    "42": "Proposta do Administrador",
+    "43": "Rentabilidade",
 }
 
 TIPOS_DOC_ACAO = {
