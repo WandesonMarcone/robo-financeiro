@@ -9,6 +9,43 @@ from decimal import Decimal
 from sqlalchemy import inspect, text
 
 
+# Pisos de qualidade por volume para ETF/BDR no Radar (Mercado em Foco).
+# Mesmos valores e nomes da PR #165, que os usa no importar (registro de
+# descritivos de ETF/BDR novos). Duplicados aqui porque services/ não pode
+# importar de scripts/ (import circular: scripts/mercado_amplo_eod.py
+# importa este módulo). Se uma das PRs mergear primeiro, deduplicar as
+# constantes num local compartilhado num follow-up.
+VOLUME_MINIMO_ETF = 10_000_000
+VOLUME_MINIMO_BDR = 20_000_000
+PRECO_MINIMO_INSTRUMENTO = 1.0
+JANELA_MEDIA_VOLUME_DIAS = 5
+
+
+def _medias_volume_recente(sessao, tickers):
+    """Volume financeiro médio diário dos últimos pregões, por ticker.
+
+    Uma consulta só, sobre os últimos JANELA_MEDIA_VOLUME_DIAS dias com
+    carga em mercado_cotacoes_eod — o pregão de hoje já está gravado quando
+    o Radar roda (o importar das 02:00 precede o diário das 02:15). Ticker
+    sem linha no período não aparece no retorno: quem chama usa o volume
+    do dia, se o evento o trouxer, ou reprova por falta de dados.
+    """
+    linhas = sessao.execute(text(
+        "SELECT ticker, volume_financeiro_estimado FROM mercado_cotacoes_eod "
+        "WHERE classe IN ('ETF', 'BDR') AND data_referencia IN ("
+        "SELECT DISTINCT data_referencia FROM mercado_cotacoes_eod "
+        "ORDER BY data_referencia DESC LIMIT :janela)"),
+        {"janela": JANELA_MEDIA_VOLUME_DIAS}).all()
+    somas = {}
+    for ticker, volume in linhas:
+        ticker = str(ticker).upper()
+        if ticker not in tickers or volume is None:
+            continue
+        soma, dias = somas.get(ticker, (Decimal(0), 0))
+        somas[ticker] = (soma + Decimal(str(volume)), dias + 1)
+    return {ticker: soma / dias for ticker, (soma, dias) in somas.items()}
+
+
 def _numero_para_auditoria(valor):
     """Normaliza um indicador vindo do banco para float serializável.
 
@@ -118,7 +155,10 @@ def filtrar_por_oportunidade(sessao, eventos, referencia):
     Ações usam a última triagem auditável do garimpo. FIIs reutilizam os
     indicadores persistidos e a mesma função de seleção do garimpo. Ausência
     de fundamentos recentes nunca equivale a aprovação. ETFs e BDRs não têm
-    fundamentos: a aprovação é só pelo movimento acima do limite.
+    fundamentos: o movimento acima do limite é o sinal, mas só vira alerta
+    com liquidez — volume financeiro médio dos últimos 5 pregões >= piso da
+    classe (R$ 10M ETF, R$ 20M BDR) e preço >= R$ 1,00. Se a consulta de
+    volume falhar, mantém a aprovação só pelo movimento (resiliência).
     """
     from config import FILTROS_FIXOS
     from modules.relatorio_mercado import eh_oportunidade_fii
@@ -244,22 +284,63 @@ def filtrar_por_oportunidade(sessao, eventos, referencia):
         if elegivel:
             aprovadas.add(ticker)
     # ETFs e BDRs não têm fundamentos (sem P/VP, DY, PL...): o movimento
-    # acima do limite JÁ É o sinal. A aprovação é só pelo movimento e a
-    # auditoria registra a variação, sem consulta ao Fundamentus de FII.
+    # acima do limite é o sinal, mas só vira alerta com liquidez — volume
+    # financeiro médio dos últimos 5 pregões >= piso da classe (R$ 10M ETF,
+    # R$ 20M BDR) e preço >= R$ 1,00. Sem a consulta de volume (falha),
+    # mantém o comportamento anterior (só movimento) e registra em log: a
+    # triagem nunca pode morrer por causa do filtro.
     internacionais_avaliados = set()
-    for evento in eventos:
-        if evento["classe"] not in {"ETF", "BDR"}:
-            continue
+    internacionais = [evento for evento in eventos
+                      if evento["classe"] in {"ETF", "BDR"}]
+    medias = None
+    if internacionais:
+        try:
+            medias = _medias_volume_recente(
+                sessao, {evento["ticker"].upper() for evento in internacionais})
+        except Exception as exc:
+            print(f"⚠️ Filtro de volume do Radar indisponível ({type(exc).__name__}); "
+                  f"ETF/BDR aprovados só pelo movimento.")
+            medias = None
+    pisos = {"ETF": Decimal(str(VOLUME_MINIMO_ETF)),
+             "BDR": Decimal(str(VOLUME_MINIMO_BDR))}
+    preco_minimo = Decimal(str(PRECO_MINIMO_INSTRUMENTO))
+    for evento in internacionais:
         ticker = evento["ticker"].upper()
         variacao = _numero_para_auditoria(evento.get("variacao"))
-        indicadores = {"variacao": variacao}
-        motivos = [{"criterio": "movimento", "resultado": "APROVADO",
-                    "valor": variacao}]
-        registrar(sessao, ticker, evento["classe"], referencia, True,
-                  indicadores, motivos, 1)
+        if medias is None:
+            # Resiliência: sem a consulta de volume, aprova só pelo movimento.
+            indicadores = {"variacao": variacao}
+            motivos = [{"criterio": "movimento", "resultado": "APROVADO",
+                        "valor": variacao}]
+            elegivel = True
+        else:
+            volume_medio = medias.get(ticker)
+            if volume_medio is None:
+                # Sem histórico no EOD: usa o volume do dia, se o evento o trouxer.
+                volume_medio = Decimal(str(evento.get("volume") or 0))
+            preco = Decimal(str(evento.get("preco_atual") or 0))
+            volume_ok = volume_medio >= pisos[evento["classe"]]
+            preco_ok = preco >= preco_minimo
+            elegivel = volume_ok and preco_ok
+            indicadores = {"variacao": variacao,
+                           "volume_medio": _numero_para_auditoria(volume_medio),
+                           "preco": _numero_para_auditoria(preco)}
+            motivos = [
+                {"criterio": "movimento", "resultado": "APROVADO", "valor": variacao},
+                {"criterio": "volume",
+                 "resultado": "APROVADO" if volume_ok else "REPROVADO",
+                 "valor": _numero_para_auditoria(volume_medio)},
+                {"criterio": "preco",
+                 "resultado": "APROVADO" if preco_ok else "REPROVADO",
+                 "valor": _numero_para_auditoria(preco)},
+            ]
+        registrar(sessao, ticker, evento["classe"], referencia, elegivel,
+                  indicadores, motivos,
+                  sum(m.get("resultado") == "APROVADO" for m in motivos))
         detalhes[ticker] = {"indicadores": indicadores, "motivos": motivos}
         internacionais_avaliados.add(ticker)
-        aprovadas.add(ticker)
+        if elegivel:
+            aprovadas.add(ticker)
     # Every event is audit logged, including missing fundamentals.
     for evento in eventos:
         ticker, classe = evento["ticker"].upper(), evento["classe"]
