@@ -105,6 +105,7 @@ ALIAS_FII = {
     "boletim de voto": "Boletim de Voto a Distancia",
     "boletim de voto a distancia": "Boletim de Voto a Distancia",
     "esclarecimento": "Esclarecimento",
+    "esclarecimentos de consulta b3 / cvm": "Esclarecimento",
     "pedido de esclarecimento": "Esclarecimento",
     "justificacao": "Justificacao",
 }
