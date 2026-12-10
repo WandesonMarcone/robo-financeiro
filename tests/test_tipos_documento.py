@@ -31,5 +31,42 @@ class TestTiposDocumentoAcao(unittest.TestCase):
         )
         self.assertIsNone(tipo_por_assunto_acao("Apresentação Institucional 1T26"))
 
+class TestTiposDocumentoFII(unittest.TestCase):
+    def test_esclarecimentos_de_consulta_b3_cvm_e_esclarecimento(self):
+        self.assertEqual(
+            normalizar_tipo_documento("Esclarecimentos de consulta B3 / CVM", "FII"),
+            "Esclarecimento",
+        )
+
+    def test_tipos_novos_do_catalogo_sao_reconhecidos_pelo_proprio_nome(self):
+        for rotulo in (
+            "Relatório do Representante de Cotistas",
+            "Carta Consulta",
+            "Sumário das Decisões",
+            "Proposta do Administrador",
+            "Rentabilidade",
+        ):
+            self.assertEqual(normalizar_tipo_documento(rotulo, "FII"), rotulo)
+
+    def test_rotulos_do_grupo_1_sao_normalizados(self):
+        casos = {
+            "Comunicado ao Mercado": "Comunicado ao Mercado",
+            "Ata de Assembleia": "Ata de Assembleia",
+            "Assembleia Geral": "Assembleia Geral",
+            "Laudo de Avaliacao": "Laudo de Avaliacao",
+            "Oferta Publica": "Oferta Publica",
+            "Relatorio Anual": "Relatorio Anual",
+            "Relatorio do Administrador": "Relatorio do Administrador",
+            "Regulamento": "Regulamento",
+            "Prospecto": "Prospecto",
+            "Alteracao de Regulamento": "Alteracao de Regulamento",
+            "Proposta Emissão de Cotas": "Proposta Emissão de Cotas",
+            "Anúncio de Início de Distribuição": "Nova Emissao de Cotas",
+        }
+        for bruto, esperado in casos.items():
+            with self.subTest(bruto=bruto):
+                self.assertEqual(normalizar_tipo_documento(bruto, "FII"), esperado)
+
+
 if __name__ == "__main__":
     unittest.main()
