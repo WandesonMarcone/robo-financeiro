@@ -2,6 +2,12 @@
 import re
 from sqlalchemy import text
 
+from services.empresas import (
+    FONTE_VINCULO_PLANILHA,
+    resolver_cnpj_ticker,
+    vincular_ticker_a_empresa,
+)
+
 PADRAO = re.compile(r"[A-Z][A-Z0-9]{3}[0-9]{1,2}")
 DDL = """CREATE TABLE IF NOT EXISTS universo_acoes_autorizadas (
 ticker varchar(20) PRIMARY KEY,
@@ -43,6 +49,28 @@ def sincronizar_universo(sessao, tickers):
         SELECT ticker,NULL,'ACAO' FROM universo_acoes_autorizadas WHERE ativo=TRUE
         ON CONFLICT(ticker) DO NOTHING
     """))
+    # Modelo por empresa: vincula os tickers ativos que ainda não têm
+    # empresa. Os que entram pela planilha chegam com CNPJ NULL; o
+    # vínculo é pelo CNPJ resolvido na hora (cadastro ou irmão, Plano A)
+    # ou pela raiz de 4 letras (Plano B, provisório). Nunca levanta
+    # exceção e nunca bloqueia a sincronização.
+    try:
+        sem_vinculo = sessao.execute(text("""
+            SELECT a.ticker FROM ativos a
+            JOIN universo_acoes_autorizadas u
+              ON u.ticker=a.ticker AND u.ativo=TRUE
+            WHERE NOT EXISTS (
+                SELECT 1 FROM empresa_ativos ea WHERE ea.ativo_id=a.id)
+        """)).scalars().all()
+    except Exception:
+        sem_vinculo = []
+    for ticker in sem_vinculo:
+        try:
+            cnpj = resolver_cnpj_ticker(sessao, ticker, "ACAO")
+            vincular_ticker_a_empresa(sessao, ticker, cnpj=cnpj,
+                                      fonte=FONTE_VINCULO_PLANILHA)
+        except Exception:
+            continue
 
 def ler_universo_neon(sessao):
     if not sessao.execute(text("SELECT to_regclass('public.universo_acoes_autorizadas')")).scalar():
