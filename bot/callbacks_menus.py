@@ -1135,8 +1135,12 @@ def callback_geral(call):
                 ativo = session.query(Ativo).filter(Ativo.ticker == ticker).first()
 
                 if ativo:
+                    # Modelo por empresa (migração 0039): documentos da
+                    # empresa, não só deste ticker.
+                    from services.empresas import ids_ativos_da_empresa
+                    ids_empresa = ids_ativos_da_empresa(session, ativo.id)
                     tem_docs = session.query(DocumentosQualitativos).filter(
-                        DocumentosQualitativos.ativo_id == ativo.id,
+                        DocumentosQualitativos.ativo_id.in_(ids_empresa),
                         DocumentosQualitativos.url_pdf.isnot(None),
                         DocumentosQualitativos.status_processamento != "ERRO_DOWNLOAD"
                     ).first()
@@ -1188,8 +1192,12 @@ def callback_geral(call):
                     )
                     return
 
+                # Modelo por empresa (migração 0039): documentos da
+                # empresa, não só deste ticker.
+                from services.empresas import ids_ativos_da_empresa
+                ids_empresa = ids_ativos_da_empresa(session, ativo.id)
                 docs = session.query(DocumentosQualitativos).filter(
-                    DocumentosQualitativos.ativo_id == ativo.id,
+                    DocumentosQualitativos.ativo_id.in_(ids_empresa),
                     DocumentosQualitativos.url_pdf.isnot(None),
                         DocumentosQualitativos.status_processamento != "ERRO_DOWNLOAD"
                 ).all()
@@ -1264,8 +1272,12 @@ def callback_geral(call):
                     )
                     return
 
+                # Modelo por empresa (migração 0039): documentos da
+                # empresa, não só deste ticker.
+                from services.empresas import ids_ativos_da_empresa
+                ids_empresa = ids_ativos_da_empresa(session, ativo.id)
                 todos_docs = session.query(DocumentosQualitativos).filter(
-                    DocumentosQualitativos.ativo_id == ativo.id,
+                    DocumentosQualitativos.ativo_id.in_(ids_empresa),
                     DocumentosQualitativos.url_pdf.isnot(None),
                         DocumentosQualitativos.status_processamento != "ERRO_DOWNLOAD"
                 ).all()
