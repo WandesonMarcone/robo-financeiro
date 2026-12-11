@@ -47,7 +47,9 @@ def _zip_dfp_controladora(ano=2024):
 
 
 def _zip_dfp_com_capital(ano=2025, ord=30, pref=20, total=50, tesouraria=5,
-                         lucro_mil=100, lpa="2,00", incluir_lpa=True):
+                         lucro_mil=100, lpa="2,00", incluir_lpa=True,
+                         patrimonio_mil=None, patrimonio_ind_mil=None,
+                         incluir_dre=True):
     """DFP com DRE (lucro + LPA) e arquivo de composição de capital da CVM.
 
     O lucro vem em MIL e o LPA em UNIDADE, como no arquivo real; a
@@ -68,7 +70,28 @@ def _zip_dfp_com_capital(ano=2025, ord=30, pref=20, total=50, tesouraria=5,
     )
     conteudo = io.BytesIO()
     with zipfile.ZipFile(conteudo, "w") as pacote:
-        pacote.writestr(f"dfp_cia_aberta_DRE_con_{ano}.csv", dre.encode("latin1"))
+        if incluir_dre:
+            pacote.writestr(f"dfp_cia_aberta_DRE_con_{ano}.csv", dre.encode("latin1"))
+        else:
+            # Como no ZIP real da CVM: o arquivo consolidado existe, mas sem
+            # linhas deste CNPJ (ex.: CEEB3 só publica demonstração individual).
+            dre_outra = campos + (
+                f"11.111.111/0001-11;{ano}-12-31;{ano}-01-01;{ano}-12-31;"
+                "ÚLTIMO;3.11;Outra empresa;999;MIL"
+            )
+            pacote.writestr(f"dfp_cia_aberta_DRE_con_{ano}.csv", dre_outra.encode("latin1"))
+        if patrimonio_mil is not None:
+            bpp = campos + (
+                f"00.000.000/0001-91;{ano}-12-31;;{ano}-12-31;ÚLTIMO;2.03;"
+                f"Patrimônio Líquido Consolidado;{patrimonio_mil};MIL"
+            )
+            pacote.writestr(f"dfp_cia_aberta_BPP_con_{ano}.csv", bpp.encode("latin1"))
+        if patrimonio_ind_mil is not None:
+            bpp_ind = campos + (
+                f"00.000.000/0001-91;{ano}-12-31;;{ano}-12-31;ÚLTIMO;2.03;"
+                f"Patrimônio Líquido;{patrimonio_ind_mil};MIL"
+            )
+            pacote.writestr(f"dfp_cia_aberta_BPP_ind_{ano}.csv", bpp_ind.encode("latin1"))
         pacote.writestr(
             f"dfp_cia_aberta_composicao_capital_{ano}.csv",
             capital.encode("latin1"),
@@ -132,12 +155,98 @@ class FundamentosValuationTest(unittest.TestCase):
         self.assertEqual(mapa["acoes_emitidas"]["valor"], 192_308)
         self.assertEqual(mapa["acoes_circulacao_ex_tesouraria"]["valor"], 192_308)
 
-    def test_nao_corrige_escala_sem_lpa_no_lote(self):
-        # Sem LPA no lote não há como inferir a escala: a quantidade fica
-        # como veio (limitação conhecida; ex.: SANB4 e CSUD3 trazem LPA 0
-        # na própria DRE da CVM).
+    def test_nao_corrige_escala_sem_lpa_e_sem_patrimonio_no_lote(self):
+        # Mudança de comportamento (fallback de escala): sem LPA a decisão
+        # passa ao patrimônio líquido do lote (ver testes abaixo). Sem LPA
+        # E sem patrimônio não há sinal oficial de magnitude: a quantidade
+        # fica como veio, como antes.
         fatos = extrair_demonstracoes_cvm(
             _zip_dfp_com_capital(incluir_lpa=False),
+            "TEST3", "00.000.000/0001-91", "DFP", 2025,
+        )
+        mapa = {item["metrica"]: item for item in fatos}
+        self.assertEqual(mapa["acoes_emitidas"]["valor"], 50)
+        self.assertEqual(mapa["acoes_circulacao_ex_tesouraria"]["valor"], 45)
+
+    def test_fallback_escala_lucro_presente_lpa_zero(self):
+        # Caso SANB4: lucro presente, LPA 0 na DRE da CVM. O VPA implícito
+        # bruto (PL 500.000 / 45 = 11.111) só é plausível se a quantidade
+        # veio em milhares: corrige por 1000.
+        fatos = extrair_demonstracoes_cvm(
+            _zip_dfp_com_capital(lpa="0,00", patrimonio_mil=500),
+            "TEST3", "00.000.000/0001-91", "DFP", 2025,
+        )
+        mapa = {item["metrica"]: item for item in fatos}
+        self.assertEqual(mapa["acoes_emitidas"]["valor"], 50_000)
+        self.assertEqual(mapa["acoes_circulacao_ex_tesouraria"]["valor"], 45_000)
+        self.assertEqual(mapa["patrimonio_liquido"]["valor"], 500_000)
+
+    def test_fallback_escala_lucro_e_lpa_zero(self):
+        # Caso CSUD3: lucro e LPA zerados no lote; o PL decide sozinho.
+        fatos = extrair_demonstracoes_cvm(
+            _zip_dfp_com_capital(lucro_mil=0, lpa="0,00", patrimonio_mil=500),
+            "TEST3", "00.000.000/0001-91", "DFP", 2025,
+        )
+        mapa = {item["metrica"]: item for item in fatos}
+        self.assertEqual(mapa["acoes_emitidas"]["valor"], 50_000)
+        self.assertEqual(mapa["acoes_circulacao_ex_tesouraria"]["valor"], 45_000)
+
+    def test_fallback_escala_somente_composicao_com_pl_individual(self):
+        # Caso CEEB3: sem demonstrações consolidadas no lote. O PL da
+        # demonstração individual do mesmo ZIP serve só como referência de
+        # magnitude e NÃO é persistido como fato.
+        fatos = extrair_demonstracoes_cvm(
+            _zip_dfp_com_capital(incluir_dre=False, patrimonio_ind_mil=500),
+            "TEST3", "00.000.000/0001-91", "DFP", 2025,
+        )
+        mapa = {item["metrica"]: item for item in fatos}
+        self.assertEqual(mapa["acoes_emitidas"]["valor"], 50_000)
+        self.assertEqual(mapa["acoes_circulacao_ex_tesouraria"]["valor"], 45_000)
+        self.assertNotIn("patrimonio_liquido", mapa)
+
+    def test_fallback_nao_toca_quantidade_em_unidades(self):
+        # Caso ASAI3/2024: quantidade já em unidades (ex-tesouraria 45.000)
+        # e VPA implícito bruto plausível (500.000/45.000 = 11,11): não toca.
+        fatos = extrair_demonstracoes_cvm(
+            _zip_dfp_com_capital(ord=30_000, pref=20_000, total=50_000,
+                                 tesouraria=5_000, lpa="0,00",
+                                 patrimonio_mil=500),
+            "TEST3", "00.000.000/0001-91", "DFP", 2025,
+        )
+        mapa = {item["metrica"]: item for item in fatos}
+        self.assertEqual(mapa["acoes_emitidas"]["valor"], 50_000)
+        self.assertEqual(mapa["acoes_circulacao_ex_tesouraria"]["valor"], 45_000)
+
+    def test_fallback_nao_decide_com_patrimonio_negativo(self):
+        # PL negativo não é sinal de magnitude: não corrige.
+        fatos = extrair_demonstracoes_cvm(
+            _zip_dfp_com_capital(lucro_mil=0, lpa="0,00", patrimonio_mil=-500),
+            "TEST3", "00.000.000/0001-91", "DFP", 2025,
+        )
+        mapa = {item["metrica"]: item for item in fatos}
+        self.assertEqual(mapa["acoes_emitidas"]["valor"], 50)
+
+    def test_fallback_nao_decide_fora_da_banda(self):
+        # VPA implícito bruto abaixo de 1.000 (PL 20.000/45 = 444) pode ser
+        # VPA real alto em unidades; acima de 500.000 (PL 50.000.000/45)
+        # nem dividido por 1000 fica plausível. Nos dois casos, não toca.
+        for patrimonio_mil in (20, 50_000):
+            fatos = extrair_demonstracoes_cvm(
+                _zip_dfp_com_capital(lucro_mil=0, lpa="0,00",
+                                     patrimonio_mil=patrimonio_mil),
+                "TEST3", "00.000.000/0001-91", "DFP", 2025,
+            )
+            mapa = {item["metrica"]: item for item in fatos}
+            self.assertEqual(mapa["acoes_emitidas"]["valor"], 50)
+
+    def test_fallback_nao_sobrepoe_sinal_primario(self):
+        # Lucro/LPA presentes e razão ~1 (unidades) decidem: mesmo com VPA
+        # implícito bruto na banda do fallback, não multiplica. Protege
+        # reestruturações e companhias de VPA real alto.
+        fatos = extrair_demonstracoes_cvm(
+            _zip_dfp_com_capital(ord=30, pref=20, total=50, tesouraria=5,
+                                 lucro_mil=1, lpa="22,22",
+                                 patrimonio_mil=500),
             "TEST3", "00.000.000/0001-91", "DFP", 2025,
         )
         mapa = {item["metrica"]: item for item in fatos}
