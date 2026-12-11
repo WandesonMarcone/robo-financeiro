@@ -76,6 +76,47 @@ def _selecionar_novas_acoes(candidatos, existentes, limite, agora_dt):
     inicio = (bloco * limite) % len(novas)
     return [novas[(inicio + i) % len(novas)] for i in range(min(limite, len(novas)))]
 
+def _registrar_novatas_no_universo(novatas, agora_dt, session_factory=None,
+                                   disparar=None):
+    """Oportunidades também adiciona ação nova aprovada, como o Radar.
+
+    ``novatas`` já passou na triagem de fundamentos do garimpo
+    (``eh_oportunidade_acao``) e tem identidade oficial FCA confirmada.
+    A inserção usa o MESMO caminho do Radar
+    (``adicionar_ativos_aprovados``): vínculo empresa↔ticker automático,
+    teto diário compartilhado Radar+Oportunidades e enfileiramento de
+    fundamentos na entrada. Depois dispara a coleta de fundamentos na
+    hora; se o disparo falhar, a rodada diária de segurança recolhe.
+    Nunca levanta exceção: falhar aqui não derruba o garimpo — a ação
+    continua entrando pela planilha e pelo sync seguinte.
+    """
+    if not novatas:
+        return {}
+    try:
+        if session_factory is None:
+            from atualizador_documentos import SessionDB
+            session_factory = SessionDB
+        eventos = [{"ticker": ticker, "classe": "ACAO"} for ticker in novatas]
+        with session_factory() as sessao:
+            from services.radar_adicionar_ativos import (
+                adicionar_ativos_aprovados,
+            )
+            resultado = adicionar_ativos_aprovados(
+                sessao, eventos, agora_dt.date(), origem="OPORTUNIDADES")
+        adicionadas = [t["ticker"] for t in resultado.get("adicionados", [])]
+        if adicionadas:
+            if disparar is None:
+                from services.github_actions import disparar_fundamentos_novos
+                disparar = disparar_fundamentos_novos
+            ok, mensagem = disparar()
+            print(f"oportunidades_novatas={adicionadas} "
+                  f"fundamentos_disparo={'ok' if ok else 'pendente'}: {mensagem}")
+        return resultado
+    except Exception as exc:
+        print(f"⚠️ Não foi possível registrar novatas no universo: {exc}")
+        return {}
+
+
 def rodar_garimpo_acoes(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, pausa_entre_ativos=0, prazo_monotonic=None, clock=time.monotonic, sleep=time.sleep):
     print("📈 [1/5] Iniciando auditoria completa de Ações...")
     aba_base = planilha.worksheet("BD_Acoes")
@@ -206,6 +247,10 @@ def rodar_garimpo_acoes(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, 
                 if len(identidades_novas) >= 2:
                     break
         cat_novatas = list(identidades_novas)
+        # Oportunidades adiciona a ação nova aprovada ao universo na
+        # hora (mesmo caminho/teto do Radar) e dispara os fundamentos
+        # dela — sem esperar a madrugada nem o trimestre.
+        _registrar_novatas_no_universo(cat_novatas, agora_dt)
         todas.extend(cat_novatas)
     else:
         cat_opps = []

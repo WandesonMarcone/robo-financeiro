@@ -1390,6 +1390,25 @@ def executar_comando():
             if ticker in existentes:
                 return jsonify({"message": f"{ticker} já está acompanhado em {aba_nome}."})
             aba.update(f"A{len(linhas) + 1}", [[ticker]])
+            if tipo_ativo == "ACAO":
+                # Ação nova ganha fundamentos sem esperar o trimestre:
+                # dispara a coleta do ticker agora (o Render tem a
+                # credencial de dispatch). Se falhar, a sincronização da
+                # planilha enfileira e a rodada diária de segurança coleta.
+                from services.github_actions import disparar_fundamentos_valuation
+
+                ok, _mensagem = disparar_fundamentos_valuation(ticker)
+                if ok:
+                    return jsonify({"message": f"{ticker} incluído em {aba_nome} e coleta de fundamentos enfileirada. O próximo ciclo de atualização preencherá os demais dados e ele aparecerá na Central."})
+            if tipo_ativo == "FII":
+                # FII novo entra nas coletas dele de imediato: informes
+                # mensais (dados financeiros) agora, sem esperar o dia
+                # 13; documentos na descoberta FNET seguinte.
+                from services.github_actions import disparar_informes_fiis
+
+                ok, _mensagem = disparar_informes_fiis()
+                if ok:
+                    return jsonify({"message": f"{ticker} incluído em {aba_nome} e coleta de informes enfileirada. O próximo ciclo de atualização preencherá os demais dados e ele aparecerá na Central."})
             return jsonify({"message": f"{ticker} incluído em {aba_nome}. O próximo ciclo de atualização preencherá os dados e ele aparecerá na Central."})
         except Exception:
             logger.exception("Falha ao incluir ativo na planilha")

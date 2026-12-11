@@ -6,7 +6,7 @@ from pathlib import Path
 from services.fundamentos_valuation import coletar_fundamentos_valuation
 
 
-def executar_fila_em_lotes(limite, lotes):
+def executar_fila_em_lotes(limite, lotes, somente_novos_e_falhas=False):
     from services.fila_fundamentos_acoes import executar_fila
 
     agregado = {
@@ -19,7 +19,8 @@ def executar_fila_em_lotes(limite, lotes):
         "progresso": {},
     }
     for numero in range(1, lotes + 1):
-        resultado = executar_fila(limite=limite)
+        resultado = executar_fila(
+            limite=limite, somente_novos_e_falhas=somente_novos_e_falhas)
         agregado["lotes_executados"] = numero
         agregado["universo"] = max(agregado["universo"], int(resultado.get("universo") or 0))
         agregado["selecionados"].extend(resultado.get("selecionados") or [])
@@ -38,6 +39,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--ticker")
     parser.add_argument("--automatico", action="store_true")
+    parser.add_argument(
+        "--novos", action="store_true",
+        help="Só inéditos e falhas vencidas (ação nova / segurança diária).",
+    )
     parser.add_argument("--limite", type=int, default=10)
     parser.add_argument(
         "--lotes",
@@ -48,11 +53,17 @@ if __name__ == "__main__":
     parser.add_argument("--anos", type=int, default=5, choices=(3, 4, 5))
     args = parser.parse_args()
 
-    if args.automatico:
+    if args.automatico or args.novos:
         resultado = executar_fila_em_lotes(
             limite=max(1, min(args.limite, 10)),
             lotes=max(1, min(args.lotes, 12)),
+            somente_novos_e_falhas=args.novos,
         )
+        if args.novos and not resultado.get("selecionados"):
+            # Rodada de segurança sem ação nova: sucesso silencioso, sem
+            # relatório (o passo de Telegram do workflow nem dispara).
+            print(json.dumps({"novos": [], "sucessos": 0}, ensure_ascii=False))
+            raise SystemExit(0)
         Path("resultado-fundamentos.json").write_text(
             json.dumps(resultado, ensure_ascii=False, default=str),
             encoding="utf-8",
