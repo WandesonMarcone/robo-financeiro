@@ -183,6 +183,8 @@ on:
       - 'admin/assets/users.js'
       - 'tests/test_central_abas.mjs'
       - 'tests/test_central_documentos.mjs'
+      - 'tests/test_central_compacta.mjs'
+      - 'admin/assets/dashboard.css'
       - 'admin/index.html'
       - 'admin/assets/app.css'
   pull_request:
@@ -367,6 +369,8 @@ on:
       - 'admin/assets/users.js'
       - 'tests/test_central_abas.mjs'
       - 'tests/test_central_documentos.mjs'
+      - 'tests/test_central_compacta.mjs'
+      - 'admin/assets/dashboard.css'
       - 'admin/index.html'
       - 'admin/assets/app.css'
 
@@ -394,7 +398,7 @@ jobs:
         run: |
           node --check admin/assets/app.js
           node --check admin/assets/users.js
-          node --test tests/test_central_abas.mjs tests/test_central_documentos.mjs
+          node --test tests/test_central_abas.mjs tests/test_central_documentos.mjs tests/test_central_compacta.mjs
 
   migrations-postgres:
     # Testes do runner de migrations contra Postgres real. O job `testes`
