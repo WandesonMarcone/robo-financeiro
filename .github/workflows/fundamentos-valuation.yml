@@ -2,9 +2,14 @@ name: Fundamentos para valuation
 
 on:
   # Fundamentos mudam com divulgações oficiais, não a cada duas horas.
-  # 02h37 de Brasília nos meses de divulgação trimestral.
+  # 02h37 de Brasília nos meses de divulgação trimestral: fila completa.
+  # 03h10 de Brasília (ter–sáb, após o importar/Radar das 02h): rodada
+  # de segurança só para inéditos e falhas vencidas — ação nova que
+  # escapou do disparo na entrada é coletada aqui, sem esperar o
+  # trimestre. Sem ação nova, termina com sucesso e sem relatório.
   schedule:
     - cron: '37 5 15 1,4,7,10 *'
+    - cron: '10 6 * * 2-6'
   push:
     branches: [main]
     paths:
@@ -15,9 +20,17 @@ on:
   workflow_dispatch:
     inputs:
       ticker:
-        description: "Ticker individual; vazio executa a fila trimestral"
+        description: "Ticker individual; vazio executa a fila"
         required: false
         type: string
+      modo:
+        description: "completa = fila inteira; novos = só inéditos e falhas"
+        required: false
+        type: choice
+        default: 'completa'
+        options:
+          - 'completa'
+          - 'novos'
       limite:
         description: "Teto de ações por lote (1 a 10)"
         required: false
@@ -30,7 +43,7 @@ on:
           - '10'
       anos:
         description: "Histórico fundamental"
-        required: true
+        required: false
         type: choice
         default: '5'
         options:
@@ -75,11 +88,16 @@ jobs:
       - name: Coletar DFP, ITR, proventos e cobertura dos métodos
         env:
           TICKER: ${{ inputs.ticker }}
+          MODO: ${{ inputs.modo || (github.event.schedule == '10 6 * * 2-6' && 'novos' || 'completa') }}
           ANOS: ${{ inputs.anos || '5' }}
           LIMITE: ${{ inputs.limite || '10' }}
         run: |
           if [ -n "$TICKER" ]; then
             python -m scripts.coletar_fundamentos_valuation --ticker "$TICKER" --anos "$ANOS"
+          elif [ "$MODO" = "novos" ]; then
+            # Só inéditos e falhas vencidas: ação nova sem esperar o
+            # trimestre. Fila vazia = sucesso silencioso.
+            python -m scripts.coletar_fundamentos_valuation --novos --limite "$LIMITE" --lotes 12
           else
             # Até 12 lotes de 10: esvazia a fila trimestral sem reprocessar
             # imediatamente os ativos já concluídos.
