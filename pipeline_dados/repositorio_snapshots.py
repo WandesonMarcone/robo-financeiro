@@ -19,7 +19,7 @@ Regras:
 
 import logging
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 
 from pipeline_dados.banco_dados import Ativo
@@ -324,6 +324,9 @@ def auditar_cobertura_snapshots(data_referencia, session_factory=None):
 
     Não altera dados. A saída torna visível qualquer ticker cadastrado que não
     recebeu snapshot no dia, evitando tratar contagens agregadas como cobertura.
+    Tickers sem nenhuma cotação no mercado (códigos extintos, ex. BSLI3/BSLI4
+    após a suspensão do BRB na CVM) são listados à parte em ``sem_cotacao`` e
+    não contam como faltantes: não há preço a persistir para eles.
     """
     fabrica = session_factory or obter_session_factory()
     sessao = fabrica()
@@ -333,6 +336,28 @@ def auditar_cobertura_snapshots(data_referencia, session_factory=None):
         for ticker, tipo in ativos:
             chave = "acoes" if _normalizar_tipo(tipo) == "ACAO" else "fiis"
             esperados[chave].add(str(ticker).strip().upper())
+
+        # Tickers sem nenhuma cotação no mercado (nunca tiveram linha em
+        # `mercado_cotacoes_eod`): códigos extintos/suspensos, sem preço a
+        # persistir — a checagem não pode exigir snapshot deles. São
+        # listados à parte (`sem_cotacao`) e não contam como faltantes.
+        # Se voltarem a negociar, a importação das 02:00 grava a cotação
+        # e eles voltam a ser esperados automaticamente.
+        sem_cotacao = {"acoes": [], "fiis": []}
+        try:
+            com_cotacao = {
+                str(ticker).strip().upper()
+                for (ticker,) in sessao.execute(
+                    text("SELECT DISTINCT ticker FROM mercado_cotacoes_eod")
+                ).all()
+            }
+            for classe in esperados:
+                sem_cotacao[classe] = sorted(esperados[classe] - com_cotacao)
+                esperados[classe] -= set(sem_cotacao[classe])
+        except Exception as exc:
+            logger.warning(
+                "cobertura EOD: sem histórico de cotações (%s); "
+                "segue sem tolerância.", type(exc).__name__)
 
         acoes_gravadas = {
             str(ticker).strip().upper()
@@ -360,6 +385,7 @@ def auditar_cobertura_snapshots(data_referencia, session_factory=None):
             "esperados": {classe: len(itens) for classe, itens in esperados.items()},
             "gravados": {classe: len(gravados[classe] & esperados[classe]) for classe in esperados},
             "faltantes": faltantes,
+            "sem_cotacao": sem_cotacao,
             "completa": not faltantes["acoes"] and not faltantes["fiis"],
         }
     finally:
