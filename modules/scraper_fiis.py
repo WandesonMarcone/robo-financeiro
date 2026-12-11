@@ -19,7 +19,7 @@ from modules.relatorio_mercado import (
     rotulo_ticker,
     tickers_do_digest,
 )
-from modules.taxonomia_fiis import classificar_fii
+from modules.taxonomia_fiis import EMOJI_MACRO_FII, MACROS_FII, classificar_fii, dados_linha_fii
 
 
 
@@ -116,6 +116,7 @@ def rodar_garimpo_fiis(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, p
     mapa_atualizacao = {}
     precos_antigos = {}
     indicadores_antigos = {}
+    classificacao_atual = {}
 
     for row in dados_planilha[1:]: 
         if row and row[0].strip():
@@ -128,6 +129,10 @@ def rodar_garimpo_fiis(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, p
                 else: precos_antigos[t] = 0.0
             except: precos_antigos[t] = 0.0
             mapa_atualizacao[t] = row[17] if len(row) > 17 else ""
+            classificacao_atual[t] = (
+                str(row[1]).strip() if len(row) > 1 else "",
+                str(row[2]).strip() if len(row) > 2 else "",
+            )
             indicadores_antigos[t] = {
                 "pvp": converter_numero(row[5] if len(row) > 5 else None),
                 "dy": converter_numero(row[6] if len(row) > 6 else None),
@@ -196,6 +201,14 @@ def rodar_garimpo_fiis(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, p
         except Exception:
             segmentos_automaticos = {}
 
+    try:
+        from services.taxonomia_fiis_automatica import (
+            _tickers_manualmente_bloqueados,
+        )
+        bloqueados_manuais = _tickers_manualmente_bloqueados()
+    except Exception:
+        bloqueados_manuais = set()
+
     batch_updates = []
     relatorio_fixas = []
     relatorio_opps = []
@@ -253,10 +266,37 @@ def rodar_garimpo_fiis(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, p
                 setor = None
 
             ticker_novo = ticker not in tickers_planilha
-            if setor or ticker_novo:
-                tipo, segmento, emoji = classificar_fii(setor or "", ticker)
+            # Tipo/Segmento são descritivos (write-once): o segmento do
+            # Fundamentus NÃO reescreve B/C de quem já está classificado —
+            # era isso que revertia correção manual e marcava papel como
+            # tijolo ("Multicategoria"/"Logística" são segmento de atuação,
+            # não mandato). Precedência: B/C válido existente > catálogo
+            # verificado > rótulo de mandato da fonte. Sem evidência, N/D.
+            tipo_atual, segmento_atual = classificacao_atual.get(ticker, ("", ""))
+            try:
+                from services.taxonomia_fiis_automatica import (
+                    CLASSIFICACOES_FII_VERIFICADAS,
+                )
+                verificada = CLASSIFICACOES_FII_VERIFICADAS.get(ticker)
+            except Exception:
+                verificada = None
+            gravar_classificacao = False
+            if ticker in bloqueados_manuais and tipo_atual in MACROS_FII:
+                _t, tipo, segmento = dados_linha_fii(
+                    [ticker, tipo_atual, segmento_atual])
+            elif verificada and (tipo_atual, segmento_atual) != verificada:
+                tipo, segmento = verificada
+                gravar_classificacao = True
+            elif tipo_atual in MACROS_FII and segmento_atual.upper() not in (
+                    "", "N/D", "N/A", "NA", "-", "NAN", "NONE", "NULL"):
+                _t, tipo, segmento = dados_linha_fii(
+                    [ticker, tipo_atual, segmento_atual])
+            elif setor or ticker_novo:
+                tipo, segmento, _emoji = classificar_fii(setor or "", ticker)
+                gravar_classificacao = True
             else:
-                tipo, segmento, emoji = None, None, "🏢"
+                tipo, segmento = None, None
+            emoji = EMOJI_MACRO_FII.get(tipo, "🏢")
 
             vacancia = vacancia_fund
             # Fundamentus não fornece a lista de inquilinos. Não apagamos o
@@ -282,11 +322,10 @@ def rodar_garimpo_fiis(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, p
             valores = {}
             if ticker_novo:
                 valores['A'] = ticker                 # Cria a linha do novo fundo
-            if tipo is not None: valores['B'] = tipo
-            if segmento is not None:
+            if gravar_classificacao and tipo is not None:
+                valores['B'] = tipo
+            if gravar_classificacao and segmento is not None:
                 valores['C'] = segmento
-            elif setor is not None:
-                valores['C'] = setor
             if eh_valido(preco): valores['D'] = preco
             if eh_valido(numero_cotas): valores['E'] = numero_cotas
             if eh_valido(pvp): valores['F'] = pvp
