@@ -21,8 +21,11 @@ from services.logo_service import (
 )
 from pipeline_dados.banco_dados import Ativo, DocumentosQualitativos
 from pipeline_dados.conexao import obter_session_factory
-from config import MAPA_ISCAS_MASTER, TIPOS_DOC_FII
-from pipeline_dados.tipos_documento import manter_tipo_catalogo
+from config import MAPA_ISCAS_MASTER
+from pipeline_dados.tipos_documento import (
+    e_tipo_generico,
+    normalizar_tipo_documento,
+)
 from modules.module_ia import (
     IAIndisponivelError,
     analisar_fatos_com_ia,
@@ -79,39 +82,110 @@ def normalizar_texto(texto):
 # ==========================================
 # 🚨 TRAVA 1: CLASSIFICAÇÃO HÍBRIDA COM IA (AUTO-SAVE)
 # ==========================================
-def classificar_documento_com_ia(nome_original, texto_extraido):
+# Desenho corrigido (caso KNRI11, 11/12/2026): a dupla checagem só pode
+# opinar entre os tipos que o usuário permitiu na regra salva da classe
+# (mais a saída "Outro/Não identificado", que força revisão). Antes o
+# prompt oferecia o catálogo inteiro de FII — um relatório gerencial foi
+# classificado "Prospecto" pelas duas IAs e, no acordo, o tipo oficial
+# poderia ser sobrescrito por um tipo fora da regra do usuário.
+TIPO_OUTRO_NAO_IDENTIFICADO = "Outro/Não identificado"
+# Confiança 0 = provedor não opinou. Com uma só leitura válida, o acordo
+# exige limiar maior que o auto-save comum (80), porque falta a segunda
+# opinião independente (caso HGLG11: 92% + 0% não deve ir para revisão).
+CONFIANCA_MINIMA_LEITURA_UNICA = 90
+
+
+def _tipos_permitidos(classe="FII", tipos_permitidos=None, session=None):
+    """Tipos permitidos da classe na regra salva, nomes oficiais do catálogo.
+
+    ``tipos_permitidos`` explícito (testes/chamadores que já leram a regra)
+    dispensa a consulta ao banco. Tipo da regra fora do catálogo é ignorado
+    aqui: a IA só opina com nomes oficiais.
+    """
+    classe = str(classe or "FII").upper()
+    if tipos_permitidos is None:
+        try:
+            from services.configuracoes_sistema import obter_regras_documentos
+
+            tipos_permitidos = (
+                obter_regras_documentos(session).get(classe, {}).get("types", [])
+            )
+        except Exception:
+            logger.warning(
+                "Regra de documentos indisponível; dupla checagem sem tipos "
+                "permitidos (só %s).",
+                TIPO_OUTRO_NAO_IDENTIFICADO,
+                exc_info=True,
+            )
+            tipos_permitidos = []
+    permitidos = []
+    for bruto in tipos_permitidos or []:
+        oficial = normalizar_tipo_documento(bruto, classe)
+        if oficial and oficial not in permitidos:
+            permitidos.append(oficial)
+    return tuple(permitidos)
+
+
+def _e_outro_nao_identificado(tipo):
+    chave = normalizar_texto(str(tipo or "")).strip().lower()
+    return chave in {"outro/nao identificado", "outro", "nao identificado"}
+
+
+def classificar_documento_com_ia(
+    nome_original, texto_extraido, tipos_permitidos=None, classe="FII", session=None
+):
     """Primeira opinião da cadeia; a dupla usa provedores independentes."""
+    permitidos = _tipos_permitidos(classe, tipos_permitidos, session)
     resposta = analisar_fatos_com_ia(
-        _prompt_classificacao_documento(nome_original, texto_extraido),
+        _prompt_classificacao_documento(nome_original, texto_extraido, permitidos),
         system_prompt="Você é um classificador documental. Retorne apenas JSON válido.",
         response_format={"type": "json_object"},
         falhar_se_indisponivel=True,
     )
     dados_ia = json.loads(resposta)
-    tipo_ia = dados_ia.get("tipo", nome_original)
+    tipo_ia = normalizar_tipo_documento(dados_ia.get("tipo"), classe)
     confianca_ia = int(dados_ia.get("confianca", 0) or 0)
-    if tipo_ia not in TIPOS_DOC_FII.values():
+    if tipo_ia not in permitidos:
+        # Fora da regra do usuário (ou "Outro"): não inventa tipo novo,
+        # mantém o oficial e zera a confiança.
         return nome_original, 0
     return tipo_ia, confianca_ia
 
 
-def _prompt_classificacao_documento(nome_original, texto_extraido):
-    texto_limpo = re.sub(r"[^\\x20-\\x7E\\u00A0-\\u00FF]", " ", str(texto_extraido or "")).strip()
+def _prompt_classificacao_documento(nome_original, texto_extraido, tipos_permitidos=()):
+    texto_limpo = re.sub(r"[^\x20-\x7E\u00A0-\u00FF]", " ", str(texto_extraido or "")).strip()
+    opcoes = list(tipos_permitidos or ()) + [TIPO_OUTRO_NAO_IDENTIFICADO]
+    dicas = ""
+    if "Aviso aos Cotistas" in opcoes:
+        dicas += "Carta/aviso/comunicado ao cotista = Aviso aos Cotistas; "
+    if "Nova Emissao de Cotas" in opcoes:
+        dicas += "início ou encerramento de emissão/distribuição = Nova Emissão de Cotas. "
     return (
         f"Você é um analista financeiro sênior avaliando um PDF. "
         f"O documento é associado a '{nome_original}' e estas são as primeiras "
-        f"12 páginas (ou o texto disponível):\\n{texto_limpo[:TEXTO_MAX_CLASSIFICACAO]}\\n\\n"
-        f"Classifique estritamente em: {', '.join(dict.fromkeys(TIPOS_DOC_FII.values()))}. "
-        "Carta/aviso/comunicado ao cotista = Aviso aos Cotistas; "
-        "início ou encerramento de emissão/distribuição = Nova Emissão de Cotas. "
+        f"12 páginas (ou o texto disponível):\n{texto_limpo[:TEXTO_MAX_CLASSIFICACAO]}\n\n"
+        f"Classifique estritamente em: {', '.join(opcoes)}. "
+        f"Se o documento não for nenhum dos tipos listados, responda "
+        f"'{TIPO_OUTRO_NAO_IDENTIFICADO}' — nunca invente um tipo fora da lista. "
+        f"{dicas}"
         "Responda somente JSON válido com tipo e confiança (0 a 100)."
     )
 
 
-def _dupla_checagem_fii(nome_original, texto_extraido):
-    """Duas opiniões independentes, com rastreabilidade dos provedores."""
+def _dupla_checagem_fii(
+    nome_original, texto_extraido, tipos_permitidos=None, session=None
+):
+    """Duas opiniões independentes, só entre os tipos permitidos da regra.
+
+    Confiança 0 significa que o provedor não opinou: não derruba o acordo
+    sozinha, mas a leitura válida restante precisa de confiança >=
+    ``CONFIANCA_MINIMA_LEITURA_UNICA``. Leitura fora da regra (ex.:
+    "Prospecto" com regra só de gerencial) nunca gera acordo — vai para
+    revisão mantendo o tipo oficial, com a leitura registrada no alerta.
+    """
+    permitidos = _tipos_permitidos("FII", tipos_permitidos, session)
     resposta_1, resposta_2 = analisar_fatos_com_dupla_ia(
-        _prompt_classificacao_documento(nome_original, texto_extraido),
+        _prompt_classificacao_documento(nome_original, texto_extraido, permitidos),
         system_prompt="Você é um classificador documental. Retorne apenas JSON válido.",
         response_format={"type": "json_object"},
     )
@@ -119,25 +193,58 @@ def _dupla_checagem_fii(nome_original, texto_extraido):
     def interpretar(resposta):
         bruto, provedor, modelo = resposta
         dados = json.loads(bruto)
-        tipo = dados.get("tipo", nome_original)
+        tipo_bruto = dados.get("tipo", nome_original)
         confianca = int(dados.get("confianca", 0) or 0)
-        if tipo not in TIPOS_DOC_FII.values():
-            tipo, confianca = nome_original, 0
+        if _e_outro_nao_identificado(tipo_bruto):
+            tipo = TIPO_OUTRO_NAO_IDENTIFICADO
+        else:
+            # Nome oficial do catálogo para exibição; a validade para
+            # acordo é decidida contra os permitidos, não contra o catálogo.
+            tipo = normalizar_tipo_documento(tipo_bruto, "FII") or str(
+                tipo_bruto or ""
+            ).strip()
         return tipo, confianca, provedor, modelo
 
     tipo1, conf1, provedor1, modelo1 = interpretar(resposta_1)
     tipo2, conf2, provedor2, modelo2 = interpretar(resposta_2)
-    confianca = min(conf1, conf2)
-    acordo = (
-        provedor1 != provedor2
-        and tipo1 == tipo2
-        and tipo1 in set(TIPOS_DOC_FII.values())
-        and confianca > 0
-    )
+    leituras = [(tipo1, conf1), (tipo2, conf2)]
+    opinantes = [(tipo, conf) for tipo, conf in leituras if conf > 0]
+    acordo = False
+    confianca = 0
+    if provedor1 == provedor2:
+        motivo = "provedor_unico"
+        confianca = min(conf1, conf2)
+    elif not opinantes:
+        motivo = "sem_opiniao"
+    elif any(tipo not in permitidos and tipo != TIPO_OUTRO_NAO_IDENTIFICADO
+             for tipo, _ in opinantes):
+        motivo = "fora_da_regra"
+        confianca = min(conf for _, conf in opinantes)
+    elif any(tipo == TIPO_OUTRO_NAO_IDENTIFICADO for tipo, _ in opinantes):
+        motivo = "outro_nao_identificado"
+        confianca = min(conf for _, conf in opinantes)
+    elif len(opinantes) == 1:
+        tipo_unico, conf_unica = opinantes[0]
+        confianca = conf_unica
+        if conf_unica >= CONFIANCA_MINIMA_LEITURA_UNICA:
+            acordo = True
+            motivo = "acordo_leitura_unica"
+        else:
+            motivo = "confianca_insuficiente"
+    elif tipo1 == tipo2:
+        acordo = True
+        motivo = "acordo"
+        confianca = min(conf1, conf2)
+    else:
+        motivo = "divergencia"
+        confianca = min(conf1, conf2)
+    tipo_acordo = opinantes[0][0] if acordo and opinantes else nome_original
     return {
-        "tipo": tipo1 if acordo else nome_original,
+        "tipo": tipo_acordo,
         "confianca": confianca,
         "acordo": acordo,
+        "motivo": motivo,
+        "tipos_permitidos": list(permitidos),
         "checagem_1": {
             "tipo": tipo1, "confianca": conf1,
             "provedor": provedor1, "modelo": modelo1,
@@ -149,13 +256,50 @@ def _dupla_checagem_fii(nome_original, texto_extraido):
     }
 
 
-def classificar_documento_fii_dupla(nome_original, texto_extraido):
+def _decidir_tipo_documento(detalhes, tipo_oficial_bruto, tipos_permitidos, limiar=80):
+    """Decide salvar ou revisar sem nunca sobrescrever o tipo oficial.
+
+    Tipo oficial específico e permitido é preservado: a checagem confirma
+    (acordo no mesmo tipo, confiança >= limiar → salva) ou desconfia
+    (divergência/fora da regra/Outro → revisão mantendo o oficial).
+    Reclassificação automática só para documento genérico, e só para tipo
+    também permitido. Retorna ``(acao, tipo_final, motivo)`` com acao em
+    {"salvar", "revisao"}.
+    """
+    permitidos = tuple(tipos_permitidos or ())
+    oficial = normalizar_tipo_documento(tipo_oficial_bruto, "FII")
+    especifico = bool(oficial) and oficial != "Outros" and not e_tipo_generico(
+        tipo_oficial_bruto
+    )
+    if especifico and oficial not in permitidos:
+        return "revisao", oficial, "oficial_fora_da_regra"
+    if not detalhes.get("acordo"):
+        tipo_final = oficial if especifico else (oficial or tipo_oficial_bruto)
+        return "revisao", tipo_final, detalhes.get("motivo") or "sem_acordo"
+    if int(detalhes.get("confianca", 0) or 0) < int(limiar):
+        tipo_final = oficial if especifico else (oficial or tipo_oficial_bruto)
+        return "revisao", tipo_final, "confianca_insuficiente"
+    tipo_ia = detalhes.get("tipo")
+    if tipo_ia not in permitidos:
+        tipo_final = oficial if especifico else (oficial or tipo_oficial_bruto)
+        return "revisao", tipo_final, "fora_da_regra"
+    if especifico and tipo_ia != oficial:
+        return "revisao", oficial, "divergencia_tipo_oficial"
+    return "salvar", oficial if especifico else tipo_ia, detalhes.get("motivo") or "acordo"
+
+
+def classificar_documento_fii_dupla(
+    nome_original, texto_extraido, tipos_permitidos=None, session=None
+):
     """Duas classificacoes independentes. Auto-save so se ambas concordarem.
 
     Retorna ``(tipo, confianca, acordo)``. Sem texto, sem chave ou tipos
     diferentes: ``acordo=False`` e o documento vai para revisao.
     """
-    detalhes = _dupla_checagem_fii(nome_original, texto_extraido)
+    detalhes = _dupla_checagem_fii(
+        nome_original, texto_extraido,
+        tipos_permitidos=tipos_permitidos, session=session,
+    )
     return detalhes["tipo"], detalhes["confianca"], detalhes["acordo"]
 
 
@@ -195,6 +339,7 @@ def _resumo_dupla_checagem(detalhes, atual=None):
                 "provedor": c2.get("provedor"), "modelo": c2.get("modelo"),
             },
             "acordo": bool(detalhes["acordo"]),
+            "motivo_dupla_checagem": detalhes.get("motivo"),
         },
     )
 
@@ -824,7 +969,9 @@ def rotina_retry_erros_documentos(session=None, agora=None, limite=LIMITE_RETRY_
             if not final:
                 continue
             status_final = final.status_processamento
-            if status_final in ("SALVO_DRIVE", "AGUARDANDO_REVISAO"):
+            if status_final in ("SALVO_DRIVE", "AGUARDANDO_REVISAO", "FORA_DA_REGRA"):
+                # FORA_DA_REGRA: legado arquivado pela regra do usuário,
+                # resolvido sem alerta — não é erro nem adiamento.
                 resultado.recuperados += 1
             elif status_final in STATUS_ERRO_RETRY:
                 resultado.ainda_em_erro += 1
@@ -966,6 +1113,9 @@ def rotina_processar_pendentes(documento_id: int | None = None, ticker: str | No
             consulta_pronta, limite
         )
         resultado.sem_fonte = max(0, total_pendente - resultado.fila)
+        # Tipos permitidos da regra salva: a dupla checagem só opina entre
+        # eles e legado específico fora da regra não gera alerta.
+        tipos_permitidos = _tipos_permitidos("FII", session=session_fila)
     finally:
         session_fila.close()
 
@@ -993,7 +1143,36 @@ def rotina_processar_pendentes(documento_id: int | None = None, ticker: str | No
 
             ticker = doc_db.ativo.ticker
             id_doc = doc_db.id_b3
-            data_ref = doc_db.assunto 
+            data_ref = doc_db.assunto
+
+            # Refitro da regra: legado com tipo oficial específico fora dos
+            # tipos permitidos é arquivado com registro, sem download, sem
+            # IA e sem alerta — a descoberta já filtra, isto cobre a fila
+            # antiga e o retry. Documento genérico continua o fluxo (a
+            # reclassificação só pode cair em tipo permitido).
+            oficial_doc = normalizar_tipo_documento(doc_db.tipo_documento, "FII")
+            if (
+                oficial_doc
+                and oficial_doc != "Outros"
+                and not e_tipo_generico(doc_db.tipo_documento)
+                and oficial_doc not in tipos_permitidos
+            ):
+                doc_db.status_processamento = "FORA_DA_REGRA"
+                doc_db.log_erro = (
+                    f"Tipo oficial '{oficial_doc}' fora dos tipos permitidos "
+                    "da regra de documentos FII; arquivado sem processar."
+                )[:2000]
+                session.commit()
+                resultado.processados += 1
+                resultado.registrar_item(
+                    ticker=ticker, tipo=doc_db.tipo_documento,
+                    status=doc_db.status_processamento,
+                )
+                logger.info(
+                    "Documento %s (%s) arquivado FORA_DA_REGRA: tipo %s",
+                    doc_id, ticker, oficial_doc,
+                )
+                continue
 
             print(f"🔄 Processando fila: {ticker} (ID {id_doc})...")
 
@@ -1017,31 +1196,30 @@ def rotina_processar_pendentes(documento_id: int | None = None, ticker: str | No
             temp_filename = f"/tmp/{ticker}_{id_doc}.pdf"
             with open(temp_filename, "wb") as f: f.write(pdf_bytes)
 
-            texto_pdf = ""
-            try:
-                import PyPDF2
-
-                reader = PyPDF2.PdfReader(temp_filename)
-                if len(reader.pages) > 0: 
-                    texto_pdf = reader.pages[0].extract_text() or ""
-            except: pass
+            # Primeiras páginas de verdade (o prompt promete 12): capa
+            # sozinha induziu "Prospecto" num gerencial (KNRI11).
+            texto_pdf = _extrair_texto_paginas(
+                pdf_bytes, max_paginas=PAGINAS_MAX_CLASSIFICACAO
+            )
 
             # ==========================================
             # 🤖 CAMADA HÍBRIDA DE IA E AUTO-SAVE
             # ==========================================
             texto_pdf = texto_pdf.strip()
-            detalhes = _dupla_checagem_fii(doc_db.tipo_documento, texto_pdf)
-            nome_ia = detalhes["tipo"]
+            detalhes = _dupla_checagem_fii(
+                doc_db.tipo_documento, texto_pdf,
+                tipos_permitidos=tipos_permitidos,
+            )
             confianca = detalhes["confianca"]
-            acordo = detalhes["acordo"]
-
-            oficial = manter_tipo_catalogo(nome_ia, doc_db.tipo_documento, "FII")
-            nome_limpo = oficial or "Outros"
+            acao, nome_limpo, motivo_decisao = _decidir_tipo_documento(
+                detalhes, doc_db.tipo_documento, tipos_permitidos, limiar=80
+            )
+            nome_limpo = nome_limpo or "Outros"
 
             partes_data = data_ref.split('-')
             mes_pasta = f"{partes_data[2]}-{partes_data[1]}" if len(partes_data) == 3 else datetime.now().strftime("%Y-%m")
 
-            if acordo and confianca >= 80 and texto_pdf:
+            if acao == "salvar" and texto_pdf:
                 print(f"🤖 IA tem {confianca}% de certeza. Auto-salvando '{nome_limpo}' para {ticker}...")
                 link_gerado = drive_manager.upload_pdf_organizado(
                     caminho_arquivo=temp_filename,
@@ -1156,7 +1334,7 @@ def rotina_processar_pendentes(documento_id: int | None = None, ticker: str | No
                     resultado.erros += 1
 
             else:
-                print(f"⚠️ IA incerta ({confianca}%). Enviando para revisão manual...")
+                print(f"⚠️ IA incerta ({confianca}%, {motivo_decisao}). Enviando para revisão manual mantendo o tipo oficial '{nome_limpo}'...")
                 file_id, link_gerado = drive_manager.upload_pdf_revisao(
                     caminho_arquivo=temp_filename,
                     nome_arquivo=_nome_revisao(
@@ -1266,6 +1444,7 @@ def rotina_processar_acoes(ticker: str | None = None, documento_id: int | None =
         if ticker:
             consulta = consulta.join(Ativo).filter(Ativo.ticker == ticker)
         resultado.fila, pendentes_ids = _selecionar_lote_documental(consulta, limite)
+        tipos_permitidos_acao = _tipos_permitidos("ACAO", session=session_fila)
     finally:
         session_fila.close()
 
@@ -1330,20 +1509,15 @@ def rotina_processar_acoes(ticker: str | None = None, documento_id: int | None =
             temp_filename = f"/tmp/{ticker}_cvm_temp.pdf"
             with open(temp_filename, "wb") as f: f.write(pdf_bytes)
 
-            texto_pdf = ""
-            try:
-                import PyPDF2
-
-                reader = PyPDF2.PdfReader(temp_filename)
-                if len(reader.pages) > 0: 
-                    texto_pdf = reader.pages[0].extract_text() or ""
-            except: pass
-
-            texto_pdf = texto_pdf.strip()
+            # Primeiras páginas de verdade, como na fila de FIIs.
+            texto_pdf = _extrair_texto_paginas(
+                pdf_bytes, max_paginas=PAGINAS_MAX_CLASSIFICACAO
+            ).strip()
 
             try:
                 nome_ia = classificar_documento_com_ia(
-                    doc_db.tipo_documento, texto_pdf
+                    doc_db.tipo_documento, texto_pdf,
+                    tipos_permitidos=tipos_permitidos_acao, classe="ACAO",
                 )
             except IAIndisponivelError:
                 resultado.erro = (
@@ -1362,6 +1536,17 @@ def rotina_processar_acoes(ticker: str | None = None, documento_id: int | None =
             # Corrige a tupla de retorno caso a IA das ações não retorne a confiança
             if isinstance(nome_ia, tuple):
                 nome_ia = nome_ia[0]
+
+            # Tipo oficial específico e permitido nunca é sobrescrito pela
+            # leitura da IA (mesmo desenho da fila de FIIs).
+            oficial_acao = normalizar_tipo_documento(doc_db.tipo_documento, "ACAO")
+            if (
+                oficial_acao
+                and oficial_acao != "Outros"
+                and not e_tipo_generico(doc_db.tipo_documento)
+                and oficial_acao in tipos_permitidos_acao
+            ):
+                nome_ia = oficial_acao
 
             nome_limpo = "".join([c for c in str(nome_ia).title() if c.isalnum() or c in (' ', '_', '-')]).strip()
 
@@ -2077,17 +2262,18 @@ def reclassificar_documentos_genericos(
     """Duas checagens da IA nos docs genericos/incertos, sem inventar nomes.
 
     Aliases conhecidos (Ago, Age, Aviso Ao Mercado) sao mapeados ao catalogo
-    sem IA. O restante so atualiza ``tipo_documento`` se as duas leituras
-    concordarem, o tipo estiver no catalogo e a confianca for >= 80.
-    Ao identificar, renomeia e move no Drive pela data de ``assunto``.
+    sem IA, somente se o tipo estiver permitido na regra do usuário. O
+    restante so atualiza ``tipo_documento`` se as leituras concordarem num
+    tipo permitido e a confianca for >= 90; tipo oficial específico e
+    permitido nunca é sobrescrito. Ao identificar, renomeia e move no
+    Drive pela data de ``assunto``.
     """
-    from pipeline_dados.tipos_documento import normalizar_tipo_documento
-
     limite = max(1, min(int(limite or LIMITE_RECLASSIFICACAO), 5))
     ignorados = {int(i) for i in (excluir_ids or []) if i is not None}
     resumo = _resumo_lote_vazio()
     session = SessionDB()
     try:
+        tipos_permitidos = _tipos_permitidos("FII", session=session)
         candidatos = (
             session.query(DocumentosQualitativos)
             .filter(
@@ -2117,7 +2303,7 @@ def reclassificar_documentos_genericos(
             resumo["ids"].append(doc.id)
             ticker = _ticker_doc(doc)
             alias = normalizar_tipo_documento(doc.tipo_documento, "FII")
-            if alias and alias != doc.tipo_documento:
+            if alias and alias != doc.tipo_documento and alias in tipos_permitidos:
                 _confirmar_identificacao(
                     doc, alias, resumo, ticker, drive_manager=drive_manager
                 )
@@ -2146,7 +2332,10 @@ def reclassificar_documentos_genericos(
                 _registrar_fundo(resumo, ticker, "sem_texto")
                 continue
             try:
-                detalhes = _dupla_checagem_fii(doc.tipo_documento, texto)
+                detalhes = _dupla_checagem_fii(
+                    doc.tipo_documento, texto,
+                    tipos_permitidos=tipos_permitidos,
+                )
             except IAIndisponivelError:
                 resumo["ia_indisponivel"] = True
                 resumo["erros"] += 1
@@ -2157,10 +2346,12 @@ def reclassificar_documentos_genericos(
                 resumo["erros"] += 1
                 _registrar_fundo(resumo, ticker, "erros")
                 continue
-            oficial = manter_tipo_catalogo(detalhes["tipo"], doc.tipo_documento, "FII")
-            if detalhes["acordo"] and detalhes["confianca"] >= 90 and oficial:
+            acao, tipo_final, _motivo = _decidir_tipo_documento(
+                detalhes, doc.tipo_documento, tipos_permitidos, limiar=90
+            )
+            if acao == "salvar":
                 _confirmar_identificacao(
-                    doc, oficial, resumo, ticker, drive_manager=drive_manager
+                    doc, tipo_final, resumo, ticker, drive_manager=drive_manager
                 )
             else:
                 doc.status_processamento = "AGUARDANDO_REVISAO"
