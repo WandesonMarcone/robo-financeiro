@@ -108,19 +108,37 @@ function renderDocumentRulesHtml(data){
    if(!itens.length)return '';
    const linhas=itens.map(tipo=>{
     const meta=docTypeMeta(tipo,classe);
-    return `<label class="doc-type" data-doc-search-text="${esc(docNorm(tipo+' '+meta.desc))}"><input type="checkbox" data-rule-type="${esc(classe)}" value="${esc(tipo)}" ${marcados.has(docNorm(tipo))?'checked':''}><span><b>${esc(tipo)}</b><small>${esc(meta.desc)}</small></span></label>`;
+    return `<label class="doc-type" data-doc-search-text="${esc(docNorm(tipo+' '+meta.desc))}"><input type="checkbox" data-rule-type="${esc(classe)}" data-rule-layer="${camada.id}" value="${esc(tipo)}" ${marcados.has(docNorm(tipo))?'checked':''}><span><b>${esc(tipo)}</b><small>${esc(meta.desc)}</small></span></label>`;
    }).join('');
-   return `<div class="doc-layer" data-doc-layer="${camada.id}"><h4>${camada.title}<small>${camada.desc}</small></h4>${linhas}</div>`;
+   const marcadosCamada=itens.filter(tipo=>marcados.has(docNorm(tipo))).length;
+   return `<details class="doc-layer" data-doc-layer="${camada.id}" data-doc-layer-class="${esc(classe)}"><summary class="doc-layer-summary"><label class="doc-layer-select" title="Selecionar todos os tipos de ${esc(camada.title)}"><input type="checkbox" data-doc-layer-toggle="${esc(classe)}" data-doc-layer-id="${camada.id}" aria-label="Selecionar todos os tipos de ${esc(camada.title)} em ${esc(labels[classe]||classe)}" ${marcadosCamada===itens.length?'checked':''}></label><span class="doc-layer-title"><b>${camada.title}</b><small>${camada.desc}</small></span><span class="status neutral doc-layer-counter" data-doc-layer-counter="${esc(classe)}:${camada.id}">${marcadosCamada} de ${itens.length} marcados</span><span class="fold-hint" aria-hidden="true"></span></summary><div class="doc-layer-items">${linhas}</div></details>`;
   }).join('');
   return `<fieldset class="doc-rules-card" data-doc-card="${esc(classe)}"><legend>${esc(labels[classe]||classe)}</legend><label>Dias da varredura<input type="number" min="${data.min_days||1}" max="${data.max_days||365}" data-doc-days="${esc(classe)}" value="${Number(regra.days)||30}"></label><div class="doc-rules-toolbar"><span class="status neutral" data-doc-counter="${esc(classe)}"></span><button type="button" class="secondary" data-doc-action="recommended" data-doc-class="${esc(classe)}">Selecionar recomendados</button><button type="button" class="secondary" data-doc-action="clear" data-doc-class="${esc(classe)}">Limpar</button></div><input type="search" data-doc-search="${esc(classe)}" placeholder="Buscar tipo de documento" aria-label="Buscar tipo de documento em ${esc(labels[classe]||classe)}">${grupos}</fieldset>`;
  }).join('');
  return `<div class="doc-rules-grid">${cards}</div>`;
+}
+function docLayerState(boxes){
+ const total=boxes.length,marcados=boxes.filter(x=>x.checked).length;
+ return {total,marcados,todos:total>0&&marcados===total,nenhum:marcados===0,parcial:marcados>0&&marcados<total};
+}
+function applyDocLayerSelection(boxes,checked){
+ boxes.forEach(x=>{x.checked=Boolean(checked)});
+ return docLayerState(boxes);
 }
 function updateDocRuleCounters(){
  $$('[data-doc-counter]').forEach(contador=>{
   const classe=contador.dataset.docCounter;
   const boxes=$$(`[data-rule-type="${classe}"]`);
   contador.textContent=`${boxes.filter(x=>x.checked).length} de ${boxes.length} tipos marcados`;
+ });
+ $$('[data-doc-layer-toggle]').forEach(toggle=>{
+  const classe=toggle.dataset.docLayerToggle,camada=toggle.dataset.docLayerId;
+  const boxes=$$(`[data-rule-type="${classe}"][data-rule-layer="${camada}"]`);
+  const estado=docLayerState(boxes);
+  toggle.checked=estado.todos;
+  toggle.indeterminate=estado.parcial;
+  const contador=$(`[data-doc-layer-counter="${classe}:${camada}"]`);
+  if(contador)contador.textContent=`${estado.marcados} de ${estado.total} marcados`;
  });
 }
 function bindDocumentRules(box){
@@ -130,6 +148,16 @@ function bindDocumentRules(box){
    const boxes=$$(`[data-rule-type="${classe}"]`);
    const recomendados=new Set(recommendedDocTypes(boxes.map(x=>x.value),classe).map(docNorm));
    boxes.forEach(x=>{x.checked=botao.dataset.docAction==='recommended'&&recomendados.has(docNorm(x.value))});
+   updateDocRuleCounters();
+  });
+ });
+ box.querySelectorAll('[data-doc-layer-toggle]').forEach(toggle=>{
+  // Clicar na caixinha seleciona a camada sem abrir/fechar o bloco.
+  toggle.closest('.doc-layer-select')?.addEventListener('click',event=>event.stopPropagation());
+  toggle.addEventListener('click',event=>event.stopPropagation());
+  toggle.addEventListener('change',()=>{
+   const classe=toggle.dataset.docLayerToggle,camada=toggle.dataset.docLayerId;
+   applyDocLayerSelection($$(`[data-rule-type="${classe}"][data-rule-layer="${camada}"]`),toggle.checked);
    updateDocRuleCounters();
   });
  });
@@ -143,6 +171,9 @@ function bindDocumentRules(box){
    card.querySelectorAll('[data-doc-layer]').forEach(grupo=>{
     const visiveis=[...grupo.querySelectorAll('.doc-type')].some(linha=>!linha.classList.contains('hidden'));
     grupo.classList.toggle('hidden',!visiveis);
+    // Busca revela o resultado: abre camada com match; ao limpar,
+    // volta tudo minimizado, como o painel abre.
+    grupo.open=Boolean(termo)&&visiveis;
    });
   });
  });

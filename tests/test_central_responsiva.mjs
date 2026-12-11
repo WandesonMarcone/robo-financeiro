@@ -38,7 +38,7 @@ test('desktop largo usa a largura e ganha colunas', () => {
   const xl = bloco('@media(min-width:1600px)');
   assert.ok(xl.includes('.command-grid{grid-template-columns:repeat(5,minmax(0,1fr))}'));
   assert.ok(xl.includes('.assets-list{grid-template-columns:repeat(8,minmax(0,1fr))}'));
-  assert.ok(xl.includes('.doc-layer{grid-template-columns:repeat(2,minmax(0,1fr))'));
+  assert.ok(xl.includes('.doc-layer-items{grid-template-columns:repeat(2,minmax(0,1fr))'));
 });
 
 test('sem rolagem horizontal: overflow contido e grades minmax(0,...)', () => {
@@ -80,5 +80,5 @@ test('nenhum painel sumiu e cache do PWA subiu', () => {
                     'assets-list', 'metrics']) {
     assert.ok(html.includes(`id="${id}"`), `painel ${id} sumiu`);
   }
-  assert.ok(sw.includes('estrategia-fardada-central-v7'), 'cache nao foi bumpado');
+  assert.ok(sw.includes('estrategia-fardada-central-v8'), 'cache nao foi bumpado');
 });
