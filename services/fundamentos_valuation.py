@@ -471,6 +471,24 @@ def _fato(ticker, classe, periodo, metrica, valor, unidade, entradas, periodicid
 
 def derivar_indicadores(ticker, classe, fundamentos, proventos=None, eventos=None,
                         permitir_vpa=True):
+    """Deriva indicadores anuais a partir dos fundamentos do lote.
+
+    ``permitir_vpa`` carrega o nível do VPA decidido por
+    ``_elegibilidade_vpa`` (ponto único de decisão, o mesmo que alimenta o
+    ``limpar_vpa_tickers`` da persistência):
+
+    - ``True``/``"TICKER"``: ticker único do CNPJ — VPA como sempre foi,
+      PL / ações ex-tesouraria, entradas com origem ``COMPOSICAO_CAPITAL``.
+    - ``"EMPRESA"``: multi-classe com total da empresa oficialmente
+      confirmado — o mesmo PL / total ex-tesouraria vale para todos os
+      tickers da empresa, rotulado nas entradas com origem
+      ``COMPOSICAO_CAPITAL_EMPRESA`` e ``nivel="EMPRESA"`` para o
+      consumidor distinguir do VPA por ticker.
+    - ``False``/``None``: nem ticker único nem total oficial confirmado —
+      nenhum VPA é derivado.
+    """
+    vpa_empresa = permitir_vpa == "EMPRESA"
+    vpa_permitido = vpa_empresa or permitir_vpa is True or permitir_vpa == "TICKER"
     por_periodo = defaultdict(dict)
     for item in fundamentos:
         if item["periodicidade"] == "ANUAL":
@@ -508,16 +526,23 @@ def derivar_indicadores(ticker, classe, fundamentos, proventos=None, eventos=Non
         patrimonio = m.get("patrimonio_liquido")
         quantidade = m.get("acoes_circulacao_ex_tesouraria")
         from services.capital_emissor import escala_suspeita
-        if (permitir_vpa and patrimonio is not None and quantidade and quantidade > 0
-                and not escala_suspeita(quantidade,lucro,lpa)):
+        if (vpa_permitido and patrimonio is not None and quantidade and quantidade > 0
+                and not escala_suspeita(quantidade,lucro,lpa,patrimonio)):
             fator_posterior = 1.0
             for data_evento, fator in desdobramentos:
                 if data_evento > periodo:
                     fator_posterior *= fator
             quantidade *= fator_posterior
-            indicadores.append(_fato(ticker, classe, periodo, "vpa", patrimonio / quantidade, "BRL_ACAO", {"patrimonio_liquido": patrimonio, "acoes": quantidade, "origem": "COMPOSICAO_CAPITAL"}))
-        elif permitir_vpa and patrimonio is not None and acoes and not quantidade:
-            indicadores.append(_fato(ticker, classe, periodo, "vpa", patrimonio / acoes, "BRL_ACAO", {"patrimonio_liquido": patrimonio, "acoes": acoes, "origem": "ESTIMATIVA_ACOES_MEDIA_DILUIDA"}))
+            entradas = {"patrimonio_liquido": patrimonio, "acoes": quantidade,
+                        "origem": "COMPOSICAO_CAPITAL_EMPRESA" if vpa_empresa else "COMPOSICAO_CAPITAL"}
+            if vpa_empresa:
+                entradas["nivel"] = "EMPRESA"
+            indicadores.append(_fato(ticker, classe, periodo, "vpa", patrimonio / quantidade, "BRL_ACAO", entradas))
+        elif vpa_permitido and patrimonio is not None and acoes and not quantidade:
+            entradas = {"patrimonio_liquido": patrimonio, "acoes": acoes, "origem": "ESTIMATIVA_ACOES_MEDIA_DILUIDA"}
+            if vpa_empresa:
+                entradas["nivel"] = "EMPRESA"
+            indicadores.append(_fato(ticker, classe, periodo, "vpa", patrimonio / acoes, "BRL_ACAO", entradas))
         if patrimonio not in {None, 0} and lucro is not None:
             indicadores.append(_fato(ticker, classe, periodo, "roe", lucro / patrimonio, "FRACAO", {"lucro_liquido": lucro, "patrimonio_liquido": patrimonio}))
         imposto, antes = m.get("impostos_sobre_lucro"), m.get("lucro_antes_impostos")
@@ -629,10 +654,12 @@ def _persistir(sessao, fundamentos, indicadores, coberturas, limpar_vpa_tickers=
              WHERE p.camada='fundamentos' AND p.classe='ACAO'
                AND p.ticker=ANY(:tickers)
         """), {"tickers": tickers})
-    # A composição publicada pela CVM confirma o total do emissor. Quando ele
-    # tem mais de uma classe/Unit e não há composição por ticker, VPA por ação
-    # não é determinável sem supor uma divisão. Remove apenas o derivado que
-    # deixou de ser elegível; fatos brutos, LPA e todo o histórico permanecem.
+    # A composição publicada pela CVM confirma o total do emissor. Ticker
+    # único tem VPA por ticker; multi-classe com total oficial confirmado
+    # tem VPA da empresa (mesmo valor para todos os tickers, rotulado).
+    # Sem nenhuma das duas confirmações, o VPA não é determinável sem supor
+    # uma divisão: remove apenas o derivado inelegível; fatos brutos, LPA e
+    # todo o histórico permanecem.
     if limpar_vpa_tickers:
         sessao.execute(text("""
             UPDATE fundamentos_periodos p
@@ -691,27 +718,59 @@ def _cadastro_ativo(sessao, ticker):
     return dict(linha)
 
 
-def _vpa_por_ticker_confirmavel(session_factory, cadastro):
-    """Só permite VPA quando o CNPJ possui uma única ação listada conhecida.
+def _elegibilidade_vpa(session_factory, cadastro):
+    """Nível do VPA permitido para o CNPJ: "TICKER", "EMPRESA" ou None.
 
-    A composição CVM disponível nesta rotina é por emissor. Para ON/PN/Units,
-    o total não pode ser repartido entre tickers por conveniência.
+    Ponto único de decisão: o retorno alimenta tanto o ``permitir_vpa`` de
+    ``derivar_indicadores`` quanto o ``limpar_vpa_tickers`` de
+    ``_persistir``, para derivação e limpeza nunca divergirem.
+
+    - CNPJ com uma única ação listada conhecida: VPA por ticker, como
+      sempre foi.
+    - CNPJ multi-classe (ON/PN/Units) com o total da empresa oficialmente
+      confirmado em ``capital_social_emissores`` (qualidade
+      ``CVM_OFICIAL_TOTAL`` ou ``CONCILIADO_OFICIAL``, o mesmo critério de
+      ``obter_capital``/``company_shares``): VPA da empresa — PL / total
+      ex-tesouraria da composição, o mesmo valor para todos os tickers,
+      rotulado como da empresa nas entradas do fato. Regra confirmada pelo
+      usuário em 2026-12-11; antes, multi-classe simplesmente não tinha
+      VPA. O total NÃO é repartido entre tickers: nenhum VPA por classe é
+      inventado.
+    - Sem ticker único e sem total oficial confirmado (ou sem conseguir
+      confirmar): None — nenhum VPA é derivado e o derivado inelegível
+      existente é apagado na persistência, como antes.
     """
     if cadastro.get("classe") != "ACAO":
-        return True
-    sessao = session_factory()
+        return "TICKER"
+    sessao = None
     try:
-        quantidade = sessao.execute(text("""
-            SELECT count(DISTINCT ticker)
-            FROM cadastro_cnpj_acoes
-            WHERE cnpj=:cnpj
-        """), {"cnpj": cadastro["cnpj"]}).scalar()
-        return quantidade == 1
+        sessao = session_factory()
+        linha = sessao.execute(text("""
+            SELECT
+              (SELECT count(DISTINCT ticker)
+                 FROM cadastro_cnpj_acoes
+                WHERE cnpj=:cnpj) AS tickers,
+              EXISTS (
+                SELECT 1
+                  FROM capital_social_emissores
+                 WHERE cnpj=:cnpj
+                   AND qualidade IN ('CVM_OFICIAL_TOTAL','CONCILIADO_OFICIAL')
+                   AND emitidas > 0
+              ) AS total_oficial
+        """), {"cnpj": cadastro["cnpj"]}).mappings().first()
+        if not linha:
+            return None
+        if linha["tickers"] == 1:
+            return "TICKER"
+        if linha["tickers"] > 1 and linha["total_oficial"]:
+            return "EMPRESA"
+        return None
     except Exception:
-        # Sem confirmação de classe, a regra é não fabricar um VPA por ação.
-        return False
+        # Sem confirmação, a regra é não fabricar um VPA por ação.
+        return None
     finally:
-        sessao.close()
+        if sessao is not None:
+            sessao.close()
 
 
 def coletar_fundamentos_valuation(ticker, anos=5, planilha=None, session_factory=None,
@@ -823,10 +882,10 @@ def coletar_fundamentos_valuation(ticker, anos=5, planilha=None, session_factory
     except Exception as exc:
         falhas.append({"fonte": "YAHOO_EVENTOS", "ano": None, "erro": type(exc).__name__})
 
-    vpa_confirmavel = _vpa_por_ticker_confirmavel(session_factory, cadastro)
+    nivel_vpa = _elegibilidade_vpa(session_factory, cadastro)
     indicadores = derivar_indicadores(
         ticker, cadastro["classe"], fundamentos,
-        proventos=proventos, eventos=eventos, permitir_vpa=vpa_confirmavel,
+        proventos=proventos, eventos=eventos, permitir_vpa=nivel_vpa or False,
     )
     setor = cadastro.get("setor")
     if cadastro["classe"] == "ACAO" and not setor:
@@ -843,7 +902,7 @@ def coletar_fundamentos_valuation(ticker, anos=5, planilha=None, session_factory
     sessao = session_factory()
     try:
         _persistir(sessao, fundamentos, indicadores, coberturas,
-                   limpar_vpa_tickers=() if vpa_confirmavel else (ticker,))
+                   limpar_vpa_tickers=() if nivel_vpa else (ticker,))
         from services.fundamentos_consolidados import podar_trimestres
         podar_trimestres(sessao, fundamentos, hoje.year)
         from services.proventos_eventos import _persistir as persistir_eventos
