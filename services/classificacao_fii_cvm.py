@@ -56,13 +56,12 @@ def _cnpj_digitos(valor) -> str:
     return re.sub(r"\D", "", str(valor or ""))
 
 
-def derivar_classificacao_composicao(linha_ativo_passivo, segmento_atuacao=""):
-    """(tipo, segmento, evidência) ou ``None`` sem evidência suficiente.
+def resumir_composicao(linha_ativo_passivo):
+    """Percentuais da carteira declarada, ou ``None`` sem total investido.
 
-    ``linha_ativo_passivo`` é uma linha do CSV
-    ``inf_mensal_fii_ativo_passivo`` (dict). Percentuais são sobre
-    ``Total_Investido`` (não somar campos pai/filho: ``Direitos_Bens_Imoveis``
-    já inclui terrenos e imóveis acabados/em construção).
+    Usado tanto pela derivação quanto pela pergunta ao administrador: mesmo
+    quando a composição não prova o mandato, os percentuais são contexto
+    honesto para a decisão manual.
     """
     linha = linha_ativo_passivo or {}
     total = _numero(linha.get("Total_Investido"))
@@ -78,10 +77,24 @@ def derivar_classificacao_composicao(linha_ativo_passivo, segmento_atuacao=""):
         "papel": papel / total,
         "cotas_fii": cotas_fii / total,
     }
-    evidencia = {
+    return {
         "referencia": str(linha.get("Data_Referencia") or ""),
         "percentuais": {chave: round(valor, 4) for chave, valor in pct.items()},
     }
+
+
+def derivar_classificacao_composicao(linha_ativo_passivo, segmento_atuacao=""):
+    """(tipo, segmento, evidência) ou ``None`` sem evidência suficiente.
+
+    ``linha_ativo_passivo`` é uma linha do CSV
+    ``inf_mensal_fii_ativo_passivo`` (dict). Percentuais são sobre
+    ``Total_Investido`` (não somar campos pai/filho: ``Direitos_Bens_Imoveis``
+    já inclui terrenos e imóveis acabados/em construção).
+    """
+    evidencia = resumir_composicao(linha_ativo_passivo)
+    if not evidencia:
+        return None
+    pct = evidencia["percentuais"]
     if pct["papel"] >= _LIMIAR_DOMINANTE and pct["imoveis_spe"] < _LIMIAR_RESIDUAL:
         return "Papel", "CRI", evidencia
     if pct["imoveis_spe"] >= _LIMIAR_DOMINANTE and pct["papel"] < _LIMIAR_RESIDUAL:
