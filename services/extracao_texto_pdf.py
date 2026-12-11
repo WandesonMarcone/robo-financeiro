@@ -218,11 +218,23 @@ def extrair_texto_pdf_completo(
         return "", dict(estatisticas_vazias)
 
 
-def trechos_palavras_chave(texto, grupos=GRUPOS_TERMOS_GERENCIAL, janela=JANELA_TERMOS):
-    """Janelas do texto em torno da primeira ocorrência de cada grupo.
+def trechos_palavras_chave(texto, grupos=GRUPOS_TERMOS_GERENCIAL, janela=JANELA_TERMOS,
+                           max_janelas_por_grupo=2):
+    """Janelas do texto em torno das ocorrências de cada grupo.
 
-    Devolve ``[(rotulo, trecho), ...]`` na ordem em que os grupos aparecem
-    no documento. Grupos sem ocorrência são ignorados.
+    A âncora é a ocorrência COM valor (número por perto, ver
+    ``_marcador_tem_valor``): no GARE11 a primeira ocorrência de
+    "wault" é a definição do rodapé, a de "inquilino" é uma linha de
+    menu e a de "vacância" é um cabeçalho sem números — janelas
+    ancoradas nelas não trazem dado nenhum e ainda eram descartadas na
+    deduplicação, enquanto a tabela do meio nunca ganhava janela. Quando
+    nenhuma ocorrência do grupo tem valor, usa-se a primeira ocorrência.
+    Até ``max_janelas_por_grupo`` janelas por grupo, sem sobrepor a
+    janela já escolhida do grupo (tabelas longas, como a de inquilinos,
+    podem precisar da segunda).
+
+    Devolve ``[(rotulo, trecho), ...]`` na ordem em que as janelas
+    aparecem no documento. Grupos sem ocorrência são ignorados.
     """
     bruto = str(texto or "")
     if not bruto:
@@ -230,18 +242,49 @@ def trechos_palavras_chave(texto, grupos=GRUPOS_TERMOS_GERENCIAL, janela=JANELA_
     lower = bruto.lower()
     achados = []
     for rotulo, termos in grupos:
-        melhor = -1
+        # Todas as ocorrências do grupo, com o tamanho do termo que
+        # casou (o valor tem que vir depois do termo).
+        ocorrencias = []
         for termo in termos:
-            indice = lower.find(str(termo).lower())
-            if indice >= 0 and (melhor < 0 or indice < melhor):
-                melhor = indice
-        if melhor < 0:
+            termo_lower = str(termo).lower()
+            inicio = 0
+            while True:
+                indice = lower.find(termo_lower, inicio)
+                if indice < 0:
+                    break
+                ocorrencias.append((indice, len(termo_lower)))
+                inicio = indice + len(termo_lower)
+        if not ocorrencias:
             continue
-        inicio = max(0, melhor - 80)
-        fim = min(len(bruto), melhor + int(janela))
-        trecho = " ".join(bruto[inicio:fim].split())
-        if trecho:
-            achados.append((melhor, rotulo, trecho))
+        ocorrencias.sort()
+        escolhidas = []  # (inicio_janela, fim_janela)
+        for indice, tamanho_termo in ocorrencias:
+            if len(escolhidas) >= max(1, int(max_janelas_por_grupo)):
+                break
+            trecho_valor = lower[
+                indice + tamanho_termo:
+                indice + tamanho_termo + JANELA_MARCADOR_VALOR
+            ]
+            if not _PADRAO_VALOR.search(trecho_valor):
+                continue
+            inicio_janela = max(0, indice - 80)
+            fim_janela = min(len(bruto), indice + int(janela))
+            if any(
+                inicio_janela < fim_escolhido and fim_janela > inicio_escolhido
+                for inicio_escolhido, fim_escolhido in escolhidas
+            ):
+                continue
+            escolhidas.append((inicio_janela, fim_janela))
+        if not escolhidas:
+            # Nenhuma ocorrência com valor: primeira ocorrência, como antes.
+            indice = ocorrencias[0][0]
+            escolhidas.append(
+                (max(0, indice - 80), min(len(bruto), indice + int(janela)))
+            )
+        for inicio_janela, fim_janela in escolhidas:
+            trecho = " ".join(bruto[inicio_janela:fim_janela].split())
+            if trecho:
+                achados.append((inicio_janela, rotulo, trecho))
     achados.sort(key=lambda item: item[0])
     return [(rotulo, trecho) for _pos, rotulo, trecho in achados]
 
@@ -265,12 +308,15 @@ def compactar_texto_gerencial(texto, limite=15000):
     fim = bruto[-cauda_chars:].lstrip()
     janelas = []
     for _rotulo, trecho in trechos_palavras_chave(bruto):
-        nucleo = trecho[:60]
-        if not nucleo:
+        # Deduplicação por conteúdo inteiro, não pelo prefixo: o defeito
+        # do GARE11 era o núcleo (primeiros 60 caracteres) da janela
+        # ancorada no sumário/menu aparecer no início/fim, o que
+        # descartava a janela — e a tabela do meio nunca ganhava outra.
+        # Só descarta quando a janela inteira já está no início, no fim
+        # ou numa janela já mantida.
+        if trecho in inicio or trecho in fim:
             continue
-        if nucleo in inicio or nucleo in fim:
-            continue
-        if any(nucleo in existente for existente in janelas):
+        if any(trecho in existente for existente in janelas):
             continue
         janelas.append(trecho)
     separador = "\n\n[...]\n\n"
@@ -284,23 +330,34 @@ def compactar_texto_gerencial(texto, limite=15000):
     return separador.join(partes)[:teto]
 
 
+def _indice_ocorrencia_com_valor(texto_lower, marcador, janela=JANELA_MARCADOR_VALOR):
+    """Índice da primeira ocorrência do marcador seguida de um número.
+
+    -1 quando nenhuma ocorrência tem valor por perto. É o mesmo critério
+    de ``_marcador_tem_valor``, mas devolvendo a posição — é ele que
+    ancora as janelas de ``trechos_palavras_chave`` na ocorrência COM
+    valor (item 75, GARE11).
+    """
+    inicio = 0
+    while True:
+        indice = texto_lower.find(marcador, inicio)
+        if indice < 0:
+            return -1
+        trecho = texto_lower[
+            indice + len(marcador) : indice + len(marcador) + int(janela)
+        ]
+        if _PADRAO_VALOR.search(trecho):
+            return indice
+        inicio = indice + len(marcador)
+
+
 def _marcador_tem_valor(texto_lower, marcador, janela=JANELA_MARCADOR_VALOR):
     """True quando o marcador aparece seguido de um número na janela.
 
     Procura todas as ocorrências do marcador e verifica se alguma tem um
     número (ver ``_PADRAO_VALOR``) nos próximos ``janela`` caracteres.
     """
-    inicio = 0
-    while True:
-        indice = texto_lower.find(marcador, inicio)
-        if indice < 0:
-            return False
-        trecho = texto_lower[
-            indice + len(marcador) : indice + len(marcador) + int(janela)
-        ]
-        if _PADRAO_VALOR.search(trecho):
-            return True
-        inicio = indice + len(marcador)
+    return _indice_ocorrencia_com_valor(texto_lower, marcador, janela) >= 0
 
 
 def _marcador_com_valor_novo(novo_lower, antigo_lower):

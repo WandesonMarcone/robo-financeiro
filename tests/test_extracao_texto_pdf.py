@@ -115,6 +115,41 @@ class TestTrechosPalavrasChave(unittest.TestCase):
     def test_sem_ocorrencia_retorna_vazio(self):
         self.assertEqual(trechos_palavras_chave("nada relevante aqui"), [])
 
+    def test_janela_ancora_na_ocorrencia_com_valor(self):
+        # Regressão GARE11 (item 75, 11/12/2026): a primeira ocorrência
+        # de "wault" é a definição do rodapé, sem valor — a janela tem
+        # que ancorar na ocorrência COM valor ("8,77 anos"), não nela.
+        # Contra o código antigo este teste FALHA (a janela fica na
+        # definição, a mais de 600 caracteres do valor).
+        definicao = (
+            "(2) wault média ponderada do prazo dos contratos vigentes "
+            "de locação pela receita contratada, conforme regulamento. "
+        )
+        filler = "Preenchimento do relatório gerencial. " * 25
+        meio = (
+            "No meio do relatório o fundo apresenta prazo médio (WAULT) "
+            "de 8,77 anos."
+        )
+        trechos = trechos_palavras_chave(definicao + filler + meio)
+        self.assertEqual(
+            [rotulo for rotulo, _trecho in trechos], ["wault"]
+        )
+        self.assertIn("8,77 anos", trechos[0][1])
+        self.assertNotIn("média ponderada", trechos[0][1])
+
+    def test_duas_janelas_por_grupo_quando_ha_dois_valores(self):
+        # Contra o código antigo este teste FALHA (uma janela por grupo).
+        filler = "Preenchimento do relatório gerencial. " * 25
+        texto = (
+            "WAULT de 8,77 anos. " + filler +
+            "WAULT de 9,10 anos no trimestre seguinte."
+        )
+        trechos = trechos_palavras_chave(texto)
+        wault = [trecho for rotulo, trecho in trechos if rotulo == "wault"]
+        self.assertEqual(len(wault), 2)
+        self.assertIn("8,77 anos", wault[0])
+        self.assertIn("9,10 anos", wault[1])
+
 
 class TestCompactarTextoGerencial(unittest.TestCase):
     def _texto_longo_com_meio(self):
@@ -158,6 +193,47 @@ class TestCompactarTextoGerencial(unittest.TestCase):
         texto = "Relatório curto. WAULT de 4,47 anos."
         self.assertEqual(compactar_texto_gerencial(texto, limite=15000), texto)
         self.assertNotIn("[...]", compactar_texto_gerencial(texto, limite=15000))
+
+    def test_compactacao_gare11_preserva_tabela_do_meio(self):
+        # Regressão GARE11 (item 75, 11/12/2026): o gerencial de
+        # out/2026 tem WALT 8,77 anos, vacância 0,0%, 11 inquilinos
+        # nomeados e alavancagem de R$ 994MM/R$ 898MM, mas o bruto de
+        # 78.104 chars virou 10.507 guardados, só início e fim — as
+        # janelas ancoravam na primeira ocorrência (sumário/menu, sem
+        # valor) e a deduplicação descartava essas janelas, então a
+        # tabela do meio nunca aparecia. Contra o código antigo este
+        # teste FALHA (o compacto é só início + fim).
+        sopa = "2,60 0,083 31 8,20 478 9,00 8,71 8,77 0,91 572,4 "
+        sumario = (
+            "(2) wault média ponderada do prazo dos contratos vigentes "
+            "de locação pela receita contratada (3) em regra cascata, "
+            "conforme previsto em regulamento do fundo. "
+            "imóveis e inquilinos alavancagem alavancagem perfil cris "
+            "e gestão de caixa gare na fila do pão posicionamento "
+            "carteiras recomendadas e demais seções do relatório. "
+            "vacância física vacância financeira indicadores de ocupação "
+            "do portfólio e demais métricas operacionais do fundo. "
+            + sopa * 3
+        )
+        meio = (
+            "No meio do relatório o fundo apresenta prazo médio (WAULT) "
+            "de 8,77 anos e vacância de 0,0% física e financeira. "
+            "Tabela de locatários: Grupo Carrefour 41%; BAT 18%; GPA 12% "
+            "da receita; 11 locatários no total. "
+            "Alavancagem: obrigações financeiras de R$ 994 milhões e "
+            "R$ 898 milhões de CRI. "
+        )
+        inicio = sumario + "Preenchimento do relatório gerencial. " * 70
+        fim = "Preenchimento do fim do relatório. " * 70
+        compacto = compactar_texto_gerencial(inicio + meio + fim, limite=3000)
+        self.assertLessEqual(len(compacto), 3000)
+        self.assertIn("[...]", compacto)
+        self.assertIn("8,77 anos", compacto)
+        self.assertIn("vacância de 0,0%", compacto)
+        self.assertIn("Carrefour 41%", compacto)
+        self.assertIn("BAT 18%", compacto)
+        self.assertIn("11 locatários", compacto)
+        self.assertIn("994", compacto)
 
     def test_texto_vazio(self):
         self.assertEqual(compactar_texto_gerencial("", limite=15000), "")
