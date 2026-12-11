@@ -1012,7 +1012,12 @@ def mercado():
 @admin_api.route("/api/admin/settings/document-window", methods=["GET", "POST"])
 @exige_admin
 def configuracao_janela_documental():
-    """Consulta ou altera a janela máxima aplicada a todo o fluxo documental."""
+    """Legado (item 40): janela global espelhada nas regras por classe.
+
+    O painel da Central configura dias por classe em document-rules;
+    este endpoint continua por compatibilidade e reflete o valor nas
+    duas classes, sem virar um teto escondido.
+    """
     from services.configuracoes_sistema import (
         JANELA_DOCUMENTOS_MAXIMA,
         JANELA_DOCUMENTOS_MINIMA,
@@ -1044,6 +1049,11 @@ def configuracao_janela_documental():
 @admin_api.route("/api/admin/settings/document-types", methods=["GET", "POST"])
 @exige_admin
 def configuracao_tipos_documentais():
+    """Legado (item 40): tipos globais refletidos nas regras por classe.
+
+    O painel da Central configura tipos por classe em document-rules;
+    este endpoint continua por compatibilidade.
+    """
     from services.configuracoes_sistema import (
         TIPOS_DOCUMENTOS_PADRAO, definir_tipos_documentos, obter_tipos_documentos,
     )
@@ -1276,7 +1286,6 @@ def executar_comando():
     if action == "buscar_documentos_workflow":
         from services.configuracoes_sistema import (
             TIPOS_DOCUMENTOS_PADRAO,
-            definir_janela_documentos_dias,
             definir_regras_documentos,
             normalizar_janela_documentos_dias,
             obter_regras_documentos,
@@ -1320,8 +1329,9 @@ def executar_comando():
             regras[classe] = {"days": dias, "types": tipos}
             resumo_tipos[classe] = tipos
         try:
+            # Item 40: só as regras por classe; a janela global é
+            # espelho derivado, nunca uma segunda configuração.
             definir_regras_documentos(regras)
-            definir_janela_documentos_dias(dias)
         except Exception:
             logger.exception("Falha ao salvar a configuração da busca documental")
             return jsonify({"message": "Não foi possível salvar a configuração documental no Neon."}), 503
@@ -1559,7 +1569,8 @@ def executar_comando():
         return jsonify({"message": f"Busca documental de {ticker} iniciada.", "task_id": tarefa}), 202
     if action == "forcar_varredura":
         from services.configuracoes_sistema import obter_janela_documentos_dias
-        limite = obter_janela_documentos_dias()
+        # Varredura FNET é de FIIs: teto é a janela FII do painel (item 40).
+        limite = obter_janela_documentos_dias(classe="FII")
         try:
             dias = int(periodo or limite)
             if not 1 <= dias <= limite:

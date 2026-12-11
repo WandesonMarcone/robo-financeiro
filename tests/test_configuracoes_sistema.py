@@ -113,6 +113,52 @@ class ConfiguracoesSistemaTest(unittest.TestCase):
         self.assertEqual(resultado["FII"], {"days": 30, "types": []})
         self.assertEqual(resultado["ACAO"], {"days": 30, "types": ["Fato Relevante"]})
 
+    # Item 40 (auditoria 08/12): os paineis globais "Janela de documentos"
+    # e "Filtro de coleta" foram removidos da Central como duplicados do
+    # painel "Tipos e janela por classe" (PR #168). Os endpoints globais
+    # continuam existindo por compatibilidade, mas nao podem ser uma
+    # configuracao escondida/fingida: escrever neles tem de refletir nas
+    # regras por classe, que sao a fonte unica da coleta.
+    def test_janela_global_reflete_nas_regras_por_classe(self):
+        definir_regras_documentos(
+            {
+                "ACAO": {"days": 14, "types": ["Fato Relevante"]},
+                "FII": {"days": 60, "types": ["Informe Mensal"]},
+            },
+            self.session,
+        )
+        definir_janela_documentos_dias(90, self.session)
+        regras = obter_regras_documentos(self.session)
+        self.assertEqual(regras["ACAO"], {"days": 90, "types": ["Fato Relevante"]})
+        self.assertEqual(regras["FII"], {"days": 90, "types": ["Informe Mensal"]})
+        self.assertEqual(obter_janela_documentos_dias(self.session, "FII"), 90)
+
+    def test_tipos_globais_refletem_nas_regras_preservando_dias(self):
+        definir_regras_documentos(
+            {
+                "ACAO": {"days": 14, "types": ["Fato Relevante"]},
+                "FII": {"days": 60, "types": ["Informe Mensal"]},
+            },
+            self.session,
+        )
+        definir_tipos_documentos({"FII": ["Fato Relevante", "Rentabilidade"]}, self.session)
+        regras = obter_regras_documentos(self.session)
+        self.assertEqual(regras["FII"], {"days": 60, "types": ["Fato Relevante", "Rentabilidade"]})
+        self.assertEqual(regras["ACAO"], {"days": 14, "types": ["Fato Relevante"]})
+        self.assertTrue(tipo_documento_permitido("Rentabilidade", "FII", self.session))
+
+    def test_regras_atualizam_janela_global_como_maior_janela(self):
+        definir_regras_documentos(
+            {
+                "ACAO": {"days": 14, "types": ["Fato Relevante"]},
+                "FII": {"days": 60, "types": ["Informe Mensal"]},
+            },
+            self.session,
+        )
+        # A chave global vira espelho (maior janela), nao uma segunda
+        # configuracao escondida divergindo do painel por classe.
+        self.assertEqual(obter_janela_documentos_dias(self.session), 60)
+
 
 if __name__ == "__main__":
     unittest.main()

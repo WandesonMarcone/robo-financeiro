@@ -168,5 +168,55 @@ class TesteJanelaDocumentosAcoes(unittest.TestCase):
             engine.dispose()
 
 
+
+    def test_arquivamento_respeita_janela_por_classe_do_painel(self):
+        # Item 40: o painel da Central configura dias POR CLASSE. O
+        # arquivamento de pendentes nao pode usar a janela global
+        # escondida (30 dias, sem tela): com FII=90 e ACAO=30, um
+        # pendente de FII de 60 dias fica na fila e o de acao sai.
+        from services.configuracoes_sistema import definir_regras_documentos
+
+        engine = create_engine("sqlite:///:memory:")
+        Base.metadata.create_all(engine)
+        sessao = sessionmaker(bind=engine)()
+        try:
+            definir_regras_documentos(
+                {
+                    "ACAO": {"days": 30, "types": ["Fato Relevante"]},
+                    "FII": {"days": 90, "types": ["Informe Mensal"]},
+                },
+                sessao,
+            )
+            fii = Ativo(ticker="MXRF11", cnpj="00.000.000/0001-01", tipo=TipoAtivo.FII)
+            acao = Ativo(ticker="BBAS3", cnpj="00.000.000/0001-02", tipo=TipoAtivo.ACAO)
+            sessao.add_all([fii, acao])
+            sessao.flush()
+            sessao.add_all([
+                DocumentosQualitativos(
+                    ativo_id=fii.id, data_publicacao=date(2026, 12, 31),
+                    tipo_documento="Documento", status_processamento="PENDENTE",
+                ),
+                DocumentosQualitativos(
+                    ativo_id=acao.id, data_publicacao=date(2026, 12, 31),
+                    tipo_documento="Documento", status_processamento="PENDENTE_ACAO",
+                ),
+            ])
+            sessao.commit()
+
+            resumo = arquivar_fora_da_janela(date(2027, 3, 1), sessao)
+            status = [
+                item.status_processamento
+                for item in sessao.query(DocumentosQualitativos).order_by(
+                    DocumentosQualitativos.id
+                )
+            ]
+            self.assertEqual(resumo["fiis"], 0)
+            self.assertEqual(resumo["acoes"], 1)
+            self.assertEqual(status, ["PENDENTE", "FORA_JANELA"])
+        finally:
+            sessao.close()
+            engine.dispose()
+
+
 if __name__ == "__main__":
     unittest.main()

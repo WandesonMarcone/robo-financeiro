@@ -1,4 +1,15 @@
-"""Leitura e gravação das configurações operacionais persistidas no Neon."""
+"""Leitura e gravação das configurações operacionais persistidas no Neon.
+
+Item 40 da auditoria de 08/12/2026: os painéis globais "Janela de
+documentos" e "Filtro de coleta" da Central foram removidos como
+duplicados do painel "Tipos e janela por classe" (PR #168), que é a
+fonte única da coleta documental. As chaves globais
+(``janela_documentos_dias``/``tipos_documentos_coleta``) e os endpoints
+``document-window``/``document-types`` continuam existindo por
+compatibilidade, mas como espelho/legado: escrever neles reflete nas
+regras por classe e salvar regras atualiza o espelho. Nenhuma coleta
+pode depender de um valor global escondido, sem tela para mudá-lo.
+"""
 
 from datetime import date, datetime
 import json
@@ -29,12 +40,58 @@ def _sem_acentos(valor):
     texto = unicodedata.normalize("NFKD", str(valor or ""))
     return "".join(c for c in texto if not unicodedata.combining(c)).strip().casefold()
 
+def _gravar_config(session, chave, valor, descricao):
+    """Upsert de uma chave de configuração, sem commit (quem chama commita)."""
+    item = session.get(ConfiguracaoSistema, chave)
+    if item is None:
+        item = ConfiguracaoSistema(chave=chave, valor=valor, descricao=descricao)
+        session.add(item)
+    else:
+        item.valor = valor
+        item.atualizado_em = datetime.now()
+    return item
+
+
+def _gravar_regras(session, normalizadas):
+    """Grava as regras por classe e o espelho legado global, sem commit.
+
+    O espelho (janela = maior janela entre as classes; tipos = tipos por
+    classe) mantém os endpoints legados document-window/document-types
+    coerentes com o painel, sem virar uma segunda configuração.
+    """
+    _gravar_config(
+        session, CHAVE_REGRAS_DOCUMENTOS,
+        json.dumps(normalizadas, ensure_ascii=False),
+        "Janela e tipos documentais por classe de ativo.",
+    )
+    _gravar_config(
+        session, CHAVE_TIPOS_DOCUMENTOS,
+        json.dumps({k: list(v["types"]) for k, v in normalizadas.items()},
+                   ensure_ascii=False),
+        "Tipos de documentos aceitos na coleta oficial.",
+    )
+    return _gravar_config(
+        session, CHAVE_JANELA_DOCUMENTOS,
+        str(max(v["days"] for v in normalizadas.values())),
+        "Janela máxima de coleta e processamento de documentos.",
+    )
+
+
 def obter_tipos_documentos(session=None):
     propria = session is None
     if propria:
         from atualizador_documentos import SessionDB
         session = SessionDB()
     try:
+        # As regras por classe mandam; a chave global é só espelho/legado.
+        item_regras = session.get(ConfiguracaoSistema, CHAVE_REGRAS_DOCUMENTOS)
+        if item_regras is not None:
+            dados = json.loads(item_regras.valor or "{}")
+            return {
+                k: [str(x).strip() for x in (dados.get(k) or {}).get("types", v)
+                    if str(x).strip()]
+                for k, v in TIPOS_DOCUMENTOS_PADRAO.items()
+            }
         item = session.get(ConfiguracaoSistema, CHAVE_TIPOS_DOCUMENTOS)
         if item is None:
             return {k: list(v) for k, v in TIPOS_DOCUMENTOS_PADRAO.items()}
@@ -48,6 +105,9 @@ def obter_tipos_documentos(session=None):
 
 def definir_tipos_documentos(tipos, session=None):
     """Salva os tipos aceitos na coleta, sem apagar as classes nao informadas.
+
+    Endpoint legado (item 40): o painel usa as regras por classe; esta
+    escrita reflete nelas para nunca virar configuração escondida.
 
     Antes, uma classe ausente do payload era zerada (``.get(k, [])``), o que
     apagava silenciosamente os tipos da outra classe. Agora so as classes
@@ -67,13 +127,14 @@ def definir_tipos_documentos(tipos, session=None):
                 permitidos[k] = list(dict.fromkeys(str(x).strip() for x in entrada.get(k, []) if str(x).strip()))
             else:
                 permitidos[k] = list(atuais.get(k, TIPOS_DOCUMENTOS_PADRAO[k]))
-        item = session.get(ConfiguracaoSistema, CHAVE_TIPOS_DOCUMENTOS)
-        valor = json.dumps(permitidos, ensure_ascii=False)
-        if item is None:
-            session.add(ConfiguracaoSistema(chave=CHAVE_TIPOS_DOCUMENTOS, valor=valor, descricao="Tipos de documentos aceitos na coleta oficial."))
-        else:
-            item.valor = valor
-            item.atualizado_em = datetime.now()
+        # Legado (item 40): refletir nas regras por classe, preservando
+        # os dias de cada classe — senão o endpoint seria uma tela
+        # fingida, salvando um valor que a coleta não usa.
+        regras = obter_regras_documentos(session)
+        for k in TIPOS_DOCUMENTOS_PADRAO:
+            if k in entrada:
+                regras[k] = {"days": regras[k]["days"], "types": list(permitidos[k])}
+        _gravar_regras(session, regras)
         session.commit()
         return permitidos
     except Exception:
@@ -139,13 +200,7 @@ def definir_regras_documentos(regras, session=None):
         from atualizador_documentos import SessionDB
         session = SessionDB()
     try:
-        item = session.get(ConfiguracaoSistema, CHAVE_REGRAS_DOCUMENTOS)
-        valor = json.dumps(normalizadas, ensure_ascii=False)
-        if item is None:
-            session.add(ConfiguracaoSistema(chave=CHAVE_REGRAS_DOCUMENTOS, valor=valor, descricao="Janela e tipos documentais por classe de ativo."))
-        else:
-            item.valor = valor
-            item.atualizado_em = datetime.now()
+        _gravar_regras(session, normalizadas)
         session.commit()
         return normalizadas
     except Exception:
@@ -185,7 +240,11 @@ def obter_janela_documentos_dias(session=None, classe=None):
     try:
         item = session.get(ConfiguracaoSistema, CHAVE_JANELA_DOCUMENTOS)
         if item is None:
-            return JANELA_DOCUMENTOS_PADRAO
+            # Banco legado sem o espelho: a maior janela por classe é o
+            # teto coerente com o painel, nunca um valor escondido.
+            return max(
+                regra["days"] for regra in obter_regras_documentos(session).values()
+            )
         return normalizar_janela_documentos_dias(item.valor)
     except Exception:
         # Uma falha de configuração não pode ampliar silenciosamente a coleta.
@@ -196,6 +255,13 @@ def obter_janela_documentos_dias(session=None, classe=None):
 
 
 def definir_janela_documentos_dias(valor, session=None):
+    """Legado (item 40): janela global reflete nos dias das duas classes.
+
+    O painel configura dias por classe; este endpoint continua por
+    compatibilidade e aplica o mesmo valor às duas, preservando os
+    tipos — nunca salva um teto escondido que a coleta ignoraria ou
+    que limitaria o que o painel configurou.
+    """
     dias = normalizar_janela_documentos_dias(valor)
     propria = session is None
     if propria:
@@ -203,17 +269,10 @@ def definir_janela_documentos_dias(valor, session=None):
 
         session = SessionDB()
     try:
-        item = session.get(ConfiguracaoSistema, CHAVE_JANELA_DOCUMENTOS)
-        if item is None:
-            item = ConfiguracaoSistema(
-                chave=CHAVE_JANELA_DOCUMENTOS,
-                valor=str(dias),
-                descricao="Janela máxima de coleta e processamento de documentos.",
-            )
-            session.add(item)
-        else:
-            item.valor = str(dias)
-            item.atualizado_em = datetime.now()
+        regras = obter_regras_documentos(session)
+        for classe in regras:
+            regras[classe] = {"days": dias, "types": list(regras[classe]["types"])}
+        item = _gravar_regras(session, regras)
         session.commit()
         return {
             "days": dias,

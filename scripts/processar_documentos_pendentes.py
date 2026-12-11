@@ -32,9 +32,13 @@ def arquivar_fora_da_janela(referencia=None, session=None):
     session = session or SessionDB()
     try:
         from services.configuracoes_sistema import obter_janela_documentos_dias
-        dias = obter_janela_documentos_dias(session)
-        inicio_fiis = referencia - timedelta(days=dias)
-        inicio_acoes = referencia - timedelta(days=dias)
+        # Item 40: dias por classe, como configurado no painel da
+        # Central — nunca a janela global escondida (sem tela), que
+        # arquivaria pendentes dentro da janela escolhida por classe.
+        inicio_fiis = referencia - timedelta(
+            days=obter_janela_documentos_dias(session, "FII"))
+        inicio_acoes = referencia - timedelta(
+            days=obter_janela_documentos_dias(session, "ACAO"))
         fiis = session.query(DocumentosQualitativos).filter(
             DocumentosQualitativos.status_processamento == "PENDENTE",
             # A busca histórica de gerenciais foi explicitamente autorizada.

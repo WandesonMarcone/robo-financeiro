@@ -56,7 +56,9 @@ class AdminBuscaDocumentosWorkflowTest(unittest.TestCase):
         regras = definir.call_args.args[0]
         self.assertEqual(regras["ACAO"], {"days": 14, "types": ["Fato Relevante"]})
         self.assertEqual(regras["FII"], {"days": 30, "types": ["Informe Mensal"]})
-        definir_janela.assert_called_once_with(14)
+        # Item 40: a janela global nao e mais gravada a parte — ela e
+        # espelho derivado das regras por classe (definir_regras).
+        definir_janela.assert_not_called()
         disparar.assert_called_once_with(["ACAO"])
         thread.return_value.start.assert_called_once()
 
