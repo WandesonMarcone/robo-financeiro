@@ -74,7 +74,7 @@ test('depois de decidir, a lista recarrega', () => {
 });
 
 test('cache do PWA subiu e CSS do bloco existe', () => {
-  assert.ok(sw.includes('estrategia-fardada-central-v7'),
+  assert.ok(sw.includes('estrategia-fardada-central-v8'),
     'cache não foi bumpado');
   assert.ok(css.includes('.precisa-grid'));
   assert.ok(css.includes('.precisa-card'));
