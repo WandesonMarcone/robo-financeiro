@@ -172,5 +172,5 @@ test('toque de 44px e cache do PWA atualizado', () => {
   const dash = fs.readFileSync(DASH_CSS, 'utf8');
   assert.ok(dash.includes('.doc-layer-items{grid-template-columns:repeat(2,minmax(0,1fr))'),
     'desktop largo perdeu as duas colunas de tipos');
-  assert.ok(fs.readFileSync(SW_JS, 'utf8').includes('estrategia-fardada-central-v11'));
+  assert.ok(fs.readFileSync(SW_JS, 'utf8').includes('estrategia-fardada-central-v12'));
 });

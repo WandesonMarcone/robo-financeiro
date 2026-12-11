@@ -916,6 +916,145 @@ def _cobertura_documental() -> dict:
         session.close()
 
 
+def _cobertura_conjunto() -> dict:
+    """O que falta, por classe e dimensão, numa leitura só do Neon.
+
+    Universo igual ao da Central: ``ativos`` (ações/FIIs) + instrumentos
+    ativos ETF/BDR. Cada dimensão é isolada: se a fonte de uma falhar,
+    ela volta com ``erro`` e as outras continuam — lacuna nunca vira
+    zero disfarçado, e cobertura nunca é inventada.
+    """
+    from atualizador_documentos import SessionDB
+    from sqlalchemy import text
+
+    session = SessionDB()
+    try:
+        def tickers(sql: str) -> set[str]:
+            return {str(linha[0]).upper() for linha in
+                    session.execute(text(sql)).all() if linha[0]}
+
+        universo: dict[str, list[str]] = {"ACAO": [], "FII": [],
+                                          "ETF": [], "BDR": []}
+        descritivos_instrumentos: set[str] = set()
+        for ticker, tipo in session.execute(text(
+                "SELECT ticker, tipo::text FROM ativos ORDER BY ticker")).all():
+            if tipo in universo:
+                universo[tipo].append(str(ticker).upper())
+        for ticker, tipo, nome, setor in session.execute(text(
+                "SELECT ticker, tipo, nome, setor FROM "
+                "instrumentos_internacionais WHERE ativo=TRUE AND "
+                "tipo IN ('ETF','BDR') ORDER BY ticker")).all():
+            universo[tipo].append(str(ticker).upper())
+            if nome and setor:
+                descritivos_instrumentos.add(str(ticker).upper())
+
+        # (id, rótulo, classes, SQL dos cobertos) — SQL devolve tickers.
+        fontes = [
+            ("documentos_drive", "Documentos salvos no Drive", ("ACAO",),
+             "SELECT DISTINCT a.ticker FROM ativos a JOIN "
+             "documentos_qualitativos d ON d.ativo_id=a.id WHERE "
+             "d.status_processamento='SALVO_DRIVE'"),
+            ("gerencial_drive", "Relatório gerencial no Drive", ("FII",),
+             "SELECT DISTINCT a.ticker FROM ativos a JOIN "
+             "documentos_qualitativos d ON d.ativo_id=a.id WHERE "
+             "d.status_processamento='SALVO_DRIVE' AND "
+             "d.tipo_documento ILIKE '%gerencial%'"),
+            ("lpa", "LPA (valuation)", ("ACAO",),
+             "SELECT DISTINCT upper(ticker) FROM "
+             "indicadores_valuation_ativos WHERE indicador='lpa' AND "
+             "valor IS NOT NULL AND valor<>0"),
+            ("vpa", "VPA (valuation)", ("ACAO",),
+             "SELECT DISTINCT upper(ticker) FROM "
+             "indicadores_valuation_ativos WHERE indicador='vpa' AND "
+             "valor IS NOT NULL"),
+            ("classificacao", "Classificação Papel/Tijolo/Híbrido/FOF",
+             ("FII",),
+             "SELECT DISTINCT a.ticker FROM ativos a JOIN "
+             "evidencias_taxonomia_ativos e ON e.ativo_id=a.id WHERE "
+             "e.aplicado=TRUE AND e.classe IS NOT NULL"),
+            ("nome_setor", "Nome e setor", ("ACAO", "FII"),
+             "SELECT DISTINCT upper(ticker) FROM ativos_catalogo WHERE "
+             "nome_emissor IS NOT NULL AND setor IS NOT NULL"),
+            ("preco_recente", "Preço no último fechamento", ("ACAO",),
+             "SELECT DISTINCT a.ticker FROM ativos a JOIN snapshots_acoes s "
+             "ON s.ativo_id=a.id AND s.preco IS NOT NULL AND "
+             "s.data_referencia=(SELECT max(data_referencia) FROM "
+             "snapshots_acoes)"),
+            ("preco_recente", "Preço no último fechamento", ("FII",),
+             "SELECT DISTINCT a.ticker FROM ativos a JOIN snapshots_fiis s "
+             "ON s.ativo_id=a.id AND s.preco IS NOT NULL AND "
+             "s.data_referencia=(SELECT max(data_referencia) FROM "
+             "snapshots_fiis)"),
+            ("preco_recente", "Preço coletado", ("ETF", "BDR"),
+             "SELECT DISTINCT i.ticker FROM instrumentos_internacionais i "
+             "JOIN observacoes_instrumentos_internacionais o ON "
+             "o.instrumento_id=i.id AND o.fechamento IS NOT NULL WHERE "
+             "i.ativo=TRUE"),
+            ("proventos", "Proventos registrados", ("ACAO", "FII"),
+             "SELECT DISTINCT upper(ticker) FROM proventos_ativos"),
+        ]
+        dimensoes: dict[str, list[dict]] = {classe: [] for classe in universo}
+
+        def registrar(classe: str, dim_id: str, rotulo: str,
+                      cobertos: set[str] | None, erro: str | None = None):
+            total = len(universo[classe])
+            if erro is not None:
+                dimensoes[classe].append({
+                    "id": dim_id, "rotulo": rotulo, "cobertos": None,
+                    "total": total, "faltam": [], "erro": erro})
+                return
+            faltam = [t for t in universo[classe] if t not in cobertos]
+            dimensoes[classe].append({
+                "id": dim_id, "rotulo": rotulo,
+                "cobertos": total - len(faltam), "total": total,
+                "faltam": faltam})
+
+        for dim_id, rotulo, classes, sql in fontes:
+            try:
+                cobertos = tickers(sql)
+            except Exception:
+                logger.exception("Cobertura %s indisponível", dim_id)
+                session.rollback()
+                for classe in classes:
+                    registrar(classe, dim_id, rotulo, None,
+                              "Não foi possível consultar esta dimensão agora.")
+                continue
+            for classe in classes:
+                registrar(classe, dim_id, rotulo, cobertos)
+
+        # Nome/setor de ETF/BDR vem do próprio cadastro do instrumento.
+        for classe in ("ETF", "BDR"):
+            registrar(classe, "nome_setor", "Nome e setor",
+                      descritivos_instrumentos)
+        # Logo: ação pela raiz de 4 letras, FII/ETF/BDR pelo ticker
+        # completo — aceita as duas chaves, como o catálogo guarda.
+        try:
+            chaves_logo = tickers(
+                "SELECT upper(ticker) FROM carteira_api.logo_drive_catalog")
+        except Exception:
+            logger.exception("Cobertura de logos indisponível")
+            session.rollback()
+            chaves_logo = None
+        for classe in universo:
+            if chaves_logo is None:
+                registrar(classe, "logo", "Logo", None,
+                          "Não foi possível consultar esta dimensão agora.")
+            else:
+                registrar(classe, "logo", "Logo", {
+                    t for t in universo[classe]
+                    if t in chaves_logo or t[:4] in chaves_logo})
+
+        rotulos = {"ACAO": "Ações", "FII": "Fundos imobiliários",
+                   "ETF": "ETFs", "BDR": "BDRs"}
+        return {"classes": [
+            {"classe": classe, "rotulo": rotulos[classe],
+             "total": len(universo[classe]),
+             "dimensoes": dimensoes[classe]}
+            for classe in ("ACAO", "FII", "ETF", "BDR")]}
+    finally:
+        session.close()
+
+
 def _ultimas_execucoes_github(limite: int = 8) -> tuple[list[dict], str | None]:
     """Consulta o histórico de workflows sem disparar operação alguma."""
     import requests
@@ -1076,6 +1215,17 @@ def tipos_documento():
 def pendencias():
     """Bloco "Precisa de você": documentos, classificações e cadastros."""
     return jsonify(_pendencias_para_painel())
+
+
+@admin_api.route("/api/admin/cobertura", methods=["GET"])
+@exige_admin
+def cobertura():
+    """Cobertura de conjunto: o que falta por classe e dimensão."""
+    try:
+        return jsonify(_cobertura_conjunto())
+    except Exception:
+        logger.exception("Cobertura de conjunto indisponível")
+        return jsonify({"message": "Não foi possível medir a cobertura no Neon."}), 503
 
 
 @admin_api.route("/api/admin/operations", methods=["GET"])
