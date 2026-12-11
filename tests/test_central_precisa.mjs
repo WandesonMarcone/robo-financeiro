@@ -74,7 +74,7 @@ test('depois de decidir, a lista recarrega', () => {
 });
 
 test('cache do PWA subiu e CSS do bloco existe', () => {
-  assert.ok(sw.includes('estrategia-fardada-central-v8'),
+  assert.ok(sw.includes('estrategia-fardada-central-v9'),
     'cache não foi bumpado');
   assert.ok(css.includes('.precisa-grid'));
   assert.ok(css.includes('.precisa-card'));
@@ -97,4 +97,54 @@ test('tipo do documento visível e rotulado no cartão', () => {
   assert.ok(js.includes('não opinou'),
     'confiança 0 deve ser explicada como não opinou');
   assert.ok(css.includes('.precisa-divergencia'));
+});
+
+test('cartão de documento tem links para analisar e assunto humano', () => {
+  // Extrai as funções reais do app.js e executa com esc mínimo.
+  const trecho = js.slice(js.indexOf('function precisaAssuntoHumano'),
+                          js.indexOf('function precisaContextoClassificacao'));
+  const esc = v => String(v ?? '').replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;').replaceAll('"', '&quot;');
+  const { precisaAssuntoHumano, precisaLinksDocumento } =
+    new Function('esc', trecho + ';return {precisaAssuntoHumano, precisaLinksDocumento};')(esc);
+
+  // Origem FNET sem Drive: link rotulado em nova aba + aviso honesto.
+  const semDrive = precisaLinksDocumento({ links: {
+    origem_url: 'https://fnet.bmfbovespa.com.br/fnet/publico/downloadDocumento?id=12345',
+    origem_rotulo: 'Abrir origem B3/FNET', drive_url: '' } });
+  assert.ok(semDrive.includes('href="https://fnet.bmfbovespa.com.br/fnet/publico/downloadDocumento?id=12345"'));
+  assert.ok(semDrive.includes('Abrir origem B3/FNET'));
+  assert.ok(semDrive.includes('target="_blank"'));
+  assert.ok(semDrive.includes('Ainda sem cópia no Drive'));
+
+  // Com Drive: os dois links, distintos.
+  const comDrive = precisaLinksDocumento({ links: {
+    origem_url: 'https://www.rad.cvm.gov.br/x', origem_rotulo: 'Abrir origem CVM',
+    drive_url: 'https://drive.google.com/file/d/abc/view' } });
+  assert.ok(comDrive.includes('Abrir origem CVM'));
+  assert.ok(comDrive.includes('Abrir no Drive'));
+  assert.ok(!comDrive.includes('Ainda sem cópia'));
+
+  // Sem link nenhum / esquema estranho: nada clicável inventado.
+  const semLink = precisaLinksDocumento({ links: {
+    origem_url: 'javascript:alert(1)', origem_rotulo: '', drive_url: '' } });
+  assert.ok(!semLink.includes('href='));
+  assert.ok(semLink.includes('Sem link registrado'));
+
+  // Metadado interno não aparece cru, com ou sem backend novo.
+  const cru = '2026-10-31 BACKFILL_GERENCIAL_ENTREGA:2026-12-04; Relatório gerencial outubro de 2026, fonte oficial FNET';
+  for (const doc of [{ assunto: cru },
+                     { assunto: cru, assunto_exibicao: 'Relatório gerencial outubro de 2026, fonte oficial FNET' }]) {
+    const humano = precisaAssuntoHumano(doc);
+    assert.ok(!humano.includes('BACKFILL'), 'código interno vazou');
+    assert.ok(humano.includes('Relatório gerencial outubro de 2026'));
+  }
+  // Renderização usa os helpers e o visual novo existe.
+  assert.ok(js.includes('precisaLinksDocumento(d)'));
+  assert.ok(js.includes('precisaAssuntoHumano(d)'));
+  assert.ok(!js.includes("esc(d.assunto)}"), 'assunto cru ainda renderizado');
+  for (const classe of ['.precisa-doc-top', '.precisa-assunto',
+                        '.precisa-links', '.precisa-link']) {
+    assert.ok(css.includes(classe), `CSS ${classe} ausente`);
+  }
 });

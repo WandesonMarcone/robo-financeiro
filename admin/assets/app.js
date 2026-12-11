@@ -289,6 +289,30 @@ function precisaLeiturasIa(doc){
   const aviso=divergente?'<span class="precisa-divergencia">⚠ A IA leu um tipo diferente do oficial — confira antes de decidir.</span>':'';
   return `<div class="precisa-ia">${aviso}${leituras}</div>`;
 }
+function precisaAssuntoHumano(doc){
+  // Backend novo manda assunto_exibicao limpo; o fallback limpa o
+  // metadado interno (ex.: BACKFILL_GERENCIAL_ENTREGA:...) no cliente.
+  if(doc.assunto_exibicao!==undefined&&doc.assunto_exibicao!==null)return String(doc.assunto_exibicao).trim();
+  return String(doc.assunto||'').split(';').map(t=>t.replace(/\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+(?::[^\s;]+)?\b/g,'').replace(/\b\d{4}-\d{2}-\d{2}\b/g,'').replace(/\s+/g,' ').trim()).filter(Boolean).join('; ');
+}
+function precisaLinksDocumento(doc){
+  // Links para analisar antes de decidir: origem oficial e Drive são
+  // distintos; documento em revisão pode ainda não ter cópia no Drive.
+  const links=doc.links||{};
+  let origemUrl=links.origem_url||'',origemRotulo=links.origem_rotulo||'',driveUrl=links.drive_url||'';
+  if(!origemUrl&&!driveUrl){ // backend antigo: deriva dos campos legados
+    if(doc.url&&String(doc.url).includes('drive.google.com'))driveUrl=doc.url;
+    else if(doc.origin_url){origemUrl=doc.origin_url;origemRotulo=`Abrir origem ${doc.origin||'oficial'}`}
+  }
+  const seguro=u=>/^https?:\/\//i.test(String(u||''))?String(u):'';
+  origemUrl=seguro(origemUrl);driveUrl=seguro(driveUrl);
+  const botoes=[
+    origemUrl?`<a class="precisa-link" href="${esc(origemUrl)}" target="_blank" rel="noopener">${esc(origemRotulo||'Abrir documento na fonte')} ↗</a>`:'',
+    driveUrl?`<a class="precisa-link" href="${esc(driveUrl)}" target="_blank" rel="noopener">Abrir no Drive ↗</a>`:'',
+  ].filter(Boolean).join('');
+  if(botoes)return `<div class="precisa-links">${botoes}${driveUrl?'':'<span class="precisa-sem-drive">Ainda sem cópia no Drive</span>'}</div>`;
+  return '<div class="precisa-links"><span class="precisa-sem-drive">Sem link registrado para analisar</span></div>';
+}
 function precisaContextoClassificacao(item){
   const c=item.contexto||{};const partes=[];
   if(c.nome&&String(c.nome).toUpperCase()!==item.ticker)partes.push(esc(c.nome));
@@ -327,14 +351,14 @@ function renderPendencias(data){
   const opcoes=[['papel','Papel'],['tijolo','Tijolo'],['hibrido','Híbrido'],['fof','FOF']];
   box.innerHTML=`
   <div class="precisa-grid">
-    <article class="precisa-card"><h4>Documentos em revisão <span>${documentos.length}</span></h4>${erroFila('documentos')}${documentos.map(d=>`
-      <div class="precisa-item"><div><b class="precisa-ticker">${esc(d.ticker)}</b><p class="precisa-tipo"><span>Tipo oficial</span><strong>${esc(d.tipo||'Não classificado')}</strong></p><small>${formatDate(d.data_publicacao)}${d.assunto?` · ${esc(d.assunto)}`:''}</small>${precisaLeiturasIa(d)}</div>
-      <div class="precisa-actions"><button class="document-link" data-edit-document="${d.id}" data-current-type="${esc(d.tipo)}" data-asset-type="${esc(d.asset_type)}" data-ticker="${esc(d.ticker)}">Classificar</button><button class="document-link" data-process-document="${d.id}">Salvar no Drive</button></div></div>`).join('')||'<p class="empty">Nenhum documento aguardando revisão.</p>'}</article>
+    <article class="precisa-card"><h4>Documentos em revisão <span>${documentos.length}</span></h4>${erroFila('documentos')}${documentos.map(d=>{const assunto=precisaAssuntoHumano(d);return `
+      <div class="precisa-item precisa-doc"><div class="precisa-doc-top"><b class="precisa-ticker">${esc(d.ticker)}</b>${d.data_publicacao?`<span class="precisa-data">Referência ${formatDate(d.data_publicacao)}</span>`:''}</div><p class="precisa-tipo"><span>Tipo oficial</span><strong>${esc(d.tipo||'Não classificado')}</strong></p>${assunto?`<p class="precisa-assunto">${esc(assunto)}</p>`:''}${precisaLeiturasIa(d)}${precisaLinksDocumento(d)}
+      <div class="precisa-actions"><button class="document-link" data-edit-document="${d.id}" data-current-type="${esc(d.tipo)}" data-asset-type="${esc(d.asset_type)}" data-ticker="${esc(d.ticker)}">Classificar</button><button class="document-link" data-process-document="${d.id}">Salvar no Drive</button></div></div>`}).join('')||'<p class="empty">Nenhum documento aguardando revisão.</p>'}</article>
     <article class="precisa-card"><h4>Classificação de FII <span>${classificacoes.length}</span></h4>${erroFila('classificacoes')}${classificacoes.map(item=>`
-      <div class="precisa-item"><div><b>${esc(item.ticker)}</b>${precisaContextoClassificacao(item)}</div>
+      <div class="precisa-item"><div><b class="precisa-ticker">${esc(item.ticker)}</b>${precisaContextoClassificacao(item)}</div>
       <div class="precisa-actions">${opcoes.map(([codigo,rotulo])=>`<button class="document-link" data-precisa-classificacao="${item.id}" data-opcao="${codigo}" data-ticker="${esc(item.ticker)}" data-rotulo="${rotulo}">${rotulo}</button>`).join('')}</div></div>`).join('')||'<p class="empty">Nenhum FII aguardando classificação.</p>'}</article>
     <article class="precisa-card"><h4>Cadastros aguardando <span>${cadastros.length}</span></h4>${erroFila('cadastros')}${cadastros.map(c=>`
-      <div class="precisa-item"><div><b>${esc(c.name)}</b><small>${esc(c.email||'sem e-mail')}${c.created_at?` · ${formatDateTime(c.created_at)}`:''}</small>${precisaFavoritos(c)}</div>
+      <div class="precisa-item"><div><b class="precisa-ticker">${esc(c.name)}</b><small>${esc(c.email||'sem e-mail')}${c.created_at?` · ${formatDateTime(c.created_at)}`:''}</small>${precisaFavoritos(c)}</div>
       <div class="precisa-actions"><button class="document-link" data-precisa-cadastro="${c.id}" data-decisao="aprovar_cadastro" data-nome="${esc(c.name)}">Aprovar</button><button class="document-link" data-precisa-cadastro="${c.id}" data-decisao="rejeitar_cadastro" data-nome="${esc(c.name)}">Recusar</button></div></div>`).join('')||'<p class="empty">Nenhum cadastro aguardando aprovação.</p>'}</article>
   </div>`;
 }
