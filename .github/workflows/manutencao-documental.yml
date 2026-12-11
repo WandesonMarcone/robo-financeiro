@@ -1,0 +1,81 @@
+name: Manutenção documental (alimentar IA e auditar Drive)
+
+# Itens 41/42 (11/12/2026): estas duas rotinas só existiam no
+# APScheduler interno do Render, que dorme no plano Free e não
+# disparava os alarmes. Agora rodam aqui, disparadas pelo
+# cron-job.org; o schedule abaixo é apenas backup (o GitHub atrasa).
+on:
+  schedule:
+    # 10h00 de Brasília, seg–sex: extração de texto RAG pendente.
+    - cron: '0 13 * * 1-5'
+    # 09h00 de Brasília, sábado: duplicatas e PDFs mortos no Drive.
+    - cron: '0 12 * * 6'
+  workflow_dispatch:
+    inputs:
+      tarefa:
+        description: Rotina de manutenção
+        required: true
+        type: choice
+        default: alimentar-ia
+        options:
+          - alimentar-ia
+          - auditar-drive
+
+permissions:
+  contents: read
+
+concurrency:
+  group: manutencao-documental
+  cancel-in-progress: false
+
+jobs:
+  manutencao:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Instalar dependências
+        run: pip install -r requirements.txt
+      - name: Instalar Tesseract OCR
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq tesseract-ocr tesseract-ocr-por
+      - name: Criar credenciais Google
+        shell: python
+        env:
+          GOOGLE_CREDS: ${{ secrets.GOOGLE_CREDENTIALS }}
+        run: |
+          import os
+          with open('credenciais.json', 'w', encoding='utf-8') as arquivo:
+              arquivo.write(os.environ['GOOGLE_CREDS'])
+      - name: Alimentar IA (textos RAG pendentes)
+        if: github.event.schedule == '0 13 * * 1-5' || (github.event_name == 'workflow_dispatch' && inputs.tarefa == 'alimentar-ia')
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_ADMIN_ID: ${{ secrets.TELEGRAM_ADMIN_ID }}
+          CLIENT_ID: ${{ secrets.CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.CLIENT_SECRET }}
+          REFRESH_TOKEN: ${{ secrets.REFRESH_TOKEN }}
+          DRIVE_ROOT_FOLDER_ID: ${{ secrets.DRIVE_ROOT_FOLDER_ID }}
+        run: python -m scripts.manutencao_documental --tarefa alimentar-ia
+      - name: Auditar Drive (duplicatas e PDFs mortos)
+        if: github.event.schedule == '0 12 * * 6' || (github.event_name == 'workflow_dispatch' && inputs.tarefa == 'auditar-drive')
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_ADMIN_ID: ${{ secrets.TELEGRAM_ADMIN_ID }}
+          CLIENT_ID: ${{ secrets.CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.CLIENT_SECRET }}
+          REFRESH_TOKEN: ${{ secrets.REFRESH_TOKEN }}
+          DRIVE_ROOT_FOLDER_ID: ${{ secrets.DRIVE_ROOT_FOLDER_ID }}
+        run: python -m scripts.manutencao_documental --tarefa auditar-drive
+      - name: Avisar administrador somente sobre falha
+        if: failure() && !cancelled()
+        continue-on-error: true
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_ADMIN_ID: ${{ secrets.TELEGRAM_ADMIN_ID }}
+          ETAPA_FALHA: manutenção documental (alimentar IA / auditar Drive)
+        run: python -m scripts.notificar_falha_workflow
