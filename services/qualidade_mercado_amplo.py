@@ -8,17 +8,17 @@ from decimal import Decimal
 
 from sqlalchemy import inspect, text
 
-
-# Pisos de qualidade por volume para ETF/BDR no Radar (Mercado em Foco).
-# Mesmos valores e nomes da PR #165, que os usa no importar (registro de
-# descritivos de ETF/BDR novos). Duplicados aqui porque services/ não pode
-# importar de scripts/ (import circular: scripts/mercado_amplo_eod.py
-# importa este módulo). Se uma das PRs mergear primeiro, deduplicar as
-# constantes num local compartilhado num follow-up.
-VOLUME_MINIMO_ETF = 10_000_000
-VOLUME_MINIMO_BDR = 20_000_000
-PRECO_MINIMO_INSTRUMENTO = 1.0
-JANELA_MEDIA_VOLUME_DIAS = 5
+# Pisos de qualidade por volume/preço para ETF/BDR: fonte única da
+# verdade em services/limites_qualidade_mercado.py (mesmos valores e
+# nomes da PR #165, que os usa no importar). Este módulo e
+# scripts/mercado_amplo_eod.py importam os mesmos objetos — nunca
+# redefinir aqui (tests/test_limites_qualidade_mercado.py trava isso).
+from services.limites_qualidade_mercado import (
+    JANELA_MEDIA_VOLUME_DIAS,
+    PRECO_MINIMO_INSTRUMENTO,
+    VOLUME_MINIMO_BDR,
+    VOLUME_MINIMO_ETF,
+)
 
 
 def _medias_volume_recente(sessao, tickers):

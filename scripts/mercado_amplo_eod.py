@@ -16,20 +16,21 @@ from services.brapi_mercado_amplo import buscar_lote
 from services.mercado_amplo import calcular_ranking, verificar_cobertura
 from services.qualidade_mercado_amplo import filtrar_por_oportunidade
 from services.radar_adicionar_ativos import adicionar_ativos_aprovados
+from services.limites_qualidade_mercado import (
+    JANELA_MEDIA_VOLUME_DIAS,
+    PRECO_MINIMO_INSTRUMENTO,
+    VOLUME_MINIMO_BDR,
+    VOLUME_MINIMO_ETF,
+)
 
 # Filtro de qualidade do cadastro de ETF/BDR (2026-12-10, decisão do usuário:
 # só os 10 mais líquidos de cada classe ficam no catálogo; um ETF/BDR novo
-# só entra se passar no piso de liquidez e de preço). Distribuição do último
-# pregão com dados (2026-12-09, único dia de EOD para ETF/BDR): ETFs com
-# volume >= R$ 10M são 15 de 265; BDRs com volume >= R$ 20M são 14 de 876.
-# O 10º ETF mantido (GOLD11, ~R$ 33M/dia) e o 10º BDR mantido (TSLA34,
-# ~R$ 66M/dia) passam com folga de ~3x. O filtro só vale para o registro de
-# descritivos de ETF/BDR novo: o fechamento EOD continua com o mercado
-# inteiro e ação/FII não passam por ele.
-VOLUME_MINIMO_ETF = 10_000_000
-VOLUME_MINIMO_BDR = 20_000_000
-PRECO_MINIMO_INSTRUMENTO = 1.0
-JANELA_MEDIA_VOLUME_DIAS = 5
+# só entra se passar no piso de liquidez e de preço). Os valores vivem na
+# fonte única services/limites_qualidade_mercado.py, compartilhada com o
+# Radar (services/qualidade_mercado_amplo.py, PR #166) — nunca redefinir
+# aqui (tests/test_limites_qualidade_mercado.py trava isso). O filtro só
+# vale para o registro de descritivos de ETF/BDR novo: o fechamento EOD
+# continua com o mercado inteiro e ação/FII não passam por ele.
 
 
 def importar(sessao, ativos, cotacoes, referencia, fonte, minimos):
