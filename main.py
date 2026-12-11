@@ -1,9 +1,6 @@
-import hashlib
-import hmac
 import logging
 import os
 import sys
-import time
 
 import telebot
 from flask import Flask, request
@@ -39,6 +36,11 @@ from pipeline_dados.banco_dados import Base
 from pipeline_dados.conexao import obter_engine
 from pipeline_dados.modelos_catalogo import BaseCatalogo
 from services.tarefas_longas import retomar_tarefas_interrompidas
+from services.webhook_telegram import (
+    caminho_webhook,
+    registrar_webhook,
+    segredo_webhook_valido,
+)
 
 logger = logging.getLogger("robo.main")
 
@@ -56,28 +58,18 @@ app.register_blueprint(portfolio_api)
 app.register_blueprint(logo_api)
 
 
-def _caminho_webhook():
-    """Usa um identificador opaco para não expor o token nos logs HTTP."""
-    segredo = (
-        os.environ.get("TELEGRAM_WEBHOOK_SECRET")
-        or config.TELEGRAM_BOT_TOKEN
-        or ""
-    )
-    digest = hashlib.sha256(segredo.encode("utf-8")).hexdigest()
-    return f"/telegram/{digest}"
-
-
-CAMINHO_WEBHOOK = _caminho_webhook()
+# Caminho opaco e estável, derivado só do token do bot: configurar, trocar ou
+# remover TELEGRAM_WEBHOOK_SECRET nunca muda a URL registrada (item 13).
+CAMINHO_WEBHOOK = caminho_webhook(config.TELEGRAM_BOT_TOKEN)
 
 
 @app.route(CAMINHO_WEBHOOK, methods=['POST'])
 def webhook_handler():
     segredo_webhook = (os.environ.get("TELEGRAM_WEBHOOK_SECRET") or "").strip()
-    if segredo_webhook:
-        cabecalho_segredo = request.headers.get("X-Telegram-Bot-Api-Secret-Token") or ""
-        if not hmac.compare_digest(cabecalho_segredo, segredo_webhook):
-            logger.warning("TELEGRAM - webhook rejeitado (secret token invalido).")
-            return "Erro", 403
+    cabecalho_segredo = request.headers.get("X-Telegram-Bot-Api-Secret-Token") or ""
+    if not segredo_webhook_valido(cabecalho_segredo, segredo_webhook):
+        logger.warning("TELEGRAM - webhook rejeitado (secret token invalido).")
+        return "Erro", 403
 
     content_type = (request.content_type or "").split(";")[0].strip().lower()
     if request.is_json or content_type == "application/json":
@@ -154,26 +146,17 @@ def criar_tabelas_se_solicitado():
 
 
 def configurar_webhook():
-    """Registra o webhook do Telegram. O token nunca é exposto em log."""
+    """Registra o webhook do Telegram. O token nunca é exposto em log.
+
+    ``setWebhook`` direto e idempotente em toda inicialização, sem
+    ``remove_webhook()`` prévio: definir, trocar ou remover
+    ``TELEGRAM_WEBHOOK_SECRET`` e reiniciar reflete no ``secret_token``
+    registrado mesmo com a URL igual (item 13).
+    """
     base = (os.environ.get("WEBHOOK_BASE_URL") or URL_WEBHOOK_PADRAO).rstrip("/")
-    nova_url = f"{base}{CAMINHO_WEBHOOK}"
     segredo = (os.environ.get("TELEGRAM_WEBHOOK_SECRET") or "").strip() or None
     try:
-        info = tele_bot.get_webhook_info()
-        if getattr(info, "url", None) == nova_url:
-            logger.info("Webhook ja configurado no domínio %s; mantendo registro atual.", base)
-            return
-    except Exception as exc:
-        logger.warning("TELEGRAM - nao foi possivel consultar webhook atual (%s).", type(exc).__name__)
-
-    try:
-        tele_bot.remove_webhook()
-        time.sleep(1)
-        kwargs_webhook = {"url": nova_url}
-        if segredo:
-            kwargs_webhook["secret_token"] = segredo
-        tele_bot.set_webhook(**kwargs_webhook)
-        logger.info("Webhook configurado em caminho opaco no domínio %s", base)
+        registrar_webhook(tele_bot, base, CAMINHO_WEBHOOK, segredo)
     except Exception as exc:
         logger.exception("TELEGRAM - falha ao configurar webhook (%s).", type(exc).__name__)
 
