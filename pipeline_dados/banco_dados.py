@@ -103,6 +103,20 @@ class DadosFinanceirosFiis(Base):
     vacancia_financeira: Mapped[Optional[float]] = mapped_column(Float)   # Em Porcentagem (%)
     despesas_taxas: Mapped[Optional[float]] = mapped_column(Float)        # Taxas de adm/gestão no período
 
+    # --- PROVENIÊNCIA E CAMPOS DO COMPLEMENTO (lote 12/12) ---
+    # As colunas já existiam na tabela, mas o modelo não as mapeava e o
+    # coletor nunca as preenchia: `data_coleta` era NULL nas 155 linhas
+    # e `valor_patrimonial_cotas` / `percentual_dividend_yield_mes`
+    # (que o complemento do informe mensal traz) nunca eram lidos.
+    # Vacância NÃO vem do informe mensal (não existe nesse arquivo) e
+    # continua sem fonte aqui — ela só existe nos relatórios gerenciais.
+    data_coleta: Mapped[Optional[datetime]] = mapped_column(DateTime)
+    fonte: Mapped[Optional[str]] = mapped_column(String(255))
+    fonte_primaria: Mapped[Optional[str]] = mapped_column(String(255))
+    url_origem: Mapped[Optional[str]] = mapped_column(String(500))
+    valor_patrimonial_cotas: Mapped[Optional[float]] = mapped_column(Float)
+    percentual_dividend_yield_mes: Mapped[Optional[float]] = mapped_column(Float)
+
     ativo: Mapped["Ativo"] = relationship(back_populates="dados_fiis")
 
 class TarefaLonga(Base):
