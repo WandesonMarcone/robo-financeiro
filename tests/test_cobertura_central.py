@@ -114,6 +114,26 @@ class CoberturaConjuntoTest(unittest.TestCase):
         self.assertNotIn("lpa", fii)
         self.assertNotIn("documentos_drive", etf)
 
+    def test_documentos_contam_por_empresa_nao_so_representante(self):
+        # Migração 0039: documento é da empresa; ON/PN/unit compartilham.
+        # Contar só por ativo_id mostrava 32/119 ações quando 41 já
+        # tinham documento via empresa (11/12/2026).
+        consultas = []
+
+        class _SessaoRegistra(_SessaoFalsa):
+            def execute(self, sql):
+                consultas.append(str(sql))
+                return super().execute(sql)
+
+        with _com_sessao(_SessaoRegistra()):
+            _cobertura_conjunto()
+        documentais = [c for c in consultas
+                       if "documentos_qualitativos" in c]
+        self.assertEqual(len(documentais), 2)
+        for consulta in documentais:
+            self.assertIn("empresa_ativos", consulta)
+            self.assertIn("d.empresa_id=ea.empresa_id", consulta)
+
     def test_erro_isolado_nao_derruba_as_outras(self):
         with _com_sessao(_SessaoFalsa(falhar_logo=True)):
             dados = _cobertura_conjunto()
