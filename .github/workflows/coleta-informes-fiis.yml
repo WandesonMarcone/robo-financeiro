@@ -1,0 +1,44 @@
+name: Informes mensais de FIIs (CVM)
+
+on:
+  schedule:
+    # Dia 13, 09:00 de Brasília (12:00 UTC): a CVM publica o informe do
+    # mês anterior nos primeiros dias do mês; o dia 13 dá folga para a
+    # publicação. Antes esta coleta só existia no agendador interno do
+    # Render (dia 12, 09:00), que dorme no plano gratuito — a rodada de
+    # 12/11/2026 não aconteceu e os dados pararam em 01/09/2026 com 18
+    # dos 35 FIIs. O Render continua com o job do dia 12 (o upsert é
+    # idempotente); este workflow é a garantia de que a coleta acontece.
+    - cron: '0 12 13 * *'
+  workflow_dispatch:
+    inputs:
+      ano:
+        description: "Ano do informe (vazio: ano civil corrente)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coleta-informes-fiis
+  cancel-in-progress: false
+
+jobs:
+  coletar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Instalar dependências
+        run: pip install -r requirements.txt
+      - name: Coletar informes mensais de FIIs
+        env:
+          ANO: ${{ inputs.ano }}
+        run: |
+          if [ -n "$ANO" ]; then python -m scripts.coletar_informes_fiis --ano "$ANO"; else python -m scripts.coletar_informes_fiis; fi
