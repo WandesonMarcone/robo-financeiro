@@ -194,6 +194,99 @@ def enviar_pergunta_telegram(candidato, pergunta_id):
         return None
 
 
+
+def listar_perguntas_pendentes(session_factory=None, limite=50):
+    """Perguntas PENDENTE para a Central (bloco "Precisa de você").
+
+    Somente leitura. Devolve id, ticker, contexto já desserializado e os
+    ids da mensagem do Telegram (para encerrá-la se a decisão vier pela
+    Central). Tabela ausente (migration 0040 não aplicada) devolve lista
+    vazia: a Central não quebra por causa disso.
+    """
+    from sqlalchemy import text
+
+    session_factory = session_factory or _session_factory_padrao()
+    sessao = session_factory()
+    try:
+        linhas = sessao.execute(text("""
+            SELECT id, ativo_id, ticker, contexto, chat_id, message_id,
+                   criado_em, enviado_em
+              FROM perguntas_classificacao_fii
+             WHERE status = 'PENDENTE'
+             ORDER BY criado_em ASC, id ASC
+             LIMIT :limite
+        """), {"limite": min(max(int(limite), 1), 200)}).mappings().all()
+    except Exception as exc:
+        sessao.rollback()
+        logger.warning(
+            "Perguntas de classificação indisponíveis para listar (%s).",
+            type(exc).__name__,
+        )
+        return []
+    finally:
+        sessao.close()
+    def _iso(valor):
+        if not valor:
+            return None
+        return valor.isoformat() if hasattr(valor, "isoformat") else str(valor)
+
+    perguntas = []
+    for linha in linhas:
+        contexto = linha["contexto"] or {}
+        if isinstance(contexto, str):
+            try:
+                contexto = json.loads(contexto)
+            except ValueError:
+                contexto = {}
+        perguntas.append({
+            "id": linha["id"],
+            "ativo_id": linha["ativo_id"],
+            "ticker": str(linha["ticker"] or "").strip().upper(),
+            "contexto": contexto if isinstance(contexto, dict) else {},
+            "chat_id": linha["chat_id"],
+            "message_id": linha["message_id"],
+            "criado_em": _iso(linha["criado_em"]),
+            "enviado_em": _iso(linha["enviado_em"]),
+        })
+    return perguntas
+
+
+def encerrar_mensagem_pergunta(chat_id, message_id, texto):
+    """Edita a pergunta no Telegram removendo os botões (best-effort).
+
+    Usado quando a decisão vem pela Central: a mensagem antiga não deve
+    continuar clicável. Falha aqui nunca desfaz a decisão já gravada —
+    e, se o administrador clicar num botão antigo, a revalidação de
+    estado em ``responder_pergunta_classificacao`` barra a sobrescrita.
+    Nunca registra token/URL.
+    """
+    if not chat_id or not message_id:
+        return False
+    import config
+    import requests
+
+    token = (getattr(config, "TELEGRAM_BOT_TOKEN", None) or "").strip()
+    if not token:
+        return False
+    try:
+        resposta = requests.post(
+            f"https://api.telegram.org/bot{token}/editMessageText",
+            json={
+                "chat_id": chat_id,
+                "message_id": int(message_id),
+                "text": texto,
+                "reply_markup": json.dumps({"inline_keyboard": []}),
+            },
+            timeout=15,
+        )
+        return resposta.status_code == 200
+    except Exception as exc:
+        logger.warning(
+            "Não foi possível encerrar a mensagem da pergunta (%s).",
+            type(exc).__name__,
+        )
+        return False
+
 def _contexto_candidato(candidato):
     chaves = (
         "nome", "tipo_atual", "segmento_atual", "segmento_fonte",
