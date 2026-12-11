@@ -154,7 +154,7 @@ def sincronizar(session_factory=None, planilha=None, coletor=None, hoje=None,
     from services.universo_acoes import ler_planilha, sincronizar_universo
     universo = ler_planilha(planilha)
     with session_factory() as s:
-        sincronizar_universo(s, universo)
+        fundamentos_novos = sincronizar_universo(s, universo) or []
         s.execute(text(DDL))
         anteriores = {r["ticker"]: dict(r) for r in s.execute(text("SELECT ticker,cnpj,nome_emissor FROM cadastro_cnpj_acoes")).mappings()}
         s.commit()
@@ -170,6 +170,7 @@ def sincronizar(session_factory=None, planilha=None, coletor=None, hoje=None,
                 s, {t: r.get("cnpj") for t, r in anteriores.items()})
             s.commit()
         return {"universo":len(autorizados),"confirmados":len(autorizados),"novos":0,
+                "fundamentos_novos": fundamentos_novos,
                 "alterados":[],"nao_localizados":[],"ambiguos":[],"fontes_consultadas":[],"falhas_fontes":[],
                 "catalogo":espelho,
                 "cnpj_ativos_atualizados": atualizados}
@@ -244,6 +245,7 @@ def sincronizar(session_factory=None, planilha=None, coletor=None, hoje=None,
         espelho = espelhar_acoes_oficiais(s)
         s.commit()
     return {"universo":len(autorizados), "confirmados":len(autorizados-universo)+len(selecionados),
+            "fundamentos_novos": fundamentos_novos,
             "novos":sum(t not in anteriores for t in selecionados),
             "alterados":[t for t in mudaram if t in anteriores],
             "nao_localizados":sorted(universo-set(selecionados)),
