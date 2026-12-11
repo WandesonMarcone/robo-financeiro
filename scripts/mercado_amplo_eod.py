@@ -411,6 +411,20 @@ def executar_ranking(sessao, periodo, referencia, *, enviar=None, destino=None):
                       f"disparo={'ok' if ok else 'pendente'}: {mensagem}")
             except Exception as exc:
                 print(f"disparo de fundamentos falhou: {exc}")
+        # FII novo: dispara os informes mensais (dados financeiros) na
+        # hora, sem esperar o dia 13. Documentos entram na descoberta
+        # FNET seguinte (lê ativos) e o EOD já cobre todos em ativos.
+        novos_fiis = [t["ticker"] for t in adicionados.get("adicionados", [])
+                      if t.get("classe") == "FII"]
+        if novos_fiis:
+            try:
+                from services.github_actions import disparar_informes_fiis
+
+                ok, mensagem = disparar_informes_fiis()
+                print(f"informes_fiis_novos={novos_fiis} "
+                      f"disparo={'ok' if ok else 'pendente'}: {mensagem}")
+            except Exception as exc:
+                print(f"disparo de informes de FIIs falhou: {exc}")
     return {"eventos": len(eventos), "enviados": enviados,
             "triagem": triagem, "instrumentos": carga[1], "cotacoes": carga[2],
             "adicionados": adicionados}
