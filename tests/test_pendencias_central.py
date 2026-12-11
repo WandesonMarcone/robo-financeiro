@@ -18,7 +18,11 @@ from flask import Flask
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 
-from services.admin_api import _leituras_ia_documento, admin_api
+from services.admin_api import (
+    _leituras_ia_documento,
+    _serializar_documento,
+    admin_api,
+)
 from services.pergunta_classificacao_fii import listar_perguntas_pendentes
 
 
@@ -71,6 +75,28 @@ class PendenciasCentralTest(unittest.TestCase):
         dados = resposta.get_json()
         self.assertEqual(dados["total"], 0)
         self.assertIn("cadastros", dados["erros"])
+
+    def test_payload_documento_traz_tipo_oficial_e_leituras_ia(self):
+        # O cartão "Precisa de você" depende destes campos: tipo oficial
+        # e as duas leituras da dupla checagem com confiança.
+        documento = SimpleNamespace(
+            id=7933, tipo_documento="Relatorio Gerencial",
+            data_publicacao=None, status_processamento="AGUARDANDO_REVISAO",
+            data_atualizacao=None, assunto="", url_pdf="",
+            id_b3=None, ativo=None,
+            resumo_ia=json.dumps({
+                "checagem_1": {"tipo": "Prospecto", "confianca": 0},
+                "checagem_2": {"tipo": "Prospecto", "confianca": 95},
+                "acordo": False,
+            }),
+        )
+        dados = _serializar_documento(documento, "KNRI11", "FII")
+        self.assertEqual(dados["tipo"], "Relatorio Gerencial")
+        self.assertEqual(
+            dados["leituras_ia"]["leituras"],
+            [{"tipo": "Prospecto", "confianca": 0},
+             {"tipo": "Prospecto", "confianca": 95}])
+        self.assertFalse(dados["leituras_ia"]["acordo"])
 
     # -- responder_classificacao_fii -----------------------------------
     def _responder(self, payload):
