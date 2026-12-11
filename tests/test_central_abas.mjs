@@ -240,7 +240,7 @@ test('paineis estao nas secoes certas (mapa da auditoria)', () => {
   assert.ok(alertas.includes('id="stock-opportunities-list"'),
     'oportunidades nao estao em Alertas');
   const configuracoes = secao(html, 'configuracoes', null);
-  for (const id of ['api-token', 'users-list', 'command-grid', 'market-summary',
+  for (const id of ['api-token', 'users-list', 'fold-config-comandos', 'market-summary',
                     'sources-grid', 'storage-grid']) {
     assert.ok(configuracoes.includes(`id="${id}"`), `${id} nao esta em Configuracoes`);
   }
