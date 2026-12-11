@@ -17,6 +17,8 @@ on:
 
 permissions:
   contents: read
+  # Disparar a coleta de fundamentos quando uma ação nova entra.
+  actions: write
 
 concurrency:
   group: mercado-amplo-eod
@@ -28,6 +30,7 @@ jobs:
     timeout-minutes: 25
     env:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      GITHUB_TOKEN: ${{ github.token }}
       BRAPI_TOKEN: ${{ secrets.BRAPI_TOKEN }}
       MARKET_BRAPI_ENABLED: ${{ vars.MARKET_BRAPI_ENABLED }}
       MARKET_MIN_ACAO: ${{ vars.MARKET_MIN_ACAO }}
