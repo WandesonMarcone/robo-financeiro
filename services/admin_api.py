@@ -1055,6 +1055,168 @@ def _cobertura_conjunto() -> dict:
         session.close()
 
 
+def _saude_para_painel(agora: datetime | None = None) -> dict:
+    """Veredito de saúde do Início: o robô está bem?
+
+    Só sinais já gravados no Neon, cada um isolado: documentos (erro,
+    pendente antigo, última movimentação), execuções registradas
+    (última, última falha, em andamento), snapshots de fechamento e
+    serviços externos (verificação com cache de 5 min). Erro de
+    consulta vira motivo visível — nunca "tudo bem" falso. A agenda
+    (cron-job.org) não é conhecida pelo backend: nada de inventar
+    próximo horário; a tela mostra as últimas rodadas e declara isso.
+    """
+    from atualizador_documentos import SessionDB
+    from sqlalchemy import text
+
+    agora = agora or datetime.now()
+    motivos: list[str] = []
+    sinais: dict = {}
+    session = SessionDB()
+    consultas_ok = 0
+    try:
+        def consultar(nome: str, sql: str):
+            nonlocal consultas_ok
+            try:
+                linhas = session.execute(text(sql)).all()
+                consultas_ok += 1
+                return linhas
+            except Exception:
+                logger.exception("Sinal de saúde %s indisponível", nome)
+                session.rollback()
+                sinais[nome] = {"erro": "Não foi possível consultar este sinal agora."}
+                motivos.append(f"Não consegui verificar {nome} agora.")
+                return None
+
+        linhas = consultar(
+            "documentos",
+            "SELECT status_processamento, COUNT(*), "
+            "MAX(data_atualizacao), MIN(data_atualizacao) "
+            "FROM documentos_qualitativos GROUP BY status_processamento")
+        if linhas is not None:
+            por_status = {str(s): (int(n or 0), ultimo, primeiro)
+                          for s, n, ultimo, primeiro in linhas}
+            erros = sum(por_status.get(s, (0,))[0]
+                        for s in ("ERRO_DOWNLOAD", "ERRO_DRIVE"))
+            erro_desde = min(
+                (por_status[s][2] for s in ("ERRO_DOWNLOAD", "ERRO_DRIVE")
+                 if por_status.get(s, (0, None, None))[2]), default=None)
+            pendentes = sum(por_status.get(s, (0,))[0]
+                            for s in ("PENDENTE", "PENDENTE_ACAO"))
+            pendente_desde = min(
+                (por_status[s][2] for s in ("PENDENTE", "PENDENTE_ACAO")
+                 if por_status.get(s, (0, None, None))[2]), default=None)
+            ultimo_movimento = max(
+                (v[1] for v in por_status.values() if v[1]), default=None)
+            sinais["documentos"] = {
+                "erros": erros,
+                "erro_desde": erro_desde.isoformat() if erro_desde else None,
+                "pendentes": pendentes,
+                "pendente_desde": (pendente_desde.isoformat()
+                                   if pendente_desde else None),
+                "revisao": por_status.get("AGUARDANDO_REVISAO", (0,))[0],
+                "ultimo_movimento": (ultimo_movimento.isoformat()
+                                     if ultimo_movimento else None),
+            }
+            if erros:
+                desde = (f" desde {erro_desde.strftime('%d/%m %H:%M')}"
+                         if erro_desde else "")
+                motivos.append(
+                    f"{erros} documento(s) em erro{desde} — o retry diário "
+                    "tenta de novo; se persistir, precisa de olhar.")
+            if pendente_desde and (agora - pendente_desde).days >= 4:
+                motivos.append(
+                    f"Fila de documentos parada: pendente desde "
+                    f"{pendente_desde.strftime('%d/%m')}.")
+
+        linhas = consultar(
+            "execucoes",
+            "SELECT tipo, status, mensagem, iniciado_em, concluido_em "
+            "FROM eventos_operacionais ORDER BY iniciado_em DESC LIMIT 20")
+        if linhas is not None:
+            def serializar(linha):
+                if not linha:
+                    return None
+                tipo, status_, mensagem, iniciado, concluido = linha
+                quando = concluido or iniciado
+                return {"tipo": tipo, "status": status_,
+                        "mensagem": (mensagem or "")[:160],
+                        "quando": quando.isoformat() if quando else None}
+            ultima = linhas[0] if linhas else None
+            ultima_ok = next((l for l in linhas
+                              if l[1] in ("SUCESSO_TOTAL", "CONCLUIDA")), None)
+            ultima_falha = next((l for l in linhas
+                                 if l[1] in ("FALHOU", "PARCIAL")), None)
+            sinais["execucoes"] = {
+                "ultima": serializar(ultima),
+                "ultima_falha": serializar(ultima_falha),
+                "em_andamento": sum(1 for l in linhas
+                                    if l[1] == "EM_ANDAMENTO"),
+            }
+            if ultima_falha:
+                quando_falha = ultima_falha[4] or ultima_falha[3]
+                quando_ok = (ultima_ok[4] or ultima_ok[3]) if ultima_ok else None
+                recente = quando_falha and (agora - quando_falha).total_seconds() < 72 * 3600
+                sem_sucesso_depois = not quando_ok or quando_falha > quando_ok
+                if recente and sem_sucesso_depois:
+                    rotulo = ("falhou" if ultima_falha[1] == "FALHOU"
+                              else "terminou parcial")
+                    motivos.append(
+                        f"Última execução registrada ({ultima_falha[0]}) "
+                        f"{rotulo} em {quando_falha.strftime('%d/%m %H:%M')} "
+                        "e nada concluiu com sucesso depois.")
+
+        snapshots = {}
+        for classe, tabela in (("acoes", "snapshots_acoes"),
+                               ("fiis", "snapshots_fiis")):
+            linhas = consultar(
+                f"snapshot_{classe}",
+                f"SELECT MAX(data_referencia), MAX(data_coleta) FROM {tabela}")
+            if linhas is not None:
+                referencia, coleta = linhas[0] if linhas else (None, None)
+                snapshots[classe] = {
+                    "referencia": referencia.isoformat() if referencia else None,
+                    "coleta": coleta.isoformat() if coleta else None,
+                }
+                if referencia and (agora.date() - referencia).days > 5:
+                    motivos.append(
+                        f"Fechamento de {classe} parado: última referência "
+                        f"{referencia.strftime('%d/%m')}.")
+        if snapshots:
+            sinais["snapshots"] = snapshots
+    finally:
+        session.close()
+
+    externa = _saude_externa_atual()
+    sinais["servicos"] = {
+        "render": "ok",
+        "neon": "ok" if consultas_ok else "error",
+        "drive": externa.get("drive", "unknown"),
+        "github": externa.get("github", "unknown"),
+    }
+    for nome, rotulo in (("drive", "Google Drive"),
+                         ("github", "GitHub Actions")):
+        if sinais["servicos"][nome] in ("error", "missing"):
+            motivos.append(f"{rotulo} indisponível na última verificação.")
+
+    if not consultas_ok:
+        nivel, titulo = "problema", "Robô respondendo, mas o Neon não"
+        motivos.insert(0, "Nenhum sinal do banco pôde ser consultado.")
+    elif motivos:
+        nivel, titulo = "atencao", "Robô de pé, com ponto de atenção"
+    else:
+        nivel, titulo = "ok", "Robô bem"
+    return {
+        "nivel": nivel,
+        "titulo": titulo,
+        "motivos": motivos,
+        "sinais": sinais,
+        "consultado_em": agora.isoformat(),
+        "agenda_nota": ("A agenda fica no cron-job.org e o robô não a "
+                        "conhece: aqui só as últimas rodadas registradas."),
+    }
+
+
 def _ultimas_execucoes_github(limite: int = 8) -> tuple[list[dict], str | None]:
     """Consulta o histórico de workflows sem disparar operação alguma."""
     import requests
@@ -1208,6 +1370,13 @@ def tipos_documento():
     catalogo = TIPOS_DOC_ACAO if tipo_ativo == "ACAO" else TIPOS_DOC_FII
     tipos = list(dict.fromkeys(nome for nome in catalogo.values() if nome))
     return jsonify({"asset_type": tipo_ativo, "types": tipos})
+
+
+@admin_api.route("/api/admin/saude", methods=["GET"])
+@exige_admin
+def saude():
+    """Veredito de saúde do Início, só leitura."""
+    return jsonify(_saude_para_painel())
 
 
 @admin_api.route("/api/admin/pendencias", methods=["GET"])
