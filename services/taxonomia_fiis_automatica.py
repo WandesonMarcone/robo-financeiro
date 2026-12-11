@@ -18,34 +18,59 @@ VALORES_DESCONHECIDOS = {
     "", "N/D", "N/A", "NA", "-", "NAN", "NONE", "NULL", "PENDENTE DE IA",
 }
 
-# Catálogo conservador para os FIIs acompanhados pelo administrador. Ele serve
-# de último recurso quando a página pública do Fundamentus omite o ticker ou o
-# segmento. Os valores usam a taxonomia canônica do projeto e nunca substituem
-# uma classificação válida já existente na planilha.
+# Catálogo verificado dos FIIs acompanhados: (Tipo, Segmento) conferidos
+# contra a classificação oficial do fundo (mandato ANBIMA no informe/
+# regulamento) e a composição declarada à CVM, em 11/12/2026. Ele existe
+# porque nenhuma fonte gratuita estruturada entrega Papel/Tijolo direto:
+# Fundamentus/Brapi/CVM devolvem segmento de atuação ambíguo
+# ("Multicategoria" para KNSC11 papel e HGLG11 tijolo; "Logística" para
+# MXRF11 papel e XPLG11 tijolo) e o Mandato do CSV da CVM vem vazio.
+# Precedência em corrigir_taxonomia_fiis: bloqueio manual > documento
+# oficial > este catálogo > composição CVM > segmento de contingência.
+# O catálogo corrige legado divergente (ex.: Tijolo errado na planilha);
+# descritivo válido fora do catálogo continua preservado (write-once).
+CLASSIFICACOES_FII_VERIFICADAS = {
+    "ALZR11": ("Híbrido", "Misto"),
+    "BRCO11": ("Tijolo", "Logística"),
+    "BTCI11": ("Papel", "CRI"),
+    "BTLG11": ("Tijolo", "Logística"),
+    "BTRU11": ("Tijolo", "Renda Urbana"),
+    "CLIN11": ("Papel", "CRI"),
+    "CPSH11": ("Tijolo", "Shoppings"),
+    "CPTS11": ("Papel", "CRI"),
+    "CVBI11": ("Papel", "CRI"),
+    "GARE11": ("Tijolo", "Logística"),
+    "GGRC11": ("Tijolo", "Logística"),
+    "HGBS11": ("Tijolo", "Shoppings"),
+    "HGLG11": ("Tijolo", "Logística"),
+    "HGRU11": ("Tijolo", "Renda Urbana"),
+    "HSRE11": ("Híbrido", "Misto"),
+    "KNCR11": ("Papel", "CRI"),
+    "KNHF11": ("Híbrido", "Misto"),
+    "KNHY11": ("Papel", "CRI"),
+    "KNIP11": ("Papel", "CRI"),
+    "KNRI11": ("Híbrido", "Misto"),
+    "KNSC11": ("Papel", "CRI"),
+    "KNUQ11": ("Papel", "CRI"),
+    "LVBI11": ("Tijolo", "Logística"),
+    "MCCI11": ("Papel", "CRI"),
+    "MXRF11": ("Papel", "CRI"),
+    "PMLL11": ("Tijolo", "Shoppings"),
+    "RBRY11": ("Papel", "CRI"),
+    "RZTR11": ("Híbrido", "Misto"),
+    "SNEL11": ("Tijolo", "Infraestrutura"),
+    "TRXF11": ("Tijolo", "Multicategoria"),
+    "VGIR11": ("Papel", "CRI"),
+    "VILG11": ("Tijolo", "Logística"),
+    "VISC11": ("Tijolo", "Shoppings"),
+    "XPLG11": ("Tijolo", "Logística"),
+    "XPML11": ("Tijolo", "Shoppings"),
+}
+
+# Compatibilidade: segmento verificado por ticker (sem o Tipo).
 SEGMENTOS_FII_VERIFICADOS = {
-    "GGRC11": "Logística",
-    "BTLG11": "Logística",
-    "CLIN11": "CRI",
-    "RBRY11": "CRI",
-    "VGIR11": "CRI",
-    "CVBI11": "CRI",
-    "KNUQ11": "CRI",
-    "KNHF11": "CRI",
-    "MCCI11": "CRI",
-    "KNSC11": "CRI",
-    "HSRE11": "Misto",
-    "KNIP11": "CRI",
-    "KNHY11": "CRI",
-    "HGRU11": "Renda Urbana",
-    "HGLG11": "Logística",
-    "KNRI11": "Misto",
-    "SNEL11": "Infraestrutura",
-    "CPTS11": "CRI",
-    "ALZR11": "Misto",
-    "BTRU11": "Renda Urbana",
-    "KNCR11": "CRI",
-    "TRXF11": "Multicategoria",
-    "PMLL11": "Shoppings",
+    ticker: segmento
+    for ticker, (_tipo, segmento) in CLASSIFICACOES_FII_VERIFICADAS.items()
 }
 
 
@@ -67,7 +92,7 @@ def resolver_classificacao(ticker: str, tipo_atual: object, segmento_atual: obje
     bruto = str(segmento_fonte or "").strip()
     if _desconhecido(bruto):
         return None
-    tipo_fonte, segmento_fonte_canonico, _ = classificar_fii(bruto, ticker)
+    tipo_fonte, _segmento_fonte, _ = classificar_fii(bruto, ticker)
     tipo = tipo_existente if tipo_existente in MACROS_FII else tipo_fonte
     segmento = segmento_fii_canonico(bruto, tipo, ticker)
     if tipo not in MACROS_FII or _desconhecido(segmento):
@@ -191,8 +216,93 @@ def _sincronizar_catalogo_fiis(classificacoes, confirmados_por_titulo=None):
         sessao.close()
 
 
-def corrigir_taxonomia_fiis(planilha=None, segmentos=None, usar_contingencia=False) -> dict:
-    """Corrige N/D com documento oficial; Fundamentus é contingência opt-in."""
+def resolver_classificacao_verificada(ticker, tipo_atual, segmento_atual):
+    """Catálogo verificado: corrige legado divergente, preserva o igual."""
+    verificada = CLASSIFICACOES_FII_VERIFICADAS.get(str(ticker or "").upper())
+    if not verificada:
+        return None
+    if (str(tipo_atual or "").strip(), str(segmento_atual or "").strip()) == verificada:
+        return None
+    return verificada
+
+
+def _ativos_fii_por_ticker():
+    """Ticker -> (id, cnpj) dos FIIs do Neon; {} se indisponível."""
+    from sqlalchemy import text
+    from atualizador_documentos import SessionDB
+    sessao = SessionDB()
+    try:
+        linhas = sessao.execute(text("""
+            SELECT upper(ticker) AS ticker, id, cnpj FROM ativos
+            WHERE tipo = 'FII'
+        """)).mappings().all()
+        return {linha["ticker"]: (linha["id"], linha["cnpj"]) for linha in linhas}
+    except Exception:
+        sessao.rollback()
+        return {}
+    finally:
+        sessao.close()
+
+
+def _classificacoes_cvm(tickers, ativos_por_ticker, composicoes=None):
+    """Ticker -> (tipo, segmento, evidência) pela composição CVM.
+
+    Só entra quem a carteira declarada classifica sem ambiguidade
+    (services/classificacao_fii_cvm.py). CNPJ ausente/errado ou carteira
+    mista resultam em ausência — nunca em chute.
+    """
+    from services.classificacao_fii_cvm import (
+        baixar_composicoes_cvm, derivar_classificacao_composicao,
+    )
+    cnpj_por_ticker = {}
+    for ticker in tickers:
+        _id, cnpj = ativos_por_ticker.get(ticker, (None, None))
+        digitos = "".join(ch for ch in str(cnpj or "") if ch.isdigit())
+        if len(digitos) == 14:
+            cnpj_por_ticker[ticker] = digitos
+    if not cnpj_por_ticker:
+        return {}
+    if composicoes is None:
+        composicoes = baixar_composicoes_cvm(cnpj_por_ticker.values())
+    resultado = {}
+    for ticker, cnpj in cnpj_por_ticker.items():
+        linha, segmento_atuacao = composicoes.get(cnpj, (None, ""))
+        derivada = derivar_classificacao_composicao(linha, segmento_atuacao)
+        if derivada:
+            resultado[ticker] = derivada
+    return resultado
+
+
+def _evidencias_ja_registradas():
+    """(ativo_id, classe, segmento, fonte) já auditados; evita duplicar."""
+    from sqlalchemy import text
+    from atualizador_documentos import SessionDB
+    sessao = SessionDB()
+    try:
+        linhas = sessao.execute(text("""
+            SELECT ativo_id, classe, segmento, fonte
+            FROM evidencias_taxonomia_ativos
+            WHERE aplicado IS TRUE
+              AND fonte IN ('CATALOGO_FII_VERIFICADO', 'CVM_COMPOSICAO_INFORME_MENSAL')
+        """)).mappings().all()
+        return {(l["ativo_id"], l["classe"], l["segmento"], l["fonte"]) for l in linhas}
+    except Exception:
+        sessao.rollback()
+        return set()
+    finally:
+        sessao.close()
+
+
+def corrigir_taxonomia_fiis(planilha=None, segmentos=None, usar_contingencia=False,
+                            composicoes_cvm=None) -> dict:
+    """Corrige Tipo/Segmento com precedência auditável.
+
+    bloqueio manual > documento oficial > catálogo verificado >
+    composição CVM (contingência) > segmento Fundamentus (contingência,
+    só rótulo de mandato classifica). O catálogo e o documento corrigem
+    legado divergente; fora deles, valor válido existente é preservado
+    (write-once) e ausência de evidência continua N/D.
+    """
     if planilha is None:
         import config
         from modules.utils import conectar_gspread
@@ -207,16 +317,41 @@ def corrigir_taxonomia_fiis(planilha=None, segmentos=None, usar_contingencia=Fal
         bloqueados_manuais = _tickers_manualmente_bloqueados()
     except Exception:
         bloqueados_manuais = set()
+    try:
+        ativos_por_ticker = _ativos_fii_por_ticker()
+    except Exception:
+        ativos_por_ticker = {}
     if usar_contingencia and segmentos is None:
-        # A fonte ao vivo tem prioridade; o catálogo cobre somente ausências.
-        segmentos = dict(SEGMENTOS_FII_VERIFICADOS)
-        segmentos.update(segmentos_fundamentus())
+        try:
+            segmentos = segmentos_fundamentus()
+        except Exception:
+            segmentos = {}
     segmentos = segmentos or {}
     aba = planilha.worksheet("BD_FIIs")
     linhas = aba.get_all_values()
+    # Composição CVM só para quem catálogo/documento não resolvem; uma
+    # única busca do ZIP por rodada, e só na contingência.
+    classificacoes_cvm = {}
+    if usar_contingencia:
+        pendentes = []
+        for linha in linhas[1:]:
+            ticker = str(linha[0] if linha else "").strip().upper()
+            if not ticker or ticker in bloqueados_manuais:
+                continue
+            if ticker in CLASSIFICACOES_FII_VERIFICADAS:
+                continue
+            if melhor_evidencia_fii(documentos.get(ticker, [])):
+                continue
+            pendentes.append(ticker)
+        if pendentes:
+            try:
+                classificacoes_cvm = _classificacoes_cvm(
+                    pendentes, ativos_por_ticker, composicoes_cvm)
+            except Exception:
+                classificacoes_cvm = {}
     atualizacoes, resolvidos, sem_evidencia, auditoria = [], [], [], []
     classificacoes_catalogo = {}
-    confirmados_por_titulo = set()
+    confirmados = set()
     for indice, linha in enumerate(linhas[1:], start=2):
         ticker = str(linha[0] if linha else "").strip().upper()
         if not ticker:
@@ -226,7 +361,8 @@ def corrigir_taxonomia_fiis(planilha=None, segmentos=None, usar_contingencia=Fal
         tipo_atual = linha[1] if len(linha) > 1 else ""
         segmento_atual = linha[2] if len(linha) > 2 else ""
         evidencia_doc = melhor_evidencia_fii(documentos.get(ticker, []))
-        fonte, documento_id, trecho = None, None, None
+        fonte, documento_id, trecho, confianca = None, None, None, "ALTA"
+        resolucao = None
         if evidencia_doc:
             evidencia, documento = evidencia_doc
             if evidencia.fonte == "TITULO_RELATORIO_GERENCIAL" and (
@@ -237,19 +373,55 @@ def corrigir_taxonomia_fiis(planilha=None, segmentos=None, usar_contingencia=Fal
                 resolucao = resolver_classificacao(ticker, tipo_atual, segmento_atual, evidencia.segmento)
             fonte, documento_id, trecho = evidencia.fonte, documento.id, evidencia.trecho
             if evidencia.fonte == "TITULO_RELATORIO_GERENCIAL":
-                confirmados_por_titulo.add(ticker)
-        else:
+                confirmados.add(ticker)
+        if resolucao is None:
+            resolucao = resolver_classificacao_verificada(ticker, tipo_atual, segmento_atual)
+            if resolucao:
+                fonte = "CATALOGO_FII_VERIFICADO"
+                trecho = "Classificação oficial conferida em 11/12/2026 (mandato ANBIMA/composição CVM)."
+                confirmados.add(ticker)
+            elif ticker in CLASSIFICACOES_FII_VERIFICADAS:
+                # Já está igual ao catálogo: confirma segmento e evidência
+                # para a carteira, sem reescrever a planilha.
+                confirmados.add(ticker)
+                tipo_cat, segmento_cat = CLASSIFICACOES_FII_VERIFICADAS[ticker]
+                classificacoes_catalogo[ticker] = segmento_cat
+                ativo_id = ativos_por_ticker.get(ticker, (None, None))[0]
+                if ativo_id:
+                    auditoria.append({
+                        "ativo_id": ativo_id, "classe": tipo_cat,
+                        "segmento": segmento_cat,
+                        "fonte": "CATALOGO_FII_VERIFICADO",
+                        "documento_id": None,
+                        "trecho": "Classificação oficial conferida em 11/12/2026 (mandato ANBIMA/composição CVM).",
+                        "confianca": "ALTA", "aplicado": True})
+        if resolucao is None and ticker in classificacoes_cvm:
+            tipo_cvm, segmento_cvm, evidencia_cvm = classificacoes_cvm[ticker]
+            if (str(tipo_atual or "").strip(), str(segmento_atual or "").strip()) != (tipo_cvm, segmento_cvm):
+                # Composição só preenche ausência: valor válido divergente
+                # pode ser mandato que a carteira do mês não reflete
+                # (ex.: fundo de tijolo investindo via cotas).
+                if str(tipo_atual or "").strip() not in MACROS_FII or _desconhecido(segmento_atual):
+                    resolucao = tipo_cvm, segmento_cvm
+                    fonte = "CVM_COMPOSICAO_INFORME_MENSAL"
+                    trecho = (
+                        "Informe mensal CVM {referencia}: imóveis/SPE {imoveis:.0%}, "
+                        "papel {papel:.0%}, cotas de FIIs {cotas:.0%} do total investido."
+                    ).format(
+                        referencia=evidencia_cvm.get("referencia") or "s/d",
+                        imoveis=evidencia_cvm["percentuais"]["imoveis_spe"],
+                        papel=evidencia_cvm["percentuais"]["papel"],
+                        cotas=evidencia_cvm["percentuais"]["cotas_fii"],
+                    )
+                    confianca = "MEDIA"
+                    confirmados.add(ticker)
+        if resolucao is None and segmentos.get(ticker):
             resolucao = resolver_classificacao(ticker, tipo_atual, segmento_atual, segmentos.get(ticker))
             if resolucao:
-                fonte = (
-                    "FUNDAMENTUS_SEGMENTO_CONTINGENCIA"
-                    if ticker not in SEGMENTOS_FII_VERIFICADOS
-                    or segmentos.get(ticker) != SEGMENTOS_FII_VERIFICADOS.get(ticker)
-                    else "CATALOGO_FII_VERIFICADO"
-                )
+                fonte = "FUNDAMENTUS_SEGMENTO_CONTINGENCIA"
         if resolucao is None:
             if tipo_atual in MACROS_FII and not _desconhecido(segmento_atual):
-                classificacoes_catalogo[ticker] = str(segmento_atual).strip()
+                classificacoes_catalogo.setdefault(ticker, str(segmento_atual).strip())
             if _desconhecido(tipo_atual) or _desconhecido(segmento_atual):
                 sem_evidencia.append(ticker)
             continue
@@ -260,15 +432,26 @@ def corrigir_taxonomia_fiis(planilha=None, segmentos=None, usar_contingencia=Fal
             {"range": f"C{indice}", "values": [[segmento]]},
         ))
         resolvidos.append({"ticker": ticker, "tipo": tipo, "segmento": segmento, "fonte": fonte})
-        if documento_id:
-            auditoria.append({"ativo_id": next((getattr(d, "ativo_id", None) for d in documentos.get(ticker, []) if d.id == documento_id), None),
+        ativo_id = ativos_por_ticker.get(ticker, (None, None))[0]
+        if documento_id and not ativo_id:
+            ativo_id = next((getattr(d, "ativo_id", None) for d in documentos.get(ticker, []) if d.id == documento_id), None)
+        if ativo_id and fonte:
+            auditoria.append({"ativo_id": ativo_id,
                               "classe": tipo, "segmento": segmento, "fonte": fonte,
                               "documento_id": documento_id, "trecho": trecho,
-                              "confianca": "ALTA", "aplicado": True})
+                              "confianca": confianca, "aplicado": True})
     if atualizacoes:
         aba.batch_update(atualizacoes, value_input_option="USER_ENTERED")
-    catalogo_atualizado = _sincronizar_catalogo_fiis(classificacoes_catalogo, confirmados_por_titulo)
-    _registrar_evidencias([item for item in auditoria if item["ativo_id"]])
+    catalogo_atualizado = _sincronizar_catalogo_fiis(classificacoes_catalogo, confirmados)
+    try:
+        ja_registradas = _evidencias_ja_registradas()
+    except Exception:
+        ja_registradas = set()
+    _registrar_evidencias([
+        item for item in auditoria
+        if (item["ativo_id"], item["classe"], item["segmento"], item["fonte"])
+        not in ja_registradas
+    ])
     return {
         "executado_em": datetime.now().isoformat(timespec="seconds"),
         "fonte": "DOCUMENTOS_OFICIAIS_FII",

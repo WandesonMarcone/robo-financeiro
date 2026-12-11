@@ -16,29 +16,32 @@ EMOJI_MACRO_FII = {
     "Híbrido": "🧩",
 }
 
-EXCECOES_TIPO_FII = {
-    "MXRF11": "Papel",
-    "GARE11": "Tijolo",
-}
+# Segmento de atuação NÃO é mandato: um fundo de papel pode atuar em
+# "Logística" (MXRF11) e um de tijolo pode ser "Multicategoria" (HGLG11).
+# Por isso os segmentos físicos abaixo têm macro None — eles descrevem o
+# segmento, mas sozinhos não provam Papel/Tijolo. A macro só sai de rótulos
+# de mandato (CRI/TVM, cotas de FIIs, misto/multiestratégia), do catálogo
+# verificado, de documento oficial ou da composição CVM (ver
+# services/taxonomia_fiis_automatica.py). Sem evidência: N/D, nunca Tijolo.
 
 _SEGMENTOS = (
     ("CRI", "Papel", ("TITULOS", "PAPEL", "RECEBIVEL", "VALORES MOBILIARIOS", "CRI", "LCI", "CRA", "CERTIFICADOS")),
     ("Cotas de FIIs", "FOF", ("FUNDO DE FUNDOS", "FOF", "COTAS DE FUNDOS", "COTAS DE FIIS")),
     ("Misto", "Híbrido", ("HIBRIDO", "MISTO", "MULTIESTRATEGIA", "MULTI ESTRATEGIA", "MULTI-ESTRATEGIA")),
-    ("Multicategoria", "Tijolo", ("MULTICATEGORIA", "MULTI CATEGORIA")),
-    ("Logística", "Tijolo", ("LOGISTIC", "GALPAO", "INDUSTRIAL")),
-    ("Shoppings", "Tijolo", ("SHOPPING", "MALL")),
-    ("Lajes Corporativas", "Tijolo", ("LAJE", "CORPORATIV", "ESCRITORIO", "OFFICE")),
-    ("Residencial", "Tijolo", ("RESIDENCIAL", "APARTAMENTO", "VIVENDAS")),
-    ("Renda Urbana", "Tijolo", ("RENDA URBANA", "AGENCI", "BANCAR")),
-    ("Hotéis", "Tijolo", ("HOTEL", "HOTEIS", "HOSPEDAGEM")),
-    ("Educacional", "Tijolo", ("EDUCACIONAL", "ESCOLA", "UNIVERSIDADE", "FACULDADE")),
-    ("Hospitais", "Tijolo", ("HOSPITAL", "SAUDE", "CLINICA")),
-    ("Varejo", "Tijolo", ("VAREJO", "VAREJISTA", "HIGH STREET", "HIGHSTREET")),
-    ("Desenvolvimento", "Tijolo", ("DESENVOLVIMENTO", "INCORPORA", "CONSTRUCAO", "ESTOQUE")),
-    ("Fiagro", "Tijolo", ("FIAGRO",)),
-    ("Agronegócio", "Tijolo", ("AGRO", "FAZENDA", "RURAL")),
-    ("Infraestrutura", "Tijolo", ("INFRAESTRUTURA", "INFRASTRUCTURE", "INFRA", "RODOVIA", "FERROVIA", "SANEAMENTO", "TRANSMISSAO")),
+    ("Multicategoria", None, ("MULTICATEGORIA", "MULTI CATEGORIA")),
+    ("Logística", None, ("LOGISTIC", "GALPAO", "INDUSTRIAL")),
+    ("Shoppings", None, ("SHOPPING", "MALL")),
+    ("Lajes Corporativas", None, ("LAJE", "CORPORATIV", "ESCRITORIO", "OFFICE")),
+    ("Residencial", None, ("RESIDENCIAL", "APARTAMENTO", "VIVENDAS")),
+    ("Renda Urbana", None, ("RENDA URBANA", "AGENCI", "BANCAR")),
+    ("Hotéis", None, ("HOTEL", "HOTEIS", "HOSPEDAGEM")),
+    ("Educacional", None, ("EDUCACIONAL", "ESCOLA", "UNIVERSIDADE", "FACULDADE")),
+    ("Hospitais", None, ("HOSPITAL", "SAUDE", "CLINICA")),
+    ("Varejo", None, ("VAREJO", "VAREJISTA", "HIGH STREET", "HIGHSTREET")),
+    ("Desenvolvimento", None, ("DESENVOLVIMENTO", "INCORPORA", "CONSTRUCAO", "ESTOQUE")),
+    ("Fiagro", None, ("FIAGRO",)),
+    ("Agronegócio", None, ("AGRO", "FAZENDA", "RURAL")),
+    ("Infraestrutura", None, ("INFRAESTRUTURA", "INFRASTRUCTURE", "INFRA", "RODOVIA", "FERROVIA", "SANEAMENTO", "TRANSMISSAO")),
 )
 
 _SEGMENTO_PADRAO = {
@@ -88,9 +91,6 @@ def _casar_segmentos(texto):
 
 def tipo_macro_fii(texto, ticker=""):
     """Macro canonica (Tijolo/Papel/FOF/Hibrido) a partir da planilha ou do texto livre."""
-    t = str(ticker or "").strip().upper()
-    if t in EXCECOES_TIPO_FII:
-        return EXCECOES_TIPO_FII[t]
     chave = _sem_acento_upper(texto)
     for macro in MACROS_FII:
         if _sem_acento_upper(macro) == chave:
@@ -114,19 +114,16 @@ def segmento_fii_canonico(texto, tipo=None, ticker=""):
     for canonical, macro_seg in _casar_segmentos(texto):
         if macro == "Híbrido":
             return _SEGMENTO_PADRAO["Híbrido"]
-        if macro_seg == macro:
+        if macro == "N/D" or macro_seg == macro:
             return canonical
     return _SEGMENTO_PADRAO.get(macro, "N/D")
 
 
 def classificar_fii(setor, ticker=""):
     """Devolve (macro, segmento, emoji) a partir do texto livre da fonte."""
-    t = str(ticker or "").strip().upper()
     achados = _casar_segmentos(setor)
-    macros = list(dict.fromkeys(item[1] for item in achados))
-    if t in EXCECOES_TIPO_FII:
-        tipo = EXCECOES_TIPO_FII[t]
-    elif len(macros) > 1:
+    macros = list(dict.fromkeys(item[1] for item in achados if item[1]))
+    if len(macros) > 1:
         tipo = "Híbrido"
     elif macros:
         tipo = macros[0]
