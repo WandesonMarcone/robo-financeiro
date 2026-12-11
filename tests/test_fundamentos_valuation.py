@@ -313,6 +313,11 @@ class FundamentosValuationTest(unittest.TestCase):
         self.assertEqual(lpas[2024], 6.0)
 
     def test_nao_deriva_vpa_sem_confirmacao_da_classe(self):
+        # Semântica nova (VPA por empresa, confirmado pelo usuário em
+        # 2026-12-11): permitir_vpa=False continua significando "nem ticker
+        # único nem total oficial da empresa confirmado" e nenhum VPA é
+        # derivado. O que mudou é quem passa False: multi-classe COM total
+        # oficial passa "EMPRESA" (ver testes abaixo), não mais False.
         fundamentos = [{
             "periodo_fim": date(2025, 12, 31), "periodicidade": "ANUAL",
             "metrica": metrica, "valor": valor,
@@ -325,6 +330,171 @@ class FundamentosValuationTest(unittest.TestCase):
             "UNIT11", "ACAO", fundamentos, permitir_vpa=False,
         )
         self.assertNotIn("vpa", {item["indicador"] for item in indicadores})
+
+    @staticmethod
+    def _fundamentos_vpa(lucro=100_000, lpa=2.0, patrimonio=500_000,
+                         quantidade=50_000):
+        valores = {
+            "lucro_liquido": lucro, "lpa_diluido": lpa,
+            "patrimonio_liquido": patrimonio,
+            "acoes_circulacao_ex_tesouraria": quantidade,
+        }
+        return [{
+            "periodo_fim": date(2025, 12, 31), "periodicidade": "ANUAL",
+            "metrica": metrica, "valor": valor,
+        } for metrica, valor in valores.items() if valor is not None]
+
+    def test_vpa_empresa_multiclasse_mesmo_valor_e_rotulo(self):
+        # ON e PN da mesma empresa: o VPA é PL / total ex-tesouraria da
+        # empresa, idêntico nos dois tickers e rotulado como da empresa.
+        fundamentos = self._fundamentos_vpa()
+        vpas = {}
+        for ticker in ("TEST3", "TEST4"):
+            indicadores = derivar_indicadores(
+                ticker, "ACAO", fundamentos, permitir_vpa="EMPRESA",
+            )
+            vpa = next(i for i in indicadores if i["indicador"] == "vpa")
+            vpas[ticker] = vpa
+            self.assertEqual(vpa["valor"], 500_000 / 50_000)
+            self.assertEqual(
+                vpa["entradas"]["origem"], "COMPOSICAO_CAPITAL_EMPRESA",
+            )
+            self.assertEqual(vpa["entradas"]["nivel"], "EMPRESA")
+            self.assertEqual(vpa["entradas"]["acoes"], 50_000)
+        self.assertEqual(vpas["TEST3"]["valor"], vpas["TEST4"]["valor"])
+
+    def test_vpa_ticker_unico_inalterado(self):
+        # Ticker único: mesmo valor e mesmas entradas de antes da mudança
+        # (origem COMPOSICAO_CAPITAL, sem rótulo de empresa).
+        for permitir in (True, "TICKER"):
+            indicadores = derivar_indicadores(
+                "TEST3", "ACAO", self._fundamentos_vpa(),
+                permitir_vpa=permitir,
+            )
+            vpa = next(i for i in indicadores if i["indicador"] == "vpa")
+            self.assertEqual(vpa["valor"], 10.0)
+            self.assertEqual(
+                vpa["entradas"],
+                {"patrimonio_liquido": 500_000, "acoes": 50_000,
+                 "origem": "COMPOSICAO_CAPITAL"},
+            )
+
+    def test_vpa_lpa_zero_quantidade_normalizada(self):
+        # Caso SANB3/SANB4/SANB11 (e DEXP3/DEXP4): LPA 0 na DRE da CVM,
+        # lucro e PL presentes, quantidade já normalizada para unidades
+        # pelo fallback de escala. A guarda não pode bloquear pelo LPA 0:
+        # o VPA implícito (16,75) está na banda sã.
+        fundamentos = self._fundamentos_vpa(
+            lucro=12_766_035_000, lpa=0.0,
+            patrimonio=125_173_530_000, quantidade=7_471_200_000,
+        )
+        indicadores = derivar_indicadores(
+            "SANB4", "ACAO", fundamentos, permitir_vpa="EMPRESA",
+        )
+        vpa = next(i for i in indicadores if i["indicador"] == "vpa")
+        self.assertAlmostEqual(vpa["valor"], 16.7541, places=3)
+        self.assertEqual(vpa["entradas"]["nivel"], "EMPRESA")
+
+    def test_vpa_lpa_zero_escala_errada_bloqueia(self):
+        # LPA 0 mas quantidade ainda em milhares (VPA implícito 16.754,
+        # acima da banda sã de R$ 1.000): continua bloqueado, não deriva
+        # VPA 1000x maior.
+        fundamentos = self._fundamentos_vpa(
+            lucro=12_766_035_000, lpa=0.0,
+            patrimonio=125_173_530_000, quantidade=7_471_200,
+        )
+        indicadores = derivar_indicadores(
+            "SANB4", "ACAO", fundamentos, permitir_vpa="EMPRESA",
+        )
+        self.assertNotIn("vpa", {i["indicador"] for i in indicadores})
+
+    def test_vpa_escala_errada_com_lucro_lpa_bloqueia(self):
+        # Lucro/LPA presentes indicando quantidade em milhares (razão
+        # ~1000): a guarda primária continua bloqueando, mesmo com VPA
+        # implícito que cairia na banda do fallback.
+        fundamentos = self._fundamentos_vpa(
+            lucro=100_000_000, lpa=2.0,
+            patrimonio=500_000, quantidade=50,
+        )
+        indicadores = derivar_indicadores(
+            "TEST4", "ACAO", fundamentos, permitir_vpa="EMPRESA",
+        )
+        self.assertNotIn("vpa", {i["indicador"] for i in indicadores})
+
+    def test_elegibilidade_vpa_por_empresa(self):
+        from services.fundamentos_valuation import _elegibilidade_vpa
+
+        def factory(tickers, total_oficial):
+            class Resultado:
+                def mappings(self):
+                    return self
+
+                def first(self):
+                    return {"tickers": tickers,
+                            "total_oficial": total_oficial}
+
+            class Sessao:
+                def execute(self, *args, **kwargs):
+                    return Resultado()
+
+                def close(self):
+                    pass
+
+            return lambda: Sessao()
+
+        cadastro = {"classe": "ACAO", "cnpj": "00000000000191"}
+        # Multi-classe com total oficial confirmado -> VPA da empresa.
+        self.assertEqual(
+            _elegibilidade_vpa(factory(2, True), cadastro), "EMPRESA",
+        )
+        self.assertEqual(
+            _elegibilidade_vpa(factory(3, True), cadastro), "EMPRESA",
+        )
+        # Multi-classe SEM total oficial -> inelegível (limpar_vpa apaga).
+        self.assertIsNone(_elegibilidade_vpa(factory(2, False), cadastro))
+        # Ticker único -> comportamento de sempre, com ou sem total.
+        self.assertEqual(
+            _elegibilidade_vpa(factory(1, False), cadastro), "TICKER",
+        )
+        # CNPJ sem tickers no cadastro -> inelegível, como antes.
+        self.assertIsNone(_elegibilidade_vpa(factory(0, True), cadastro))
+        # Fora de ACAO, mantém a permissão anterior.
+        self.assertEqual(
+            _elegibilidade_vpa(factory(2, False), {"classe": "FII"}),
+            "TICKER",
+        )
+
+        def factory_erro():
+            raise RuntimeError("sem banco")
+
+        # Sem confirmação, não fabrica VPA (regra conservadora anterior).
+        self.assertIsNone(_elegibilidade_vpa(factory_erro, cadastro))
+
+    def test_limpar_vpa_continua_para_inelegivel(self):
+        from unittest.mock import patch
+
+        from services.fundamentos_valuation import _persistir
+
+        class Sessao:
+            def __init__(self):
+                self.comandos = []
+
+            def execute(self, comando, parametros=None):
+                self.comandos.append((str(comando), parametros))
+
+        with patch(
+            "services.fundamentos_consolidados.persistir_grupos",
+        ), patch("services.capital_emissor.persistir_observacoes"):
+            sessao = Sessao()
+            _persistir(sessao, [], [], [], limpar_vpa_tickers=("UNIT11",))
+            remocoes = [c for c, _ in sessao.comandos if "'vpa'" in c]
+            self.assertEqual(len(remocoes), 1)
+            # Elegível (ticker único ou empresa): nada é apagado.
+            sessao = Sessao()
+            _persistir(sessao, [], [], [], limpar_vpa_tickers=())
+            self.assertEqual(
+                [c for c, _ in sessao.comandos if "'vpa'" in c], [],
+            )
 
     def test_banco_bloqueia_fcff_e_preserva_fcfe(self):
         periodo = date(2025, 12, 31)
