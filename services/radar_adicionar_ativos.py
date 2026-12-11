@@ -27,6 +27,10 @@ Caminho de cadastro reutilizado (nada de novo aqui):
 
 Latências honestas (o ativo entra no universo hoje, os documentos não):
 
+* Ações: os fundamentos (LPA/VPA/lucro) são enfileirados na entrada e
+  o script do mercado amplo dispara a coleta na hora; se o disparo
+  falhar, a rodada diária de segurança do workflow de fundamentos
+  (03:10 BRT) coleta os inéditos.
 * FIIs: a varredura FNET das 08:30 da manhã seguinte já enfileira os
   documentos dele como PENDENTE (janela de 30 dias).
 * Ações: os documentos (IPE/CVM) só começam a fluir depois que o sync
@@ -187,6 +191,16 @@ def adicionar_ativos_aprovados(sessao, qualificados, referencia, *,
             # vínculo falhar, o sync semanal resolve depois.
             vincular_ticker_a_empresa(sessao, ticker, cnpj=cnpj,
                                       fonte=FONTE_VINCULO_RADAR)
+            # Ação nova ganha fundamentos sem esperar o trimestre:
+            # registra na fila agora; o disparo da coleta é do chamador
+            # (script do mercado amplo) e a rodada diária de segurança
+            # recolhe se o disparo falhar. FII não entra nesta fila.
+            if classe == "ACAO":
+                from services.fila_fundamentos_acoes import (
+                    enfileirar_fundamentos,
+                )
+                enfileirar_fundamentos(sessao, [ticker])
+                sessao.commit()
             adicionados += 1
             resultado["adicionados"].append({"ticker": ticker, "classe": classe})
     except Exception as exc:  # pragma: no cover - defesa final
