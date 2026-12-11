@@ -44,11 +44,14 @@ def sincronizar_universo(sessao, tickers):
            SET ativo=FALSE,desativado_em=COALESCE(desativado_em,NOW())
          WHERE ativo=TRUE AND NOT (ticker = ANY(:tickers))
     """),{"tickers":sorted(tickers)})
-    sessao.execute(text("""
+    resultado_insert = sessao.execute(text("""
         INSERT INTO ativos(ticker,cnpj,tipo)
         SELECT ticker,NULL,'ACAO' FROM universo_acoes_autorizadas WHERE ativo=TRUE
         ON CONFLICT(ticker) DO NOTHING
+        RETURNING ticker
     """))
+    inseridos = (resultado_insert.scalars().all()
+                 if resultado_insert is not None else [])
     # Modelo por empresa: vincula os tickers ativos que ainda não têm
     # empresa. Os que entram pela planilha chegam com CNPJ NULL; o
     # vínculo é pelo CNPJ resolvido na hora (cadastro ou irmão, Plano A)
@@ -71,6 +74,16 @@ def sincronizar_universo(sessao, tickers):
                                       fonte=FONTE_VINCULO_PLANILHA)
         except Exception:
             continue
+    # Ação nova ganha fundamentos sem esperar o trimestre: quem acabou
+    # de ser inserido em ativos entra na fila agora. O disparo da coleta
+    # é do chamador (script/workflow com credencial); sem disparo, a
+    # rodada diária de segurança coleta os inéditos. Devolve os tickers
+    # novos para o chamador decidir o disparo.
+    novos = sorted({str(t).strip().upper() for t in inseridos if t})
+    if novos:
+        from services.fila_fundamentos_acoes import enfileirar_fundamentos
+        enfileirar_fundamentos(sessao, novos)
+    return novos
 
 def ler_universo_neon(sessao):
     if not sessao.execute(text("SELECT to_regclass('public.universo_acoes_autorizadas')")).scalar():
