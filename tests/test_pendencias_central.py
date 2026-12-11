@@ -19,7 +19,9 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 
 from services.admin_api import (
+    _assunto_exibicao,
     _leituras_ia_documento,
+    _links_documento,
     _serializar_documento,
     admin_api,
 )
@@ -97,6 +99,54 @@ class PendenciasCentralTest(unittest.TestCase):
             [{"tipo": "Prospecto", "confianca": 0},
              {"tipo": "Prospecto", "confianca": 95}])
         self.assertFalse(dados["leituras_ia"]["acordo"])
+
+    def test_payload_documento_traz_links_para_analisar(self):
+        # Em revisão, sem Drive ainda: origem oficial pelo id_b3 (FNET),
+        # drive_url vazio — o cartão mostra só a origem, honestamente.
+        documento = SimpleNamespace(
+            id=7914, tipo_documento="Relatorio Gerencial",
+            data_publicacao=None, status_processamento="AGUARDANDO_REVISAO",
+            data_atualizacao=None,
+            assunto=("2026-10-31 BACKFILL_GERENCIAL_ENTREGA:2026-12-04; "
+                     "Relatório gerencial outubro de 2026, fonte oficial FNET"),
+            url_pdf="", url_origem="", id_b3="12345", ativo=None,
+            resumo_ia=None,
+        )
+        dados = _serializar_documento(documento, "HGLG11", "FII")
+        self.assertIn("downloadDocumento?id=12345",
+                      dados["links"]["origem_url"])
+        self.assertEqual(dados["links"]["origem_rotulo"],
+                         "Abrir origem B3/FNET")
+        self.assertEqual(dados["links"]["drive_url"], "")
+        # Metadado interno não aparece cru; texto humano permanece.
+        self.assertNotIn("BACKFILL", dados["assunto_exibicao"])
+        self.assertNotIn("2026-10-31", dados["assunto_exibicao"])
+        self.assertIn("Relatório gerencial outubro de 2026",
+                      dados["assunto_exibicao"])
+
+    def test_links_origem_e_drive_sao_distintos(self):
+        documento = SimpleNamespace(
+            url_pdf="https://drive.google.com/file/d/abc/view",
+            url_origem="https://www.rad.cvm.gov.br/ENET/frmDownloadDocumento.aspx?x=1",
+            id_b3="999",
+        )
+        links = _links_documento(documento)
+        self.assertEqual(links["drive_url"],
+                         "https://drive.google.com/file/d/abc/view")
+        self.assertIn("rad.cvm.gov.br", links["origem_url"])
+        self.assertEqual(links["origem_rotulo"], "Abrir origem CVM")
+
+    def test_links_rejeita_esquema_estranho_e_assunto_so_codigo_some(self):
+        documento = SimpleNamespace(
+            url_pdf="javascript:alert(1)", url_origem="", id_b3=None)
+        links = _links_documento(documento)
+        self.assertEqual(links["origem_url"], "")
+        self.assertEqual(links["drive_url"], "")
+        self.assertEqual(
+            _assunto_exibicao(
+                "2026-10-31 BACKFILL_GERENCIAL_ENTREGA:2026-12-04"), "")
+        self.assertEqual(_assunto_exibicao(""), "")
+        self.assertEqual(_assunto_exibicao(None), "")
 
     # -- responder_classificacao_fii -----------------------------------
     def _responder(self, payload):
