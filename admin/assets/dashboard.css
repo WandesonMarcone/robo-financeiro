@@ -180,3 +180,11 @@ main{min-width:0}
 .precisa-actions{display:flex;flex-wrap:wrap;gap:4px;margin-top:8px}
 @media(max-width:1100px){.precisa-grid{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:768px){.precisa-actions .document-link{min-height:44px;flex:1}}
+.precisa-ticker{font-size:14px}
+.precisa-tipo{display:flex;flex-wrap:wrap;align-items:center;gap:6px 9px;margin:7px 0 2px}
+.precisa-tipo span{font:10px 'DM Mono',monospace;letter-spacing:1.2px;text-transform:uppercase;color:var(--muted)}
+.precisa-tipo strong{font-size:15px;line-height:1.3;color:#ffe3a6;background:#2b2518;border:1px solid #b99040;border-radius:7px;padding:4px 10px;overflow-wrap:anywhere}
+.precisa-ia{display:grid;gap:3px;margin-top:8px;font-size:12px;color:var(--muted)}
+.precisa-ia strong{color:var(--ink)}
+.precisa-divergencia{color:#e9bd64;font-weight:700}
+@media(max-width:768px){.precisa-tipo strong{font-size:16px;padding:6px 12px}}

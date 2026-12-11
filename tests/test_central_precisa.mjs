@@ -79,3 +79,22 @@ test('cache do PWA subiu e CSS do bloco existe', () => {
   assert.ok(css.includes('.precisa-grid'));
   assert.ok(css.includes('.precisa-card'));
 });
+
+test('tipo do documento visível e rotulado no cartão', () => {
+  // Rótulo explícito + tipo em destaque, em linha própria (não inline
+  // sem rótulo ao lado do ticker, que o usuário não identificava).
+  assert.ok(js.includes('<p class="precisa-tipo"><span>Tipo oficial</span>'),
+    'rótulo Tipo oficial ausente');
+  assert.ok(js.includes("esc(d.tipo||'Não classificado')"),
+    'tipo oficial não renderizado com fallback');
+  assert.ok(css.includes('.precisa-tipo strong'),
+    'destaque visual do tipo ausente');
+  // Leituras da IA rotuladas e divergência do oficial explícita.
+  assert.ok(js.includes('ª leitura da IA: <strong>'),
+    'leituras da IA sem rótulo/destaque');
+  assert.ok(js.includes('A IA leu um tipo diferente do oficial'),
+    'aviso de divergência ausente');
+  assert.ok(js.includes('não opinou'),
+    'confiança 0 deve ser explicada como não opinou');
+  assert.ok(css.includes('.precisa-divergencia'));
+});

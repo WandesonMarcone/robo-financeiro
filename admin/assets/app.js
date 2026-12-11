@@ -280,8 +280,14 @@ let storagePolling=false;async function loadStorage(force=false){if(!state.api||
 function renderMainMarket(data){const wanted=['SELIC_META','SELIC_EFETIVA','CDI','USD_BRL_PTAX'];const labels={SELIC_META:'Meta Selic',SELIC_EFETIVA:'Selic efetiva diária',CDI:'CDI diário',USD_BRL_PTAX:'Dólar PTAX'};const macros=(data.series||[]).filter(s=>wanted.includes(s.codigo)).map(s=>`<article><small>${labels[s.codigo]||esc(s.nome)}</small><strong>${marketNumber(s.valor,s.codigo)}</strong><p>Referência: ${formatDate(s.referencia_em)} · ${esc(s.fonte||'')}</p></article>`);const indices=(data.indices||[]).map(i=>{const variacao=i.variacao_percentual===null||i.variacao_percentual===undefined?'Variação não informada':`${Number(i.variacao_percentual)>=0?'+':''}${Number(i.variacao_percentual).toFixed(2)}%`;return `<article><small>${esc(i.indice)} · fechamento</small><strong>${Number(i.fechamento||0).toLocaleString('pt-BR',{maximumFractionDigits:2})}</strong><p class="${Number(i.variacao_percentual)>=0?'ok':'error'}">${variacao} · pregão ${formatDate(i.data_pregao)}</p></article>`});$('#main-market').innerHTML=[...indices,...macros].join('')||'<p class="empty">Ainda não há referências de mercado disponíveis.</p>'}
 function precisaLeiturasIa(doc){
   const dados=doc.leituras_ia;if(!dados||!(dados.leituras||[]).length)return '';
-  const leituras=dados.leituras.map((l,i)=>`${i+1}ª leitura: ${esc(l.tipo)}${l.confianca===null||l.confianca===undefined?'':` (${esc(l.confianca)}%)`}`).join(' · ');
-  return `<small>IA ${dados.acordo?'concordou':'discordou ou ficou incerta'} — ${leituras}</small>`;
+  const oficial=String(doc.tipo||'').trim().toLowerCase();
+  const divergente=dados.leituras.some(l=>Number(l.confianca)>0&&String(l.tipo||'').trim().toLowerCase()!==oficial);
+  const leituras=dados.leituras.map((l,i)=>{
+    const conf=l.confianca===null||l.confianca===undefined?'':Number(l.confianca)===0?' (0% — não opinou)':` (${esc(l.confianca)}%)`;
+    return `<span>${i+1}ª leitura da IA: <strong>${esc(l.tipo)}</strong>${conf}</span>`;
+  }).join('');
+  const aviso=divergente?'<span class="precisa-divergencia">⚠ A IA leu um tipo diferente do oficial — confira antes de decidir.</span>':'';
+  return `<div class="precisa-ia">${aviso}${leituras}</div>`;
 }
 function precisaContextoClassificacao(item){
   const c=item.contexto||{};const partes=[];
@@ -322,7 +328,7 @@ function renderPendencias(data){
   box.innerHTML=`
   <div class="precisa-grid">
     <article class="precisa-card"><h4>Documentos em revisão <span>${documentos.length}</span></h4>${erroFila('documentos')}${documentos.map(d=>`
-      <div class="precisa-item"><div><b>${esc(d.ticker)}</b> <strong>${esc(d.tipo)}</strong><small>${formatDate(d.data_publicacao)}${d.assunto?` · ${esc(d.assunto)}`:''}</small>${precisaLeiturasIa(d)}</div>
+      <div class="precisa-item"><div><b class="precisa-ticker">${esc(d.ticker)}</b><p class="precisa-tipo"><span>Tipo oficial</span><strong>${esc(d.tipo||'Não classificado')}</strong></p><small>${formatDate(d.data_publicacao)}${d.assunto?` · ${esc(d.assunto)}`:''}</small>${precisaLeiturasIa(d)}</div>
       <div class="precisa-actions"><button class="document-link" data-edit-document="${d.id}" data-current-type="${esc(d.tipo)}" data-asset-type="${esc(d.asset_type)}" data-ticker="${esc(d.ticker)}">Classificar</button><button class="document-link" data-process-document="${d.id}">Salvar no Drive</button></div></div>`).join('')||'<p class="empty">Nenhum documento aguardando revisão.</p>'}</article>
     <article class="precisa-card"><h4>Classificação de FII <span>${classificacoes.length}</span></h4>${erroFila('classificacoes')}${classificacoes.map(item=>`
       <div class="precisa-item"><div><b>${esc(item.ticker)}</b>${precisaContextoClassificacao(item)}</div>
