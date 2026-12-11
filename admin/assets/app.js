@@ -339,33 +339,45 @@ function renderPendencias(data){
   if(!box||!count)return;
   const documentos=data.documentos||[],classificacoes=data.classificacoes||[],cadastros=data.cadastros||[],erros=data.erros||{};
   const total=data.total??(documentos.length+classificacoes.length+cadastros.length);
-  panel?.classList.toggle('precisa-vazio',total===0);
-  if(total===0&&!Object.keys(erros).length){
+  // Lógica do dono: fila sem pendência não aparece. Só renderiza o
+  // cartão de quem tem item — ou erro, que nunca se esconde como zero.
+  const filas=[
+    {nome:'documentos',titulo:'Documentos em revisão',itens:documentos},
+    {nome:'classificacoes',titulo:'Classificação de FII',itens:classificacoes},
+    {nome:'cadastros',titulo:'Cadastros aguardando',itens:cadastros},
+  ].filter(fila=>fila.itens.length>0||erros[fila.nome]);
+  panel?.classList.toggle('precisa-vazio',filas.length===0);
+  if(panel)panel.dataset.filas=String(filas.length);
+  if(filas.length===0){
     count.textContent='Nada pendente';count.className='status ok';
-    box.innerHTML='<p class="empty">Nada esperando você. Documentos, classificações e cadastros estão em dia.</p>';
+    box.innerHTML='<p class="precisa-nada">✓ Nada esperando você</p>';
     return;
   }
-  count.textContent=total===1?'1 decisão':`${total} decisões`;
-  count.className='status '+(total?'pending':'neutral');
+  count.textContent=total===1?'1 decisão':total?`${total} decisões`:'Erro ao consultar';
+  count.className='status '+(total?'pending':'error');
   const erroFila=nome=>erros[nome]?`<p class="empty">⚠ ${esc(erros[nome])}</p>`:'';
   const opcoes=[['papel','Papel'],['tijolo','Tijolo'],['hibrido','Híbrido'],['fof','FOF']];
-  box.innerHTML=`
-  <div class="precisa-grid">
-    <article class="precisa-card"><h4>Documentos em revisão <span>${documentos.length}</span></h4>${erroFila('documentos')}${documentos.map(d=>{const assunto=precisaAssuntoHumano(d);return `
+  const itemDocumento=d=>{const assunto=precisaAssuntoHumano(d);return `
       <div class="precisa-item precisa-doc"><div class="precisa-doc-top"><b class="precisa-ticker">${esc(d.ticker)}</b>${d.data_publicacao?`<span class="precisa-data">Referência ${formatDate(d.data_publicacao)}</span>`:''}</div><p class="precisa-tipo"><span>Tipo oficial</span><strong>${esc(d.tipo||'Não classificado')}</strong></p>${assunto?`<p class="precisa-assunto">${esc(assunto)}</p>`:''}${precisaLeiturasIa(d)}${precisaLinksDocumento(d)}
-      <div class="precisa-actions"><button class="document-link" data-edit-document="${d.id}" data-current-type="${esc(d.tipo)}" data-asset-type="${esc(d.asset_type)}" data-ticker="${esc(d.ticker)}">Classificar</button><button class="document-link" data-process-document="${d.id}">Salvar no Drive</button></div></div>`}).join('')||'<p class="empty">Nenhum documento aguardando revisão.</p>'}</article>
-    <article class="precisa-card"><h4>Classificação de FII <span>${classificacoes.length}</span></h4>${erroFila('classificacoes')}${classificacoes.map(item=>`
+      <div class="precisa-actions"><button class="document-link" data-edit-document="${d.id}" data-current-type="${esc(d.tipo)}" data-asset-type="${esc(d.asset_type)}" data-ticker="${esc(d.ticker)}">Classificar</button><button class="document-link" data-process-document="${d.id}">Salvar no Drive</button></div></div>`};
+  const itemClassificacao=item=>`
       <div class="precisa-item"><div><b class="precisa-ticker">${esc(item.ticker)}</b>${precisaContextoClassificacao(item)}</div>
-      <div class="precisa-actions">${opcoes.map(([codigo,rotulo])=>`<button class="document-link" data-precisa-classificacao="${item.id}" data-opcao="${codigo}" data-ticker="${esc(item.ticker)}" data-rotulo="${rotulo}">${rotulo}</button>`).join('')}</div></div>`).join('')||'<p class="empty">Nenhum FII aguardando classificação.</p>'}</article>
-    <article class="precisa-card"><h4>Cadastros aguardando <span>${cadastros.length}</span></h4>${erroFila('cadastros')}${cadastros.map(c=>`
+      <div class="precisa-actions">${opcoes.map(([codigo,rotulo])=>`<button class="document-link" data-precisa-classificacao="${item.id}" data-opcao="${codigo}" data-ticker="${esc(item.ticker)}" data-rotulo="${rotulo}">${rotulo}</button>`).join('')}</div></div>`;
+  const itemCadastro=c=>`
       <div class="precisa-item"><div><b class="precisa-ticker">${esc(c.name)}</b><small>${esc(c.email||'sem e-mail')}${c.created_at?` · ${formatDateTime(c.created_at)}`:''}</small>${precisaFavoritos(c)}</div>
-      <div class="precisa-actions"><button class="document-link" data-precisa-cadastro="${c.id}" data-decisao="aprovar_cadastro" data-nome="${esc(c.name)}">Aprovar</button><button class="document-link" data-precisa-cadastro="${c.id}" data-decisao="rejeitar_cadastro" data-nome="${esc(c.name)}">Recusar</button></div></div>`).join('')||'<p class="empty">Nenhum cadastro aguardando aprovação.</p>'}</article>
+      <div class="precisa-actions"><button class="document-link" data-precisa-cadastro="${c.id}" data-decisao="aprovar_cadastro" data-nome="${esc(c.name)}">Aprovar</button><button class="document-link" data-precisa-cadastro="${c.id}" data-decisao="rejeitar_cadastro" data-nome="${esc(c.name)}">Recusar</button></div></div>`;
+  const renderItem={documentos:itemDocumento,classificacoes:itemClassificacao,cadastros:itemCadastro};
+  const cartoes=filas.map(fila=>`
+    <article class="precisa-card precisa-card-${fila.nome}"><h4>${fila.titulo} <span>${fila.itens.length}</span></h4>${erroFila(fila.nome)}${fila.itens.length?`<div class="precisa-itens">${fila.itens.map(renderItem[fila.nome]).join('')}</div>`:''}</article>`).join('');
+  box.innerHTML=`
+  <div class="precisa-grid precisa-grid-${filas.length}">${cartoes}
   </div>`;
 }
 async function loadPendencias(){
   const box=$('#precisa-list'),count=$('#precisa-count');
   if(!box||!count)return;
   if(!state.api||!state.token){
+    $('#precisa-de-voce')?.classList.remove('precisa-vazio');
     count.textContent='Sem conexão';count.className='status neutral';
     box.innerHTML='<p class="empty">Conecte a API para ver documentos em revisão, classificações de FII e cadastros aguardando sua decisão.</p>';
     return;
@@ -373,6 +385,7 @@ async function loadPendencias(){
   try{
     renderPendencias(await api('/api/admin/pendencias'));
   }catch(e){
+    $('#precisa-de-voce')?.classList.remove('precisa-vazio');
     count.textContent='Indisponível';count.className='status error';
     box.innerHTML=`<p class="empty">⚠ Não foi possível consultar as pendências agora: ${esc(e.message)}</p>`;
   }

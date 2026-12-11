@@ -74,7 +74,7 @@ test('depois de decidir, a lista recarrega', () => {
 });
 
 test('cache do PWA subiu e CSS do bloco existe', () => {
-  assert.ok(sw.includes('estrategia-fardada-central-v9'),
+  assert.ok(sw.includes('estrategia-fardada-central-v10'),
     'cache não foi bumpado');
   assert.ok(css.includes('.precisa-grid'));
   assert.ok(css.includes('.precisa-card'));
@@ -145,6 +145,99 @@ test('cartão de documento tem links para analisar e assunto humano', () => {
   assert.ok(!js.includes("esc(d.assunto)}"), 'assunto cru ainda renderizado');
   for (const classe of ['.precisa-doc-top', '.precisa-assunto',
                         '.precisa-links', '.precisa-link']) {
+    assert.ok(css.includes(classe), `CSS ${classe} ausente`);
+  }
+});
+
+test('fila vazia não aparece: só quem tem pendência (ou erro) renderiza', () => {
+  // Executa o renderPendencias real com DOM mínimo.
+  const trecho = js.slice(js.indexOf('function precisaLeiturasIa'),
+                          js.indexOf('async function loadPendencias'));
+  const esc = v => String(v ?? '').replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;').replaceAll('"', '&quot;');
+  const montar = () => {
+    const classes = new Set();
+    const panel = { dataset: {}, classList: {
+      toggle: (nome, ligar) => ligar ? classes.add(nome) : classes.delete(nome),
+      remove: nome => classes.delete(nome), contains: nome => classes.has(nome) } };
+    const box = { innerHTML: '' }, count = { textContent: '', className: '' };
+    const $ = sel => ({ '#precisa-list': box, '#precisa-count': count,
+                         '#precisa-de-voce': panel })[sel];
+    const { renderPendencias } = new Function('$', 'esc', 'formatDate', 'formatDateTime',
+      trecho + ';return {renderPendencias};')($, esc, v => String(v), v => String(v));
+    return { renderPendencias, box, count, panel };
+  };
+  const doc = id => ({ id, ticker: 'HGLG11', tipo: 'Relatorio Gerencial',
+    asset_type: 'FII', data_publicacao: '2026-10-31',
+    assunto_exibicao: 'Relatório gerencial outubro de 2026, fonte oficial FNET',
+    leituras_ia: { leituras: [{ tipo: 'Relatorio Gerencial', confianca: 92 }] },
+    links: { origem_url: '', origem_rotulo: '',
+             drive_url: 'https://drive.google.com/file/d/abc/view' } });
+
+  // Caso do print: 2 documentos, classificação e cadastros zerados.
+  let cenario = montar();
+  cenario.renderPendencias({ documentos: [doc(1), doc(2)],
+    classificacoes: [], cadastros: [], erros: {}, total: 2 });
+  assert.ok(cenario.box.innerHTML.includes('Documentos em revisão'));
+  assert.ok(!cenario.box.innerHTML.includes('Classificação de FII'),
+    'fila zerada de classificação apareceu');
+  assert.ok(!cenario.box.innerHTML.includes('Cadastros aguardando'),
+    'fila zerada de cadastros apareceu');
+  assert.ok(!cenario.box.innerHTML.includes('Nenhum'),
+    'texto de fila vazia não deve existir');
+  assert.ok(cenario.box.innerHTML.includes('precisa-grid-1'),
+    'fila única deve usar grade de 1 coluna (itens lado a lado)');
+  assert.equal(cenario.panel.dataset.filas, '1');
+  assert.equal(cenario.count.textContent, '2 decisões');
+  // Nada do cartão se perdeu no enxugamento.
+  for (const trechoEsperado of ['Tipo oficial', 'Relatorio Gerencial',
+      'Referência 2026-10-31', 'Relatório gerencial outubro de 2026',
+      '1ª leitura da IA', 'Abrir no Drive', 'data-edit-document="1"',
+      'data-process-document="1">Salvar no Drive']) {
+    assert.ok(cenario.box.innerHTML.includes(trechoEsperado),
+      `cartão perdeu: ${trechoEsperado}`);
+  }
+
+  // Tudo zerado: uma linha discreta, sem grade nem cartão.
+  cenario = montar();
+  cenario.renderPendencias({ documentos: [], classificacoes: [],
+    cadastros: [], erros: {}, total: 0 });
+  assert.ok(cenario.box.innerHTML.includes('Nada esperando você'));
+  assert.ok(!cenario.box.innerHTML.includes('precisa-grid'));
+  assert.ok(!cenario.box.innerHTML.includes('precisa-card'));
+  assert.ok(cenario.panel.classList.contains('precisa-vazio'));
+  assert.equal(cenario.count.textContent, 'Nada pendente');
+
+  // Quando tiver, aparece: classificação sozinha e as três juntas.
+  cenario = montar();
+  cenario.renderPendencias({ documentos: [], cadastros: [], erros: {}, total: 1,
+    classificacoes: [{ id: 7, ticker: 'RZTR11', contexto: {} }] });
+  assert.ok(cenario.box.innerHTML.includes('Classificação de FII'));
+  assert.ok(cenario.box.innerHTML.includes('data-precisa-classificacao="7"'));
+  assert.ok(!cenario.box.innerHTML.includes('Documentos em revisão'));
+
+  cenario = montar();
+  cenario.renderPendencias({ documentos: [doc(1)], erros: {}, total: 3,
+    classificacoes: [{ id: 7, ticker: 'RZTR11', contexto: {} }],
+    cadastros: [{ id: 3, name: 'Maria', email: 'maria@exemplo.com', favorites: {} }] });
+  assert.ok(cenario.box.innerHTML.includes('precisa-grid-3'));
+  for (const titulo of ['Documentos em revisão', 'Classificação de FII',
+                        'Cadastros aguardando']) {
+    assert.ok(cenario.box.innerHTML.includes(titulo), `${titulo} sumiu`);
+  }
+
+  // Erro numa fila zerada continua visível — erro não é zero.
+  cenario = montar();
+  cenario.renderPendencias({ documentos: [], classificacoes: [], cadastros: [],
+    erros: { classificacoes: 'Falha ao consultar classificações.' }, total: 0 });
+  assert.ok(cenario.box.innerHTML.includes('Classificação de FII'));
+  assert.ok(cenario.box.innerHTML.includes('Falha ao consultar classificações.'));
+  assert.ok(!cenario.box.innerHTML.includes('Nada esperando você'));
+  assert.ok(!cenario.box.innerHTML.includes('Documentos em revisão'));
+
+  // CSS da grade proporcional e da linha única existe.
+  for (const classe of ['.precisa-grid-1', '.precisa-grid-2', '.precisa-grid-3',
+                        '.precisa-nada', '.precisa.precisa-vazio .panel-title']) {
     assert.ok(css.includes(classe), `CSS ${classe} ausente`);
   }
 });
