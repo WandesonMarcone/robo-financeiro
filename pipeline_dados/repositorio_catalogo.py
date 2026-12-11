@@ -663,6 +663,7 @@ class RepositorioCatalogo:
                 return None
 
             ativo = session.query(Ativo).filter(Ativo.ticker == chave).first()
+            criado_agora = False
             if ativo is None:
                 if not criar_ativo:
                     return None
@@ -693,10 +694,12 @@ class RepositorioCatalogo:
                     tipo=tipo_enum,
                 )
                 session.add(ativo)
+                criado_agora = True
                 try:
                     session.flush()
                 except IntegrityError:
                     session.rollback()
+                    criado_agora = False
                     ativo = (
                         session.query(Ativo)
                         .filter(Ativo.ticker == chave)
@@ -753,6 +756,20 @@ class RepositorioCatalogo:
                         f"{vinculo.empresa_id}; vinculo com {empresa_id} "
                         "recusado."
                     )
+            if criado_agora and ativo.tipo == TipoAtivo.ACAO:
+                # Ação nova ganha fundamentos sem esperar o trimestre:
+                # entra na fila agora. Este caminho (catálogo CVM/IA) não
+                # tem credencial de dispatch garantida, então a coleta
+                # sai na rodada diária de segurança do workflow de
+                # fundamentos — ou antes, se outro caminho disparar.
+                try:
+                    from services.fila_fundamentos_acoes import (
+                        enfileirar_fundamentos,
+                    )
+                    enfileirar_fundamentos(session, [chave])
+                    session.commit()
+                except Exception:
+                    session.rollback()
             return ativo.id
         finally:
             session.close()
