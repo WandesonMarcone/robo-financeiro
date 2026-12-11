@@ -885,16 +885,23 @@ def _pendencias_para_painel() -> dict:
 def _cobertura_documental() -> dict:
     """Resumo factual da base documental gravada no Neon."""
     from atualizador_documentos import SessionDB
-    from pipeline_dados.banco_dados import Ativo, DocumentosQualitativos
+    from pipeline_dados.banco_dados import DocumentosQualitativos
     from sqlalchemy import func
 
     session = SessionDB()
     try:
-        por_ativo = session.query(
-            Ativo.id, func.count(DocumentosQualitativos.id).label("total")
-        ).outerjoin(
-            DocumentosQualitativos, DocumentosQualitativos.ativo_id == Ativo.id
-        ).group_by(Ativo.id).all()
+        # Modelo por empresa (migração 0039): o documento pertence à
+        # empresa e todos os tickers dela o veem (ON/PN/unit). Contar só
+        # por ativo_id subcontava os irmãos — em 11/12/2026, 32 ações
+        # diretas contra 41 via empresa. O braço por ativo_id cobre
+        # linhas legadas sem empresa_id.
+        from sqlalchemy import text as _text
+        por_ativo = session.execute(_text(
+            "SELECT a.id, COUNT(DISTINCT d.id) AS total FROM ativos a "
+            "LEFT JOIN empresa_ativos ea ON ea.ativo_id=a.id "
+            "LEFT JOIN documentos_qualitativos d "
+            "ON d.ativo_id=a.id OR d.empresa_id=ea.empresa_id "
+            "GROUP BY a.id")).all()
         por_status = dict(session.query(
             DocumentosQualitativos.status_processamento,
             func.count(DocumentosQualitativos.id),
@@ -950,13 +957,22 @@ def _cobertura_conjunto() -> dict:
 
         # (id, rótulo, classes, SQL dos cobertos) — SQL devolve tickers.
         fontes = [
+            # Documento é da empresa (migração 0039): ON/PN/unit da
+            # mesma empresa compartilham o documento; contar só o
+            # ticker representante (ativo_id) subcontava os irmãos
+            # (32 em vez de 41 ações em 11/12/2026). O OR por ativo_id
+            # cobre linhas legadas sem empresa_id.
             ("documentos_drive", "Documentos salvos no Drive", ("ACAO",),
-             "SELECT DISTINCT a.ticker FROM ativos a JOIN "
-             "documentos_qualitativos d ON d.ativo_id=a.id WHERE "
+             "SELECT DISTINCT a.ticker FROM ativos a "
+             "LEFT JOIN empresa_ativos ea ON ea.ativo_id=a.id "
+             "JOIN documentos_qualitativos d "
+             "ON d.ativo_id=a.id OR d.empresa_id=ea.empresa_id WHERE "
              "d.status_processamento='SALVO_DRIVE'"),
             ("gerencial_drive", "Relatório gerencial no Drive", ("FII",),
-             "SELECT DISTINCT a.ticker FROM ativos a JOIN "
-             "documentos_qualitativos d ON d.ativo_id=a.id WHERE "
+             "SELECT DISTINCT a.ticker FROM ativos a "
+             "LEFT JOIN empresa_ativos ea ON ea.ativo_id=a.id "
+             "JOIN documentos_qualitativos d "
+             "ON d.ativo_id=a.id OR d.empresa_id=ea.empresa_id WHERE "
              "d.status_processamento='SALVO_DRIVE' AND "
              "d.tipo_documento ILIKE '%gerencial%'"),
             ("lpa", "LPA (valuation)", ("ACAO",),
