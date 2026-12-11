@@ -80,5 +80,5 @@ test('nenhum painel sumiu e cache do PWA subiu', () => {
                     'assets-list', 'metrics']) {
     assert.ok(html.includes(`id="${id}"`), `painel ${id} sumiu`);
   }
-  assert.ok(sw.includes('estrategia-fardada-central-v8'), 'cache nao foi bumpado');
+  assert.ok(sw.includes('estrategia-fardada-central-v9'), 'cache nao foi bumpado');
 });
