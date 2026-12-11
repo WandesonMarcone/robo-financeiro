@@ -1,6 +1,7 @@
-// Teste de regressao da Central de Controle (admin/): as abas
-// "Oportunidades" e "Usuarios e favoritos" devem carregar os dados ao
-// abrir, sem depender do botao "Atualizar".
+// Teste de regressao da Central de Controle (admin/): as 6 secoes da
+// fase 1 da reorganizacao (Inicio, Documentos, Ativos e cobertura,
+// Alertas, Historico, Configuracoes) devem carregar os dados ao abrir,
+// sem depender do botao "Atualizar".
 //
 // Causa raiz (auditoria 08/12/2026, area 2, ALTO): openView() em
 // admin/assets/app.js nao carregava essas duas abas, e o ouvinte de
@@ -13,8 +14,8 @@
 //
 // O teste carrega os dois scripts reais num contexto vm com um DOM
 // falso minimo, substitui os carregadores por espiões e verifica:
-//  1. openView('oportunidades') chama loadStockOpportunities();
-//  2. openView('usuarios') chama loadUsersPanel();
+//  1. openView('alertas') chama alertas, limites e oportunidades;
+//  2. openView('configuracoes') chama usuarios, mercado e fontes;
 //  3. um clique real na navegacao (.nav) chega a openView() pelo
 //     ouvinte de captura e dispara o carregamento da aba;
 //  4. controle: openView('documentos') continua chamando
@@ -116,8 +117,8 @@ function loadCentral() {
 
   const calls = [];
   const spy = (name) => (...args) => { calls.push(name); return undefined; };
-  for (const name of ['loadStockOpportunities', 'loadUsersPanel', 'loadDocuments',
-    'loadAssets', 'loadHistory', 'loadAlerts', 'loadMarket', 'loadInstruments',
+  for (const name of ['refresh', 'loadStockOpportunities', 'loadUsersPanel', 'loadDocuments',
+    'loadAssets', 'loadCoverage', 'loadHistory', 'loadAlerts', 'loadMarket',
     'loadSources', 'loadStorage', 'loadMarketAlerts', 'loadDocumentRules']) {
     sandbox[name] = spy(name);
   }
@@ -141,54 +142,127 @@ function clickNav(documentListeners, viewName) {
   return event;
 }
 
-test('openView("oportunidades") carrega as oportunidades', () => {
+test('openView("inicio") recarrega o panorama', () => {
   const { sandbox, calls } = loadCentral();
-  sandbox.openView('oportunidades');
-  assert.ok(calls.includes('loadStockOpportunities'),
-    `esperava loadStockOpportunities, chamadas: ${calls.join(', ')}`);
+  sandbox.openView('inicio');
+  assert.ok(calls.includes('refresh'), `chamadas: ${calls.join(', ')}`);
 });
 
-test('openView("usuarios") carrega o painel de usuarios', () => {
+test('openView("documentos") carrega documentos e regras (O que coletar)', () => {
   const { sandbox, calls } = loadCentral();
-  sandbox.openView('usuarios');
-  assert.ok(calls.includes('loadUsersPanel'),
-    `esperava loadUsersPanel, chamadas: ${calls.join(', ')}`);
+  sandbox.openView('documentos');
+  assert.ok(calls.includes('loadDocuments'), `chamadas: ${calls.join(', ')}`);
+  assert.ok(calls.includes('loadDocumentRules'), `chamadas: ${calls.join(', ')}`);
 });
 
-test('clique na navegacao "Oportunidades" carrega via ouvinte de captura', () => {
+test('openView("ativos") carrega ativos e cobertura', () => {
+  const { sandbox, calls } = loadCentral();
+  sandbox.openView('ativos');
+  assert.ok(calls.includes('loadAssets'), `chamadas: ${calls.join(', ')}`);
+  assert.ok(calls.includes('loadCoverage'), `chamadas: ${calls.join(', ')}`);
+});
+
+test('openView("alertas") carrega eventos, limites e oportunidades', () => {
+  const { sandbox, calls } = loadCentral();
+  sandbox.openView('alertas');
+  for (const name of ['loadAlerts', 'loadMarketAlerts', 'loadStockOpportunities']) {
+    assert.ok(calls.includes(name), `esperava ${name}, chamadas: ${calls.join(', ')}`);
+  }
+});
+
+test('openView("historico") carrega historico', () => {
+  const { sandbox, calls } = loadCentral();
+  sandbox.openView('historico');
+  assert.ok(calls.includes('loadHistory'), `chamadas: ${calls.join(', ')}`);
+});
+
+test('openView("configuracoes") carrega usuarios, mercado e fontes', () => {
+  const { sandbox, calls } = loadCentral();
+  sandbox.openView('configuracoes');
+  for (const name of ['loadUsersPanel', 'loadMarket', 'loadSources']) {
+    assert.ok(calls.includes(name), `esperava ${name}, chamadas: ${calls.join(', ')}`);
+  }
+});
+
+test('clique na navegacao "Alertas" carrega via ouvinte de captura', () => {
   const { calls, documentListeners } = loadCentral();
-  clickNav(documentListeners, 'oportunidades');
+  clickNav(documentListeners, 'alertas');
   assert.ok(calls.includes('loadStockOpportunities'),
     `esperava loadStockOpportunities apos o clique, chamadas: ${calls.join(', ')}`);
 });
 
-test('clique na navegacao "Usuarios e favoritos" carrega via ouvinte de captura', () => {
+test('clique na navegacao "Documentos" carrega regras via captura', () => {
   const { calls, documentListeners } = loadCentral();
-  clickNav(documentListeners, 'usuarios');
-  assert.ok(calls.includes('loadUsersPanel'),
-    `esperava loadUsersPanel apos o clique, chamadas: ${calls.join(', ')}`);
-});
-
-test('controle: openView("documentos") continua carregando documentos', () => {
-  const { sandbox, calls } = loadCentral();
-  sandbox.openView('documentos');
-  assert.ok(calls.includes('loadDocuments'),
-    `esperava loadDocuments, chamadas: ${calls.join(', ')}`);
+  clickNav(documentListeners, 'documentos');
+  assert.ok(calls.includes('loadDocumentRules'),
+    `esperava loadDocumentRules apos o clique, chamadas: ${calls.join(', ')}`);
 });
 
 // Item 40 (auditoria 08/12): tres telas de configuracao eram apagadas
 // pelo JavaScript na inicializacao. A PR #168 restaurou "Tipos e janela
 // por classe" e removeu os paineis globais duplicados ("Janela de
 // documentos" e "Filtro de coleta"). Estes testes travam o estado:
-// painel por classe presente e carregando ao abrir "Conexao e regras",
+// painel por classe presente em Documentos (fase 1),
 // nenhum codigo removendo paineis e nenhum HTML morto dos globais.
-test('openView("config") carrega alertas e regras documentais por classe', () => {
-  const { sandbox, calls } = loadCentral();
-  sandbox.openView('config');
-  assert.ok(calls.includes('loadMarketAlerts'),
-    `esperava loadMarketAlerts, chamadas: ${calls.join(', ')}`);
-  assert.ok(calls.includes('loadDocumentRules'),
-    `esperava loadDocumentRules, chamadas: ${calls.join(', ')}`);
+test('menu tem exatamente as 6 secoes da fase 1, na ordem', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'admin', 'index.html'), 'utf8');
+  const nav = [...html.matchAll(/class="nav[^"]*" data-view="([^"]+)">[^<]*<span>([^<]+)<\/span>/g)]
+    .map((m) => [m[1], m[2]]);
+  assert.deepEqual(nav, [
+    ['inicio', 'Início'],
+    ['documentos', 'Documentos'],
+    ['ativos', 'Ativos e cobertura'],
+    ['alertas', 'Alertas'],
+    ['historico', 'Histórico'],
+    ['configuracoes', 'Configurações'],
+  ]);
+});
+
+function secao(html, id, proxima) {
+  const ini = html.indexOf(`<section id="${id}" class="view`);
+  assert.ok(ini >= 0, `secao ${id} ausente`);
+  const fim = proxima ? html.indexOf(`<section id="${proxima}" class="view`, ini) : html.length;
+  return html.slice(ini, fim);
+}
+
+test('paineis estao nas secoes certas (mapa da auditoria)', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'admin', 'index.html'), 'utf8');
+  const documentos = secao(html, 'documentos', 'ativos');
+  assert.ok(documentos.includes('id="document-rules-config"'),
+    'O que coletar nao esta em Documentos');
+  assert.ok(documentos.includes('id="save-document-rules"'));
+  const ativos = secao(html, 'ativos', 'alertas');
+  assert.ok(ativos.includes('id="coverage-summary"'),
+    'cobertura nao esta em Ativos e cobertura');
+  const alertas = secao(html, 'alertas', 'historico');
+  assert.ok(alertas.includes('id="market-alerts-config"'),
+    'limites nao estao em Alertas');
+  assert.ok(alertas.includes('id="stock-opportunities-list"'),
+    'oportunidades nao estao em Alertas');
+  const configuracoes = secao(html, 'configuracoes', null);
+  for (const id of ['api-token', 'users-list', 'command-grid', 'market-summary',
+                    'sources-grid', 'storage-grid']) {
+    assert.ok(configuracoes.includes(`id="${id}"`), `${id} nao esta em Configuracoes`);
+  }
+  assert.ok(!configuracoes.includes('id="document-rules-config"'),
+    'regras de documentos voltaram para Configuracoes');
+  assert.ok(!configuracoes.includes('id="notifications-list"'),
+    'notificacoes duplicadas voltaram para Usuarios');
+  const historico = secao(html, 'historico', 'configuracoes');
+  assert.ok(historico.includes('id="history-notifications"'),
+    'notificacoes nao estao no Historico');
+});
+
+test('codigo morto da auditoria foi removido', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'admin', 'index.html'), 'utf8');
+  const js = fs.readFileSync(APP_JS, 'utf8');
+  for (const morto of ['refresh-instruments', 'register-instrument', 'open-command']) {
+    assert.ok(!html.includes(morto), `${morto} voltou ao HTML`);
+    assert.ok(!js.includes(morto), `${morto} voltou ao JS`);
+  }
+  assert.ok(!js.includes('internacionais'), 'view fantasma internacionais voltou');
+  assert.equal((js.match(/^function renderAssets\(/gm) || []).length, 1);
+  assert.equal((js.match(/^function showProgress\(/gm) || []).length, 1);
 });
 
 test('painel de regras por classe existe e paineis globais nao voltaram', () => {
