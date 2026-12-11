@@ -5,14 +5,17 @@ todos os tickers de ``ativos`` (122 ações / 35 FIIs), mas a persistência
 só escrevia snapshots para os tickers da planilha (97/34) — os 25
 órfãos ficavam de fora e a checagem falhava. ``_completar_orfaos``
 acrescenta aos payloads os tickers de ``ativos`` fora da planilha, com
-o fechamento do dia lido de ``mercado_cotacoes_eod``. Tudo em SQLite em
-memória, sem tocar no Neon nem na planilha real.
+o fechamento do dia lido de ``mercado_cotacoes_eod``. E tickers sem
+nenhuma cotação no mercado (códigos extintos, ex. BSLI3/BSLI4) são
+listados à parte pela checagem (``sem_cotacao``) e não contam como
+faltantes. Tudo em SQLite em memória, sem tocar no Neon nem na
+planilha real.
 """
 import unittest
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import Session
 
 import pipeline_dados.repositorio_snapshots as repo_snapshots
@@ -21,6 +24,13 @@ from modules.eod_snapshots import (
     _completar_orfaos,
     persistir_catalogo_sheets,
 )
+from pipeline_dados.banco_dados import Ativo, Base, TipoAtivo
+from pipeline_dados.modelos_snapshots import (
+    BaseSnapshots,
+    SnapshotAcao,
+    SnapshotFii,
+)
+from pipeline_dados.repositorio_snapshots import auditar_cobertura_snapshots
 
 AGORA = datetime(2026, 12, 11, 20, 0, tzinfo=ZoneInfo("America/Sao_Paulo"))
 DIA = date(2026, 12, 11)
@@ -152,6 +162,91 @@ class PersistirCatalogoSheetsTest(unittest.TestCase):
         self.assertIn("PETR4", recebidos["acoes"])
         self.assertIn("ASAI3", recebidos["acoes"])
         self.assertIn("RZTR11", recebidos["fiis"])
+
+
+def _engine_com_auditoria():
+    """Ativos + snapshots + cotações para ``auditar_cobertura_snapshots``.
+
+    PETR3/MXRF11 têm snapshot no dia e cotação; VALE3 tem cotação
+    (só no dia anterior) mas não tem snapshot no dia — falta de verdade;
+    BSLI3/RZTR11 nunca tiveram cotação em ``mercado_cotacoes_eod`` —
+    códigos sem preço no mercado, não contam como faltantes.
+    """
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine, tables=[Ativo.__table__])
+    BaseSnapshots.metadata.create_all(
+        engine, tables=[SnapshotAcao.__table__, SnapshotFii.__table__])
+    with engine.begin() as conn:
+        conn.exec_driver_sql(
+            "CREATE TABLE mercado_cotacoes_eod (data_referencia DATE,"
+            " classe TEXT, ticker TEXT, fechamento NUMERIC,"
+            " variacao_dia NUMERIC, volume_financeiro_estimado NUMERIC,"
+            " fonte TEXT)")
+        conn.exec_driver_sql(
+            "INSERT INTO mercado_cotacoes_eod"
+            " (data_referencia, classe, ticker, fechamento) VALUES"
+            " ('2026-12-11', 'ACAO', 'PETR3', 46.56),"
+            " ('2026-12-10', 'ACAO', 'VALE3', 70.10),"
+            " ('2026-12-11', 'FII', 'MXRF11', 10.50)")
+    with Session(engine) as sessao:
+        sessao.add_all([
+            Ativo(ticker="PETR3", cnpj="33000167000101",
+                  tipo=TipoAtivo.ACAO),
+            Ativo(ticker="VALE3", cnpj="33592510000154",
+                  tipo=TipoAtivo.ACAO),
+            Ativo(ticker="BSLI3", cnpj="00000208000100",
+                  tipo=TipoAtivo.ACAO),
+            Ativo(ticker="MXRF11", cnpj="12345678000199",
+                  tipo=TipoAtivo.FII),
+            Ativo(ticker="RZTR11", cnpj=None, tipo=TipoAtivo.FII),
+        ])
+        sessao.commit()
+        ids = {ticker: ativo_id for ativo_id, ticker in sessao.execute(
+            select(Ativo.id, Ativo.ticker)).all()}
+        sessao.add_all([
+            SnapshotAcao(ativo_id=ids["PETR3"], data_referencia=DIA,
+                         data_coleta=datetime(2026, 12, 11, 20, 0),
+                         preco=46.56),
+            SnapshotFii(ativo_id=ids["MXRF11"], data_referencia=DIA,
+                        data_coleta=datetime(2026, 12, 11, 20, 0),
+                        preco=10.50),
+        ])
+        sessao.commit()
+    return engine
+
+
+class AuditarCoberturaTest(unittest.TestCase):
+    def test_ticker_sem_cotacao_nunca_e_faltante(self):
+        engine = _engine_com_auditoria()
+        cobertura = auditar_cobertura_snapshots(
+            DIA, session_factory=lambda: Session(engine))
+        # VALE3 tem cotação (10/12) mas não tem snapshot no dia: falta.
+        self.assertEqual(cobertura["faltantes"],
+                         {"acoes": ["VALE3"], "fiis": []})
+        # BSLI3/RZTR11 nunca tiveram cotação: listados à parte, não faltam.
+        self.assertEqual(cobertura["sem_cotacao"],
+                         {"acoes": ["BSLI3"], "fiis": ["RZTR11"]})
+        self.assertEqual(cobertura["esperados"], {"acoes": 2, "fiis": 1})
+        self.assertEqual(cobertura["gravados"], {"acoes": 1, "fiis": 1})
+        self.assertFalse(cobertura["completa"])
+
+    def test_completa_quando_so_faltam_os_sem_cotacao(self):
+        engine = _engine_com_auditoria()
+        with Session(engine) as sessao:
+            ids = {ticker: ativo_id for ativo_id, ticker in sessao.execute(
+                select(Ativo.id, Ativo.ticker)).all()}
+            sessao.add(SnapshotAcao(
+                ativo_id=ids["VALE3"], data_referencia=DIA,
+                data_coleta=datetime(2026, 12, 11, 20, 0), preco=70.10))
+            sessao.commit()
+        cobertura = auditar_cobertura_snapshots(
+            DIA, session_factory=lambda: Session(engine))
+        self.assertTrue(cobertura["completa"])
+        self.assertEqual(cobertura["faltantes"], {"acoes": [], "fiis": []})
+        self.assertEqual(cobertura["sem_cotacao"],
+                         {"acoes": ["BSLI3"], "fiis": ["RZTR11"]})
+        self.assertEqual(cobertura["esperados"], {"acoes": 2, "fiis": 1})
+        self.assertEqual(cobertura["gravados"], {"acoes": 2, "fiis": 1})
 
 
 if __name__ == "__main__":
