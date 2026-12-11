@@ -28,6 +28,7 @@ import bot.menu_principal
 import bot.comandos
 import bot.handlers
 import bot.callbacks_revisao
+import bot.callbacks_classificacao_fii
 import bot.callbacks_menus
 
 # 5. Banco de Dados (conexão centralizada e normalizada)
