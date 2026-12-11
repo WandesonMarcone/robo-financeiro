@@ -30,14 +30,46 @@ def reconciliar(ordinarias,preferenciais,total,tesouraria):
         return None
     return {"ordinarias":o,"preferenciais":p,"emitidas":t,"tesouraria":tr}
 
-def escala_suspeita(quantidade, lucro, lpa):
-    """Triagem, não conversão automática: LPA é média ponderada, não saldo final."""
+def escala_suspeita(quantidade, lucro, lpa, patrimonio=None):
+    """Triagem, não conversão automática: LPA é média ponderada, não saldo final.
+
+    Sinal primário, quando lucro e LPA existem e são diferentes de zero:
+    |lucro/LPA| aproxima a média ponderada de ações; se ela difere da
+    quantidade informada por mais de 5x (para qualquer lado), a escala é
+    suspeita. Esse sinal decide sozinho — o fallback abaixo nunca o
+    sobrepõe, nem para liberar nem para bloquear.
+
+    Fallback, só quando lucro ou LPA falta/é zero (SANB3/SANB4/SANB11 e
+    DEXP3/DEXP4 trazem LPA 0 na própria DRE da CVM): o VPA implícito,
+    |patrimônio líquido| / quantidade. A extração já normaliza quantidades
+    em milhares para unidades (fallback de escala de
+    ``_corrigir_escala_capital``), então, depois dela, um VPA implícito de
+    R$ 1.000 ou mais indica quantidade ainda em escala errada — é o mesmo
+    limiar a partir do qual aquele fallback corrige, e companhias em
+    unidades com sinal primário válido chegam a ~R$ 400 de VPA no DFP
+    2025. Abaixo de R$ 1.000 a magnitude é plausível e não bloqueia. Sem
+    patrimônio (ou PL zero) não há magnitude para decidir: continua
+    suspeita, como antes. Limitação conhecida: quantidade grande demais
+    (escala para cima) gera VPA implícito pequeno e este fallback não a
+    detecta; quem a pega é o sinal primário, quando lucro/LPA existem.
+    """
     try:
-        q, l, a=map(Decimal,map(str,(quantidade,lucro,lpa)))
-        if not all(x.is_finite() for x in (q,l,a)) or min(q,abs(l),abs(a))<=0:
+        q=Decimal(str(quantidade))
+        if not q.is_finite() or q<=0:
             return True
-        razao=abs(l/a)/q
-        return not (Decimal("0.2")<=razao<=Decimal("5"))
+        try:
+            l,a=Decimal(str(lucro)),Decimal(str(lpa))
+        except (InvalidOperation,ValueError,TypeError):
+            l=a=None
+        if l is not None and a is not None and l.is_finite() and a.is_finite() and l!=0 and a!=0:
+            razao=abs(l/a)/q
+            return not (Decimal("0.2")<=razao<=Decimal("5"))
+        if patrimonio is None:
+            return True
+        p=Decimal(str(patrimonio))
+        if not p.is_finite() or p==0:
+            return True
+        return abs(p)/q>=Decimal("1000")
     except (InvalidOperation,ValueError,TypeError,ZeroDivisionError):
         return True
 
