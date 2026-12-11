@@ -166,34 +166,44 @@ main{min-width:0}
   .asset-detail-actions>*{width:100%}
 }
 
-/* Bloco "Precisa de você" (Início): três filas de decisão do admin. */
+/* Bloco "Precisa de você" (Início): só fila com pendência aparece;
+   fila vazia não ocupa cartão. Grade acompanha quantas filas há. */
 .precisa{border-color:#8a6d2f}
-.precisa.precisa-vazio{border-color:var(--line)}
 .precisa .status.pending{color:#e9bd64}
-.precisa-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;align-items:start}
-.precisa-card{background:linear-gradient(180deg,#121a14,#0e140f);border:1px solid var(--line);border-radius:12px;padding:14px 15px;min-width:0}
-.precisa-card h4{margin:0 0 10px;font-size:13px;letter-spacing:.2px;display:flex;justify-content:space-between;align-items:center;gap:8px}
+/* Tudo zerado: o bloco inteiro vira uma linha discreta. */
+.precisa.precisa-vazio{border-color:var(--line);padding:10px 16px}
+.precisa.precisa-vazio .panel-title{display:none}
+.precisa-nada{margin:0;color:var(--muted);font-size:13px}
+.precisa-grid{display:grid;gap:12px;align-items:start}
+.precisa-grid-1{grid-template-columns:minmax(0,1fr)}
+.precisa-grid-2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.precisa-grid-3{grid-template-columns:repeat(3,minmax(0,1fr))}
+/* Fila única: itens lado a lado, sem coluna estreita esticando a tela. */
+.precisa-grid-1 .precisa-itens{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr));gap:10px}
+.precisa-grid-1 .precisa-item{margin-top:0}
+.precisa-card{background:linear-gradient(180deg,#121a14,#0e140f);border:1px solid var(--line);border-radius:12px;padding:12px 13px;min-width:0}
+.precisa-card h4{margin:0 0 9px;font-size:13px;letter-spacing:.2px;display:flex;justify-content:space-between;align-items:center;gap:8px}
 .precisa-card h4 span{color:#0e140f;background:var(--gold2);border-radius:999px;min-width:22px;text-align:center;padding:1px 7px;font:700 12px 'DM Mono',monospace}
-.precisa-item{background:#0b100c;border:1px solid #22301f;border-radius:10px;padding:12px 13px;margin-top:10px;font-size:12px}
+.precisa-item{background:#0b100c;border:1px solid #22301f;border-radius:10px;padding:10px 12px;margin-top:9px;font-size:12px}
 .precisa-item:first-of-type{margin-top:0}
 .precisa-item b{color:var(--gold2)}
 .precisa-item small{display:block;color:var(--muted);margin-top:5px;line-height:1.55;overflow-wrap:anywhere}
 .precisa-doc-top{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:4px 10px}
 .precisa-data{color:var(--muted);font-size:11px;white-space:nowrap}
 .precisa-assunto{margin:8px 0 0;color:var(--ink);font-size:12.5px;line-height:1.55;overflow-wrap:anywhere}
-.precisa-links{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:11px}
+.precisa-links{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:9px}
 .precisa-link{display:inline-flex;align-items:center;min-height:34px;padding:6px 12px;border:1px solid #b99040;border-radius:999px;color:#ffe3a6;background:#241e12;font-size:12px;font-weight:700;text-decoration:none}
 .precisa-link:hover{background:#322812}
 .precisa-sem-drive{color:var(--muted);font-size:11px}
-.precisa-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:11px;padding-top:11px;border-top:1px dashed #2a3a28}
+.precisa-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:9px;padding-top:9px;border-top:1px dashed #2a3a28}
 .precisa-actions .document-link{flex:1;min-height:36px}
-@media(max-width:1100px){.precisa-grid{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:1100px){.precisa-grid-2,.precisa-grid-3{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:768px){.precisa-actions .document-link,.precisa-link{min-height:44px}.precisa-link{flex:1;justify-content:center}}
 .precisa-ticker{font-size:16px;letter-spacing:.3px}
 .precisa-tipo{display:flex;flex-wrap:wrap;align-items:center;gap:6px 9px;margin:8px 0 0}
 .precisa-tipo span{font:10px 'DM Mono',monospace;letter-spacing:1.2px;text-transform:uppercase;color:var(--muted)}
 .precisa-tipo strong{font-size:15px;line-height:1.3;color:#ffe3a6;background:#2b2518;border:1px solid #b99040;border-radius:7px;padding:4px 10px;overflow-wrap:anywhere}
-.precisa-ia{display:grid;gap:4px;margin-top:10px;padding:9px 11px;background:#101812;border:1px solid #22301f;border-radius:8px;font-size:12px;color:var(--muted);line-height:1.5}
+.precisa-ia{display:grid;gap:3px;margin-top:8px;padding:8px 10px;background:#101812;border:1px solid #22301f;border-radius:8px;font-size:12px;color:var(--muted);line-height:1.5}
 .precisa-ia strong{color:var(--ink)}
 .precisa-divergencia{color:#e9bd64;font-weight:700}
 @media(max-width:768px){.precisa-tipo strong{font-size:16px;padding:6px 12px}}
