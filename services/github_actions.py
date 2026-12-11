@@ -89,6 +89,20 @@ def disparar_fundamentos_novos(timeout=20):
     return ok, "Coleta de fundamentos (novos) enfileirada no GitHub Actions." if ok else mensagem
 
 
+def disparar_informes_fiis(timeout=20):
+    """Dispara a coleta de informes mensais de FIIs (dados financeiros).
+
+    Usado quando um FII novo entra no sistema: sem isso, ele só ganharia
+    dados financeiros na rodada mensal do dia 13. A coleta processa o
+    arquivo inteiro da CVM com upsert idempotente, então disparar de
+    novo é inofensivo.
+    """
+    ok, mensagem = _disparar_workflow(
+        "coleta-informes-fiis.yml", {}, timeout=timeout,
+    )
+    return ok, "Coleta de informes de FIIs enfileirada no GitHub Actions." if ok else mensagem
+
+
 def disparar_busca_documentos(classes, timeout=20):
     """Dispara a descoberta documental para as classes escolhidas no painel."""
     selecionadas = {str(item or "").strip().upper() for item in (classes or [])}
