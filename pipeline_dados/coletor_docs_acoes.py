@@ -320,7 +320,13 @@ class RelatoriosAcoesCVM:
                     # duplicata. O `or_` com `url_pdf` cobre as linhas
                     # criadas antes da migration 0036 que ainda não foram
                     # processadas (o `url_pdf` delas ainda é o link
-                    # original).
+                    # original). O terceiro braço abaixo cobre as linhas
+                    # legadas JÁ processadas antes da 0036: nelas o
+                    # `url_pdf` já é o link do Drive e o `url_origem`
+                    # é NULL — o link original se perdeu e nenhum dos
+                    # dois braços acima as enxerga, então cada nova
+                    # varredura da janela de 30 dias gravava duplicata
+                    # (foi o que gerou os pares legado/novo de 01-04/12).
                     existe = (
                         session.query(DocumentosQualitativos)
                         .filter(
@@ -334,6 +340,35 @@ class RelatoriosAcoesCVM:
                     if existe:
                         resultado.ja_existentes += 1
                         continue
+                    # Linha legada sem link original: a identidade que
+                    # resta é (ativo, data, tipo, assunto). O assunto
+                    # discrimina comunicados distintos do mesmo dia e
+                    # tipo (ex.: GGBR4 em 01/12 teve dois comunicados
+                    # com assuntos diferentes — a tripla sozinha
+                    # juntaria documentos distintos, por isso ela NÃO
+                    # é usada como chave). Assunto vazio não discrimina
+                    # e fica fora deste braço. Quando casa, a linha
+                    # legada é REPARADA com o link original (o link
+                    # volta a existir e as próximas varreduras a
+                    # reconhecem pelo primeiro braço) em vez de gravar
+                    # duplicata.
+                    if assunto:
+                        legado = (
+                            session.query(DocumentosQualitativos)
+                            .filter(
+                                DocumentosQualitativos.ativo_id == ativo.id,
+                                DocumentosQualitativos.data_publicacao == data_pub,
+                                DocumentosQualitativos.tipo_documento == categoria,
+                                DocumentosQualitativos.assunto == assunto,
+                                DocumentosQualitativos.url_origem.is_(None),
+                            )
+                            .first()
+                        )
+                        if legado is not None:
+                            legado.url_origem = link_pdf
+                            session.commit()
+                            resultado.ja_existentes += 1
+                            continue
                     # Modelo por empresa (migração 0039): o documento
                     # pertence à EMPRESA (todos os tickers dela o veem),
                     # não só ao primeiro ticker com o CNPJ. O `ativo_id`
