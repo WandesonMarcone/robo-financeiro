@@ -1,34 +1,40 @@
+# Versões pinadas em 2026-12-11 a partir da resolução vigente
+# (pip install -r requirements.txt num venv limpo Python 3.12):
+# travar o que já estava resolvido, sem subir major nem mudar
+# comportamento. O lockfile completo (diretas + transitivas) é
+# requirements-lock.txt, gerado com `pip freeze` do mesmo venv.
+# tests/test_dependencias_pinadas.py trava o pinamento.
 # ==========================================
 # ⚙️ NÚCLEO DO SISTEMA E SERVIDOR (RENDER)
 # ==========================================
-setuptools>=65.0.0
-wheel>=0.40.0
+setuptools==84.2.1
+wheel==0.48.0
 greenlet==3.0.3
-Flask
-gunicorn
+Flask==3.1.3
+gunicorn==27.0.1
 
 # ==========================================
 # 🤖 BOT E AUTOMAÇÃO
 # ==========================================
-pyTelegramBotAPI
+pyTelegramBotAPI==4.38.0
 apscheduler==3.10.4
-pytz
+pytz==2026.6
 
 # ==========================================
 # 📊 DADOS FINANCEIROS E SCRAPING BÁSICO
 # ==========================================
-pandas
-requests
-yfinance
-lxml
-html5lib
-beautifulsoup4
-python-dateutil
+pandas==3.1.2
+requests==2.34.2
+yfinance==1.8.0
+lxml==6.2.1
+html5lib==1.1
+beautifulsoup4==4.15.0
+python-dateutil==4.0.0
 
 # ==========================================
 # ☁️ ECOSSISTEMA GOOGLE (SHEETS E DRIVE)
 # ==========================================
-gspread
+gspread==6.2.1
 google-api-python-client==2.115.0
 google-auth-httplib2==0.2.0
 google-auth-oauthlib==1.2.0
@@ -36,20 +42,20 @@ google-auth-oauthlib==1.2.0
 # ==========================================
 # 🧠 INTELIGÊNCIA ARTIFICIAL E PDFs
 # ==========================================
-openai
-groq
-PyPDF2
+openai==3.66.0
+groq==1.7.0
+PyPDF2==3.0.1
 PyMuPDF==1.23.21
-pdfplumber
+pdfplumber==0.11.11
 # OCR das páginas de imagem dos gerenciais (item 75). Precisa do
 # binário tesseract-ocr + tesseract-ocr-por no runner (ver
 # .github/workflows/varredura-fnet-diaria.yml); sem o binário, a
 # extração degrada para a camada de texto. Pillow vem via pdfplumber.
-pytesseract
-Pillow
+pytesseract==0.3.13
+Pillow==13.0.0
 
 # ==========================================
 # 🗄️ BANCO DE DADOS E ARMAZENAMENTO EXTRA
 # ==========================================
-SQLAlchemy
-psycopg[binary]
+SQLAlchemy==2.1.10
+psycopg[binary]==3.3.10
