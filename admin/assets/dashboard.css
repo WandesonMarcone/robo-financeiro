@@ -10,3 +10,47 @@
 .subsection-heading h3{font-size:19px;letter-spacing:-.4px}
 .view>.panel{margin-bottom:16px}
 .view>.two-col{margin-bottom:16px}
+
+/* Fase 2 da reorganização: seções compactas, blocos recolhíveis.
+   Só densidade/organização — mesma identidade, mesmos painéis. */
+main{padding-top:18px}
+header{margin-bottom:18px}
+h2{font-size:25px}
+.hero{min-height:0;padding:20px 26px}
+.hero h2{font-size:26px}
+.hero-mark{font-size:52px}
+.metrics{margin:12px 0;gap:10px}
+.metrics article{padding:13px 15px}
+.metrics small{margin:7px 0 3px}
+.panel{padding:15px 17px}
+.view>.panel,.view>.two-col{margin-bottom:12px}
+.section-heading{margin-bottom:14px}
+.subsection-heading{margin:18px 0 10px;padding-top:14px}
+.subsection-heading h3{font-size:17px}
+.subsection-top{margin-top:0;padding-top:0;border-top:0}
+.command{min-height:0;padding:13px 15px}
+.command .command-icon{font-size:17px}
+.command h3{margin:8px 0 4px;font-size:14px}
+.health div{padding:9px 0}
+.timeline{margin-top:10px}
+.fold{background:var(--panel);border:1px solid var(--line);border-radius:12px;margin-bottom:12px}
+.fold>summary{display:flex;justify-content:space-between;align-items:center;gap:14px;padding:13px 17px;cursor:pointer;list-style:none}
+.fold>summary::-webkit-details-marker{display:none}
+.fold>summary .eyebrow{margin-bottom:3px}
+.fold>summary strong{font-size:15px;letter-spacing:-.2px}
+.fold-hint{flex:none;font:11px 'DM Mono',monospace;color:var(--gold2);border:1px solid var(--line);border-radius:20px;padding:5px 10px}
+.fold-hint::after{content:" ▸"}
+.fold[open]>.fold-hint,.fold[open]>summary .fold-hint{color:var(--muted)}
+.fold[open]>summary .fold-hint::after{content:" ▾"}
+.fold-body{padding:0 17px 15px}
+.fold-body>.panel,.fold-body>.two-col,.fold-body>.operations{margin-bottom:10px}
+.fold-body>.panel:last-child,.fold-body>.two-col:last-child{margin-bottom:0}
+.fold-body .section-heading{margin-bottom:10px}
+.fold-body .command-grid{margin-top:10px}
+.two-col>.fold{margin-bottom:0}
+@media(max-width:620px){
+  .hero{padding:16px 18px;min-height:0}
+  .hero h2{font-size:22px}
+  .fold>summary{padding:12px 14px;min-height:48px}
+  .fold-body{padding:0 14px 13px}
+}
