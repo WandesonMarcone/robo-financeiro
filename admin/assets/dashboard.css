@@ -163,3 +163,18 @@ main{min-width:0}
   .asset-detail-actions{display:grid}
   .asset-detail-actions>*{width:100%}
 }
+
+/* Bloco "Precisa de você" (Início): três filas de decisão do admin. */
+.precisa{border-color:#8a6d2f}
+.precisa.precisa-vazio{border-color:var(--line)}
+.precisa .status.pending{color:#e9bd64}
+.precisa-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.precisa-card{background:#101812;border:1px solid var(--line);border-radius:10px;padding:13px 15px;min-width:0}
+.precisa-card h4{margin:0 0 8px;font-size:13px;display:flex;justify-content:space-between;gap:8px}
+.precisa-card h4 span{color:var(--gold2);font-family:'DM Mono',monospace}
+.precisa-item{padding:10px 0;border-top:1px solid var(--line);font-size:12px}
+.precisa-item b{color:var(--gold2)}
+.precisa-item small{display:block;color:var(--muted);margin-top:3px;overflow-wrap:anywhere}
+.precisa-actions{display:flex;flex-wrap:wrap;gap:4px;margin-top:8px}
+@media(max-width:1100px){.precisa-grid{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:768px){.precisa-actions .document-link{min-height:44px;flex:1}}
