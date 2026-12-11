@@ -73,10 +73,57 @@ from services.empresas import (
 
 logger = logging.getLogger(__name__)
 
-# Teto de segurança por run: o Radar aprova poucos ativos por dia, mas um
-# dia anômalo não pode encher o universo de uma vez. Os demais ficam
-# adiados para o próximo ranking diário (``adiados_por_limite``).
+# Teto de segurança diário, COMPARTILHADO entre Radar (02:00) e
+# Oportunidades (intradiário): os dois caminhos adicionam pelo mesmo
+# módulo e contam na mesma tabela, então um dia anômalo não enche o
+# universo de uma vez nem de madrugada nem no meio do pregão. Os demais
+# ficam adiados para o próximo dia (``adiados_por_limite``).
 LIMITE_ADICOES_POR_RUN = 10
+LIMITE_ADICOES_POR_DIA = 10
+
+DDL_AUTO_ADICOES = """
+CREATE TABLE IF NOT EXISTS auto_adicoes_ativos (
+    ticker VARCHAR(20) PRIMARY KEY,
+    origem VARCHAR(30) NOT NULL,
+    referencia DATE NOT NULL,
+    criado_em TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+)
+"""
+
+
+def _adicoes_na_referencia(sessao, referencia):
+    """Quantas auto-adições já houve na data (Radar + Oportunidades)."""
+    try:
+        sessao.execute(text(DDL_AUTO_ADICOES))
+        total = sessao.execute(text(
+            "SELECT COUNT(*) FROM auto_adicoes_ativos"
+            " WHERE referencia=:referencia"),
+            {"referencia": referencia}).scalar()
+        return int(total or 0)
+    except Exception:
+        try:
+            sessao.rollback()
+        except Exception:
+            pass
+        return 0
+
+
+def _registrar_auto_adicao(sessao, ticker, origem, referencia):
+    try:
+        sessao.execute(text(DDL_AUTO_ADICOES))
+        sessao.execute(text("""
+            INSERT INTO auto_adicoes_ativos(ticker, origem, referencia)
+            VALUES (:ticker, :origem, :referencia)
+            ON CONFLICT(ticker) DO NOTHING
+        """), {"ticker": ticker, "origem": origem, "referencia": referencia})
+        sessao.commit()
+    except Exception:
+        logger.warning("não foi possível registrar auto-adição de %s",
+                       ticker, exc_info=True)
+        try:
+            sessao.rollback()
+        except Exception:
+            pass
 
 # Classes que este módulo sabe cadastrar em ``ativos``. Na main o Radar só
 # gera eventos ACAO/FII; ETF/BDR são ignorados aqui e encaminhados pela
@@ -102,7 +149,7 @@ def _resumo_github(resultado, referencia):
                 f"- Adicionados: {len(resultado['adicionados'])}"
                 f" ({', '.join(t['ticker'] for t in resultado['adicionados']) or '—'})\n"
                 f"- Já acompanhados: {len(resultado['ja_acompanhados'])}\n"
-                f"- Adiados pelo teto de {LIMITE_ADICOES_POR_RUN}/run:"
+                f"- Adiados pelo teto diário de {LIMITE_ADICOES_POR_DIA}:"
                 f" {len(resultado['adiados_por_limite'])}\n"
                 f"- Ignorados: {len(resultado['ignorados'])}\n"
                 f"- Falhas: {len(resultado['falhas'])}\n"
@@ -134,11 +181,16 @@ def _cnpj_do_cadastro(sessao, ticker, classe):
 
 
 def adicionar_ativos_aprovados(sessao, qualificados, referencia, *,
-                               limite=LIMITE_ADICOES_POR_RUN):
+                               limite=LIMITE_ADICOES_POR_DIA,
+                               origem="RADAR"):
     """Insere em ``ativos`` os eventos aprovados que ainda não são acompanhados.
 
     ``qualificados`` são os eventos aprovados devolvidos por
-    ``filtrar_por_oportunidade`` (dicts com ``ticker`` e ``classe``).
+    ``filtrar_por_oportunidade`` (dicts com ``ticker`` e ``classe``) —
+    ou, no Oportunidades intradiário, as ações aprovadas na triagem de
+    fundamentos do garimpo. Mesmo caminho, mesmos critérios, mesmo teto:
+    ``limite`` é o teto DIÁRIO compartilhado entre Radar e
+    Oportunidades (contado em ``auto_adicoes_ativos`` na ``referencia``).
     Retorna um dict com ``adicionados``, ``ja_acompanhados``,
     ``adiados_por_limite``, ``ignorados`` e ``falhas`` — cada lista com
     dicts ``{"ticker": ..., "classe": ...}`` (falhas trazem ``erro`` no
@@ -147,6 +199,7 @@ def adicionar_ativos_aprovados(sessao, qualificados, referencia, *,
     resultado = {"adicionados": [], "ja_acompanhados": [],
                  "adiados_por_limite": [], "ignorados": [], "falhas": []}
     try:
+        ja_adicionados_hoje = _adicoes_na_referencia(sessao, referencia)
         adicionados = 0
         for evento in qualificados or []:
             ticker = str(evento.get("ticker") or "").strip().upper()
@@ -169,7 +222,7 @@ def adicionar_ativos_aprovados(sessao, qualificados, referencia, *,
                 resultado["ja_acompanhados"].append({"ticker": ticker,
                                                      "classe": classe})
                 continue
-            if adicionados >= limite:
+            if ja_adicionados_hoje + adicionados >= limite:
                 resultado["adiados_por_limite"].append({"ticker": ticker,
                                                         "classe": classe})
                 continue
@@ -201,6 +254,7 @@ def adicionar_ativos_aprovados(sessao, qualificados, referencia, *,
                 )
                 enfileirar_fundamentos(sessao, [ticker])
                 sessao.commit()
+            _registrar_auto_adicao(sessao, ticker, origem, referencia)
             adicionados += 1
             resultado["adicionados"].append({"ticker": ticker, "classe": classe})
     except Exception as exc:  # pragma: no cover - defesa final
