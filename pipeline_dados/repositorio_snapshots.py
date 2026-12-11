@@ -8,13 +8,16 @@ Regras:
 * ausencia/invalido vira omitido (NULL), nunca 0 sentinela;
 * update nao substitui valor valido por ausencia;
 * ticker sem ``ativos.id`` e ignorado (nada e inventado).
-* snapshot novo de FII carrega ``walt``/``alavancagem`` do snapshot
-  anterior do mesmo ativo quando o dia nasce sem eles (o diario de
+* snapshot novo de FII carrega ``walt``/``alavancagem`` do ULTIMO valor
+  conhecido do mesmo ativo quando o dia nasce sem eles (o diario de
   mercado nao preenche esses campos; so a extracao gerencial os escreve,
-  e so quando a dupla checagem concorda). O carry-forward so reutiliza
-  o ultimo valor registrado — nunca inventa dado novo. WALT nunca e
-  carregado para fundo de papel (continua null; "N/A — fundo de papel"
-  vive na planilha); alavancagem vale para todo FII, inclusive papel.
+  e so quando a dupla checagem concorda). A busca e por campo e ignora
+  linhas vazias no meio do caminho: se um dia nasceu sem os valores, a
+  cadeia nao se quebra — o proximo dia volta a carregar o ultimo valor
+  registrado. O carry-forward so reutiliza o ultimo valor registrado —
+  nunca inventa dado novo. WALT nunca e carregado para fundo de papel
+  (continua null; "N/A — fundo de papel" vive na planilha);
+  alavancagem vale para todo FII, inclusive papel.
 """
 
 import logging
@@ -118,43 +121,48 @@ def _eh_fundo_papel_tipo(tipo):
         return False
 
 
-def _buscar_snapshot_anterior(sessao, modelo, ativo_id, data_referencia):
-    """Linha mais recente do ativo antes da data de referencia (ou None)."""
+def _buscar_ultimo_valor_conhecido(sessao, modelo, ativo_id, data_referencia, campo):
+    """Ultimo valor nao nulo de ``campo`` antes da data de referencia.
+
+    A busca ignora linhas vazias no meio do caminho: se um dia nasceu
+    sem WALT/alavancagem (ex.: 07/12/2026, antes da correcao), o dia
+    seguinte volta a carregar o ultimo valor registrado (ex.: 04/12).
+    Olhar so a linha imediatamente anterior quebrava a cadeia para
+    sempre depois de um unico dia vazio — foi o que aconteceu em
+    producao entre 07/12 e 10/12/2026. A busca e por campo: WALT e
+    alavancagem podem ter vindo de dias diferentes.
+    """
+    coluna = getattr(modelo, campo)
     return sessao.execute(
-        select(modelo)
+        select(coluna)
         .where(
             modelo.ativo_id == ativo_id,
             modelo.data_referencia < data_referencia,
+            coluna.is_not(None),
         )
         .order_by(modelo.data_referencia.desc())
         .limit(1)
     ).scalar_one_or_none()
 
 
-def _carregar_walt_alavancagem(novo, anterior, tipo_fii=None):
-    """Carrega WALT/alavancagem do snapshot anterior na linha nova do dia.
+def _carregar_walt_alavancagem(novo, walt_anterior, alavancagem_anterior, tipo_fii=None):
+    """Carrega WALT/alavancagem do ultimo valor conhecido na linha nova.
 
     So preenche campo que nasceu vazio; nunca substitui valor valido e
     nunca cria dado novo — so reutiliza o ultimo valor registrado. A
     alavancagem vale para todo FII (inclusive fundo de papel, onde ela
     existe e e extraida). O WALT nao se aplica a fundo de papel: quando
-    o tipo identifica papel, o campo continua vazio mesmo que a linha
-    anterior tenha um numero (defesa contra valor numerico anterior a
-    trava de fundo de papel); no Neon o valor fica null, como a
-    extracao gerencial ja faz — a marcacao "N/A — fundo de papel"
-    vive na planilha.
+    o tipo identifica papel, o campo continua vazio mesmo que exista um
+    valor antigo (defesa contra valor numerico anterior a trava de
+    fundo de papel); no Neon o valor fica null, como a extracao
+    gerencial ja faz — a marcacao "N/A — fundo de papel" vive na
+    planilha.
     """
-    if anterior is None:
-        return
-    if getattr(novo, "alavancagem", None) is None and getattr(
-        anterior, "alavancagem", None
-    ) is not None:
-        novo.alavancagem = anterior.alavancagem
-    if getattr(novo, "walt", None) is None and getattr(
-        anterior, "walt", None
-    ) is not None:
+    if getattr(novo, "alavancagem", None) is None and alavancagem_anterior is not None:
+        novo.alavancagem = alavancagem_anterior
+    if getattr(novo, "walt", None) is None and walt_anterior is not None:
         if not _eh_fundo_papel_tipo(tipo_fii):
-            novo.walt = anterior.walt
+            novo.walt = walt_anterior
 
 
 def _upsert_lote(sessao, modelo, payloads, indicadores, data_referencia):
@@ -199,12 +207,17 @@ def _upsert_lote(sessao, modelo, payloads, indicadores, data_referencia):
                 # O diario de mercado nao preenche walt/alavancagem: sem
                 # isso a linha nova do dia nasce com os dois vazios e o
                 # dado some no dia seguinte. Carrega o ultimo valor
-                # conhecido do mesmo ativo (nunca inventa valor novo).
-                anterior = _buscar_snapshot_anterior(
-                    sessao, modelo, ativo_id, data_referencia
+                # conhecido do mesmo ativo (nunca inventa valor novo),
+                # buscando por campo e ignorando dias vazios no meio.
+                walt_anterior = _buscar_ultimo_valor_conhecido(
+                    sessao, modelo, ativo_id, data_referencia, "walt"
+                )
+                alavancagem_anterior = _buscar_ultimo_valor_conhecido(
+                    sessao, modelo, ativo_id, data_referencia, "alavancagem"
                 )
                 _carregar_walt_alavancagem(
-                    novo, anterior, tipo_fii=payload.get("tipo_fii")
+                    novo, walt_anterior, alavancagem_anterior,
+                    tipo_fii=payload.get("tipo_fii"),
                 )
             try:
                 with sessao.begin_nested():
