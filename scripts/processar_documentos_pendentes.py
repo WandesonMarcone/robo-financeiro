@@ -2,6 +2,7 @@
 
 from datetime import date, datetime, timedelta
 import argparse
+import logging
 
 from sqlalchemy import func, or_
 
@@ -10,11 +11,14 @@ from atualizador_documentos import (
     reclassificar_apresentacoes_resultados_acoes,
     rotina_processar_acoes,
     rotina_processar_pendentes,
+    rotina_retry_erros_documentos,
 )
 from pipeline_dados.banco_dados import DocumentosQualitativos
 from services.historico_operacional import concluir_evento, iniciar_evento, registrar_resultado
 from services.resultados_operacionais import FALHOU, classificar_resultado
 from services.taxonomia_fiis_automatica import corrigir_taxonomia_fiis
+
+logger = logging.getLogger(__name__)
 
 LIMITE_POR_CLASSE = 20
 
@@ -94,6 +98,48 @@ def _detalhes(resultado):
     }
 
 
+def _detalhes_retry(resultado):
+    """Contagens do retry de erros em dict simples (para o painel)."""
+    if resultado is None:
+        return {
+            "fila": 0,
+            "tentados": 0,
+            "recuperados": 0,
+            "ainda_em_erro": 0,
+            "adiados": 0,
+            "esgotados": 0,
+            "persistentes": 0,
+            "erro": None,
+        }
+    return {
+        "fila": int(getattr(resultado, "fila", 0) or 0),
+        "tentados": int(getattr(resultado, "tentados", 0) or 0),
+        "recuperados": int(getattr(resultado, "recuperados", 0) or 0),
+        "ainda_em_erro": int(getattr(resultado, "ainda_em_erro", 0) or 0),
+        "adiados": int(getattr(resultado, "adiados", 0) or 0),
+        "esgotados": int(getattr(resultado, "esgotados", 0) or 0),
+        "persistentes": int(getattr(resultado, "persistentes", 0) or 0),
+        "erro": getattr(resultado, "erro", None),
+    }
+
+
+def _executar_retry_erros():
+    """Retry de erros acoplado ao processamento das 20:30 (ver main).
+
+    A falha do retry nunca derruba o processamento da fila normal: o
+    erro fica registrado nos detalhes e a rodada segue.
+    """
+    try:
+        return _detalhes_retry(rotina_retry_erros_documentos())
+    except Exception:
+        logger.exception(
+            "Retry de documentos em erro falhou; seguindo com a fila normal."
+        )
+        detalhes = _detalhes_retry(None)
+        detalhes["erro"] = "retry_interrompido"
+        return detalhes
+
+
 def main(arquivo_resultado=None):
     evento = iniciar_evento(
         "PROCESSAMENTO_DOCUMENTAL",
@@ -103,11 +149,29 @@ def main(arquivo_resultado=None):
     try:
         fora_janela = arquivar_fora_da_janela()
         resultados_reclassificados = reclassificar_apresentacoes_resultados_acoes()
+        # Retry de documentos em ERRO_DOWNLOAD/ERRO_DRIVE (lote de alta
+        # prioridade, 11/12/2026): o cron das 07:30 do Render (APScheduler
+        # em main.py, origem RENDER_CRON) nunca executou nenhuma vez —
+        # nenhum evento RETRY_ERROS_DOCUMENTOS existe no Neon e os 20
+        # gerenciais em ERRO_DOWNLOAD seguem com tentativas_retry = 0
+        # (conferido em 11/12/2026). O agendamento do Render não dispara
+        # porque o serviço web dorme no plano gratuito; todo o trabalho
+        # agendado hoje roda via GitHub Actions (cron-job.org). Em vez de
+        # criar outro agendamento, o retry roda aqui, no passo de
+        # processamento documental das 20:30 (workflow varredura-fnet-
+        # diaria.yml), já existente: ele repõe os documentos em erro na
+        # fila normal (no máximo 1 tentativa por dia, 3 no total, com
+        # marcação RETRY_ESGOTADO e alerta quando o limite esgota) e o
+        # fluxo normal processa cada um por documento_id. Se o Render
+        # voltar a disparar as 07:30, a guarda de 1 retry/dia impede
+        # duplicar a tentativa no mesmo dia.
+        retry_detalhes = _executar_retry_erros()
         fii = rotina_processar_pendentes(limite=LIMITE_POR_CLASSE)
         acoes = rotina_processar_acoes(limite=LIMITE_POR_CLASSE)
         detalhes = {
             "fora_janela": fora_janela,
             "resultados_reclassificados": resultados_reclassificados,
+            "retry_erros": retry_detalhes,
             "fii": _detalhes(fii),
             "acoes": _detalhes(acoes),
         }
@@ -148,6 +212,18 @@ def main(arquivo_resultado=None):
             f"Telegram={'enviado' if detalhes['telegram_resumo_enviado'] else 'não enviado'}."
         )
         falha = erro or (f"{total_erros} erro(s) na fila documental." if total_erros else None)
+        mensagem += (
+            f" retry de erros: elegíveis={retry_detalhes['fila']}, "
+            f"recuperados={retry_detalhes['recuperados']}, "
+            f"ainda em erro={retry_detalhes['ainda_em_erro']}, "
+            f"persistentes={retry_detalhes['persistentes']}."
+        )
+        if retry_detalhes["persistentes"]:
+            mensagem += (
+                f" Atenção: {retry_detalhes['persistentes']} documento(s) em erro "
+                "persistente (limite de retry esgotado) precisam de intervenção "
+                "manual (log_erro com RETRY_ESGOTADO)."
+            )
         concluir_evento(evento, sucesso=estado != FALHOU, mensagem=mensagem,
                         erro=falha, status=estado)
         if arquivo_resultado:
