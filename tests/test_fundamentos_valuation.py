@@ -99,6 +99,42 @@ def _zip_dfp_com_capital(ano=2025, ord=30, pref=20, total=50, tesouraria=5,
     return conteudo.getvalue()
 
 
+
+def _zip_dfp_linhas(ano, dre_con=(), bpp_con=(), dre_ind=(), bpp_ind=()):
+    """ZIP DFP mínimo a partir de linhas (conta, descrição, valor) por arquivo.
+
+    Valores já no formato do arquivo real (MIL para valores monetários,
+    UNIDADE para LPA, vírgula decimal quando necessário).
+    """
+    campos = "CNPJ_CIA;DT_REFER;DT_INI_EXERC;DT_FIM_EXERC;ORDEM_EXERC;CD_CONTA;DS_CONTA;VL_CONTA;ESCALA_MOEDA\n"
+
+    def montar(linhas, bpp=False):
+        saida = []
+        for conta, descricao, valor in linhas:
+            escala = "UNIDADE" if conta.startswith("3.99") else "MIL"
+            inicio = "" if bpp else f"{ano}-01-01"
+            saida.append(
+                f"00.000.000/0001-91;{ano}-12-31;{inicio};{ano}-12-31;"
+                f"ÚLTIMO;{conta};{descricao};{valor};{escala}"
+            )
+        return campos + "\n".join(saida)
+
+    conteudo = io.BytesIO()
+    with zipfile.ZipFile(conteudo, "w") as pacote:
+        if dre_con:
+            pacote.writestr(f"dfp_cia_aberta_DRE_con_{ano}.csv",
+                            montar(dre_con).encode("latin1"))
+        if bpp_con:
+            pacote.writestr(f"dfp_cia_aberta_BPP_con_{ano}.csv",
+                            montar(bpp_con, bpp=True).encode("latin1"))
+        if dre_ind:
+            pacote.writestr(f"dfp_cia_aberta_DRE_ind_{ano}.csv",
+                            montar(dre_ind).encode("latin1"))
+        if bpp_ind:
+            pacote.writestr(f"dfp_cia_aberta_BPP_ind_{ano}.csv",
+                            montar(bpp_ind, bpp=True).encode("latin1"))
+    return conteudo.getvalue()
+
 class FundamentosValuationTest(unittest.TestCase):
     def test_plano_bancario_nao_confunde_provisoes_com_patrimonio(self):
         self.assertIsNone(_metrica("2.03", "Provisões"))
@@ -192,9 +228,12 @@ class FundamentosValuationTest(unittest.TestCase):
         self.assertEqual(mapa["acoes_circulacao_ex_tesouraria"]["valor"], 45_000)
 
     def test_fallback_escala_somente_composicao_com_pl_individual(self):
-        # Caso CEEB3: sem demonstrações consolidadas no lote. O PL da
-        # demonstração individual do mesmo ZIP serve só como referência de
-        # magnitude e NÃO é persistido como fato.
+        # Caso CEEB3: sem demonstrações consolidadas no lote. Mudança de
+        # comportamento (item 3, 2026-12-11): o PL individual agora é
+        # gravado como fato com escopo INDIVIDUAL pelo fallback restrito
+        # (antes servia só de referência de magnitude e era descartado,
+        # deixando companhias só-individuais como ABCB4 sem PL/VPA). A
+        # correção de escala continua valendo.
         fatos = extrair_demonstracoes_cvm(
             _zip_dfp_com_capital(incluir_dre=False, patrimonio_ind_mil=500),
             "TEST3", "00.000.000/0001-91", "DFP", 2025,
@@ -202,7 +241,8 @@ class FundamentosValuationTest(unittest.TestCase):
         mapa = {item["metrica"]: item for item in fatos}
         self.assertEqual(mapa["acoes_emitidas"]["valor"], 50_000)
         self.assertEqual(mapa["acoes_circulacao_ex_tesouraria"]["valor"], 45_000)
-        self.assertNotIn("patrimonio_liquido", mapa)
+        self.assertEqual(mapa["patrimonio_liquido"]["valor"], 500_000)
+        self.assertEqual(mapa["patrimonio_liquido"]["escopo"], "INDIVIDUAL")
 
     def test_fallback_nao_toca_quantidade_em_unidades(self):
         # Caso ASAI3/2024: quantidade já em unidades (ex-tesouraria 45.000)
@@ -260,6 +300,199 @@ class FundamentosValuationTest(unittest.TestCase):
         mapa = {item["metrica"]: item for item in fatos}
         self.assertEqual(mapa["lucro_liquido"]["valor"], 26_480_000)
         self.assertEqual(mapa["lucro_liquido"]["conta_codigo"], "3.11.01")
+
+
+    def test_lucro_atribuido_zerado_nao_vence_consolidado(self):
+        # Caso CSUD3/SBSP3/RSUL4/SEER3 (DFP 2025 real): a 3.11 traz o
+        # lucro real e a 3.11.01 vem zerada na CVM. Antes, o bônus +20
+        # da linha atribuída valia mesmo com valor 0 (prioridade 21) e
+        # vencia a 3.11 (12), gravando lucro_liquido = 0. O LPA também é
+        # 0 nas duas demonstrações (CSUD3): continua 0, não se inventa.
+        for dre_con in (
+            [  # ordem do arquivo real: 3.11 antes da 3.11.01
+                ("3.11", "Lucro/Prejuízo Consolidado do Período", "106051"),
+                ("3.11.01", "Atribuído a Sócios da Empresa Controladora", "0"),
+                ("3.11.02", "Atribuído a Sócios Não Controladores", "0"),
+                ("3.99.01", "Lucro Básico por Ação", "0"),
+                ("3.99.02", "Lucro Diluído por Ação", "0"),
+            ],
+            [  # ordem inversa: zero nunca sobrescreve não-zero
+                ("3.11.01", "Atribuído a Sócios da Empresa Controladora", "0"),
+                ("3.11", "Lucro/Prejuízo Consolidado do Período", "106051"),
+            ],
+        ):
+            fatos = extrair_demonstracoes_cvm(
+                _zip_dfp_linhas(
+                    2025, dre_con=dre_con,
+                    bpp_con=[("2.03", "Patrimônio Líquido Consolidado", "465112")],
+                    dre_ind=[
+                        ("3.11", "Lucro/Prejuízo do Período", "106051"),
+                        ("3.99.01.01", "ON", "0"),
+                        ("3.99.02.01", "ON", "0"),
+                    ],
+                ),
+                "CSUD3", "00.000.000/0001-91", "DFP", 2025,
+            )
+            mapa = {item["metrica"]: item for item in fatos}
+            self.assertEqual(mapa["lucro_liquido"]["valor"], 106_051_000)
+            self.assertEqual(mapa["lucro_liquido"]["conta_codigo"], "3.11")
+            self.assertEqual(mapa["lucro_liquido"]["escopo"], "CONSOLIDADO")
+            if "lpa_diluido" in mapa:
+                self.assertEqual(mapa["lpa_diluido"]["valor"], 0)
+
+    def test_lucro_genuinamente_zero_continua_zero(self):
+        fatos = extrair_demonstracoes_cvm(
+            _zip_dfp_linhas(
+                2025,
+                dre_con=[
+                    ("3.11", "Lucro/Prejuízo Consolidado do Período", "0"),
+                    ("3.11.01", "Atribuído a Sócios da Empresa Controladora", "0"),
+                ],
+                dre_ind=[("3.11", "Lucro/Prejuízo do Período", "0")],
+            ),
+            "TEST3", "00.000.000/0001-91", "DFP", 2025,
+        )
+        mapa = {item["metrica"]: item for item in fatos}
+        self.assertEqual(mapa["lucro_liquido"]["valor"], 0)
+        self.assertEqual(mapa["lucro_liquido"]["escopo"], "CONSOLIDADO")
+
+    def test_lpa_consolidado_zerado_preenche_do_individual(self):
+        # Caso MDNE3/RECV3/VIVT3/WIZC3 (DFP 2025 real): linhas 3.99*
+        # consolidadas zeradas, LPA real só nos filhos ON da DRE
+        # individual. Lucro e PL consolidados reais NÃO são sobrescritos
+        # pelos individuais (diferem quando há não controladores).
+        fatos = extrair_demonstracoes_cvm(
+            _zip_dfp_linhas(
+                2025,
+                dre_con=[
+                    ("3.11", "Lucro/Prejuízo Consolidado do Período", "420173"),
+                    ("3.11.01", "Atribuído a Sócios da Empresa Controladora", "420445"),
+                    ("3.99", "Lucro por Ação - (Reais / Ação)", "0"),
+                    ("3.99.01", "Lucro Básico por Ação", "0"),
+                    ("3.99.01.01", "ON", "0"),
+                    ("3.99.02", "Lucro Diluído por Ação", "0"),
+                ],
+                bpp_con=[("2.03", "Patrimônio Líquido Consolidado", "1516559")],
+                dre_ind=[
+                    ("3.11", "Lucro/Prejuízo do Período", "420445"),
+                    ("3.99.01", "Lucro Básico por Ação", "0"),
+                    ("3.99.01.01", "ON", "4,97095"),
+                    ("3.99.02", "Lucro Diluído por Ação", "0"),
+                    ("3.99.02.01", "ON", "4,95133"),
+                ],
+                bpp_ind=[("2.03", "Patrimônio Líquido", "1518151")],
+            ),
+            "MDNE3", "00.000.000/0001-91", "DFP", 2025,
+        )
+        mapa = {item["metrica"]: item for item in fatos}
+        self.assertEqual(mapa["lpa_basico"]["valor"], 4.97095)
+        self.assertEqual(mapa["lpa_diluido"]["valor"], 4.95133)
+        self.assertEqual(mapa["lpa_diluido"]["escopo"], "INDIVIDUAL")
+        self.assertEqual(mapa["lucro_liquido"]["valor"], 420_445_000)
+        self.assertEqual(mapa["lucro_liquido"]["escopo"], "CONSOLIDADO")
+        self.assertEqual(mapa["patrimonio_liquido"]["valor"], 1_516_559_000)
+        self.assertEqual(mapa["patrimonio_liquido"]["escopo"], "CONSOLIDADO")
+
+    def test_consolidado_todo_zerado_preenche_do_individual(self):
+        # Caso TIMS3 2024/2025 (DFP real): DRE/BPP consolidados
+        # inteiramente zerados (118 linhas do BPP e 31 da DRE em zero),
+        # demonstração individual real. Lucro, PL e LPA vêm do
+        # individual, rotulados; receita individual NÃO entra.
+        fatos = extrair_demonstracoes_cvm(
+            _zip_dfp_linhas(
+                2025,
+                dre_con=[
+                    ("3.01", "Receita de Venda de Bens e/ou Serviços", "0"),
+                    ("3.11", "Lucro/Prejuízo Consolidado do Período", "0"),
+                    ("3.11.01", "Atribuído a Sócios da Empresa Controladora", "0"),
+                    ("3.99.01.01", "ON", "0"),
+                    ("3.99.02.01", "ON", "0"),
+                ],
+                bpp_con=[("2.03", "Patrimônio Líquido Consolidado", "0")],
+                dre_ind=[
+                    ("3.01", "Receita de Venda de Bens e/ou Serviços", "26624721"),
+                    ("3.11", "Lucro/Prejuízo do Período", "4311984"),
+                    ("3.99.01.01", "ON", "1,79"),
+                    ("3.99.02.01", "ON", "1,78"),
+                ],
+                bpp_ind=[("2.03", "Patrimônio Líquido", "23977391")],
+            ),
+            "TIMS3", "00.000.000/0001-91", "DFP", 2025,
+        )
+        mapa = {item["metrica"]: item for item in fatos}
+        self.assertEqual(mapa["lucro_liquido"]["valor"], 4_311_984_000)
+        self.assertEqual(mapa["patrimonio_liquido"]["valor"], 23_977_391_000)
+        self.assertEqual(mapa["lpa_basico"]["valor"], 1.79)
+        self.assertEqual(mapa["lpa_diluido"]["valor"], 1.78)
+        for metrica in ("lucro_liquido", "patrimonio_liquido", "lpa_diluido"):
+            self.assertEqual(mapa[metrica]["escopo"], "INDIVIDUAL")
+        # Receita consolidada zerada continua zerada: o fallback é
+        # restrito a lucro/LPA/PL, não mistura demonstrações.
+        self.assertEqual(mapa["receita_liquida"]["valor"], 0)
+        self.assertEqual(mapa["receita_liquida"]["escopo"], "CONSOLIDADO")
+
+    def test_somente_individual_bancario_preenche_lucro_e_pl(self):
+        # Caso ABCB4 2024/2025 (DFP real): sem linhas consolidadas do
+        # CNPJ; PL individual em 2.07 "Patrimônio Líquido" (plano
+        # bancário) e lucro individual na 3.11. LPA é 0 também no
+        # individual: nenhum fato de LPA é fabricado.
+        fatos = extrair_demonstracoes_cvm(
+            _zip_dfp_linhas(
+                2025,
+                dre_ind=[
+                    ("3.11", "Lucro ou Prejuízo Líquido do Período", "1002000"),
+                    ("3.99", "Lucro por Ação (R$/Ação)", "0"),
+                    ("3.99.01", "Lucro Básico por Ação", "0"),
+                    ("3.99.02", "Lucro Diluído por Ação", "0"),
+                ],
+                bpp_ind=[
+                    ("2.03", "Provisões", "0"),
+                    ("2.07", "Patrimônio Líquido", "6758948"),
+                ],
+            ),
+            "ABCB4", "00.000.000/0001-91", "DFP", 2025,
+        )
+        mapa = {item["metrica"]: item for item in fatos}
+        self.assertEqual(mapa["lucro_liquido"]["valor"], 1_002_000_000)
+        self.assertEqual(mapa["lucro_liquido"]["escopo"], "INDIVIDUAL")
+        self.assertEqual(mapa["patrimonio_liquido"]["valor"], 6_758_948_000)
+        self.assertEqual(mapa["patrimonio_liquido"]["conta_codigo"], "2.07")
+        self.assertNotIn("lpa_basico", mapa)
+        self.assertNotIn("lpa_diluido", mapa)
+
+    def test_banco_lpa_individual_sem_trocar_lucro_consolidado(self):
+        # Caso BPAC11 (DFP 2025 real): lucro consolidado atribuído na
+        # 3.09.01 (plano bancário), LPA consolidado zerado e LPA real só
+        # na linha genérica 3.99 da DRE individual; o lucro individual
+        # (3.13) difere do consolidado e NÃO pode substituí-lo.
+        fatos = extrair_demonstracoes_cvm(
+            _zip_dfp_linhas(
+                2025,
+                dre_con=[
+                    ("3.09", "Lucro/Prejuízo Consolidado do Período", "16663803"),
+                    ("3.09.01", "Atribuído a Sócios da Empresa Controladora", "16005964"),
+                    ("3.09.02", "Atribuído a Sócios Não Controladores", "657839"),
+                    ("3.99", "Lucro por Ação - (R$ / Ação)", "0"),
+                    ("3.99.01", "Lucro Básico por Ação", "0"),
+                    ("3.99.02", "Lucro Diluído por Ação", "0"),
+                ],
+                bpp_con=[("2.08", "Patrimônio Líquido Consolidado", "80293552")],
+                dre_ind=[
+                    ("3.11", "Reversão dos Juros sobre Capital Próprio", "0"),
+                    ("3.13", "Lucro/Prejuízo do Período", "15947050"),
+                    ("3.99", "Lucro por Ação - (R$ / Ação)", "1,40"),
+                ],
+                bpp_ind=[("2.05", "Patrimônio Líquido", "69969626")],
+            ),
+            "BPAC11", "00.000.000/0001-91", "DFP", 2025,
+        )
+        mapa = {item["metrica"]: item for item in fatos}
+        self.assertEqual(mapa["lucro_liquido"]["valor"], 16_005_964_000)
+        self.assertEqual(mapa["lucro_liquido"]["conta_codigo"], "3.09.01")
+        self.assertEqual(mapa["lucro_liquido"]["escopo"], "CONSOLIDADO")
+        self.assertEqual(mapa["patrimonio_liquido"]["valor"], 80_293_552_000)
+        self.assertEqual(mapa["lpa_diluido"]["valor"], 1.40)
+        self.assertEqual(mapa["lpa_diluido"]["escopo"], "INDIVIDUAL")
 
     def test_nao_le_lpa_de_fluxo_de_caixa_por_descricao(self):
         campos = "CNPJ_CIA;DT_REFER;DT_INI_EXERC;DT_FIM_EXERC;ORDEM_EXERC;CD_CONTA;DS_CONTA;VL_CONTA;ESCALA_MOEDA\n"
