@@ -1,0 +1,65 @@
+name: Coleta de proventos e eventos
+
+on:
+  schedule:
+    # 21h00 de Brasília, seg–sex, após a noturna (19h15) e o processamento
+    # documental (20h30). A coleta é leve e rotativa (20 tickers por classe),
+    # e o Yahoo/B3 já refletem o pregão do dia. Este schedule é o backup do
+    # agendador principal (cron-job.org, job robo-proventos-21h00).
+    - cron: '0 0 * * 2-6'
+  workflow_dispatch:
+    inputs:
+      limite_por_classe:
+        description: Tickers por classe em cada rodada (rotação diária)
+        required: false
+        default: '20'
+      janela_dias:
+        description: Janela de busca em dias (30–120)
+        required: false
+        default: '75'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coleta-proventos
+  cancel-in-progress: false
+
+jobs:
+  coletar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      GOOGLE_CREDS: ${{ secrets.GOOGLE_CREDENTIALS }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_ADMIN_ID: ${{ secrets.TELEGRAM_ADMIN_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Instalar dependências
+        run: pip install -r requirements.txt
+      - name: Criar credencial temporária do Google
+        shell: python
+        run: |
+          import os
+          with open('credenciais.json', 'w', encoding='utf-8') as arquivo:
+              arquivo.write(os.environ['GOOGLE_CREDS'])
+      - name: Coletar proventos e eventos
+        id: coletar
+        run: python -m scripts.coletar_proventos_eventos --limite-por-classe "${{ inputs.limite_por_classe || '20' }}" --janela-dias "${{ inputs.janela_dias || '75' }}" --arquivo-resultado "$GITHUB_OUTPUT"
+      - name: Avisar administrador sobre conclusão parcial
+        if: success() && steps.coletar.outputs.status == 'PARCIAL'
+        continue-on-error: true
+        env:
+          FALHA_PARCIAL: 'true'
+          ETAPA_FALHA: coleta de proventos parcial; consulte a Central de Controle
+        run: python -m scripts.notificar_falha_workflow
+      - name: Avisar administrador somente sobre falha
+        if: failure() && !cancelled()
+        continue-on-error: true
+        env:
+          ETAPA_FALHA: coleta de proventos e eventos
+        run: python -m scripts.notificar_falha_workflow
