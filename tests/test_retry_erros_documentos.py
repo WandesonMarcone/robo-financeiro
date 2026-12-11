@@ -276,5 +276,121 @@ class TesteRetryErrosDocumentos(unittest.TestCase):
             engine.dispose()
 
 
+class TesteRetryAcopladoAoProcessamento2030(unittest.TestCase):
+    """O retry tem que rodar dentro do processamento das 20:30.
+
+    Causa (11/12/2026): o cron das 07:30 vive só no APScheduler do
+    Render (main.py) e nunca executou nenhuma vez — zero eventos
+    RETRY_ERROS_DOCUMENTOS no Neon e os 20 gerenciais em ERRO_DOWNLOAD
+    seguem com tentativas_retry = 0. O Render dorme no plano gratuito e
+    todo o trabalho agendado roda via GitHub Actions (cron-job.org). Sem
+    este acoplamento o retry continua sem rodar. Contra o código antigo
+    estes testes FALHAM: o script nem importa
+    rotina_retry_erros_documentos, então o patch levanta AttributeError.
+    """
+
+    def _resultado_lote(self, **extras):
+        base = {
+            "fila": 0, "lote": 0, "processados": 1, "salvo_drive": 1,
+            "revisao": 0, "erros": 0, "sem_fonte": 0, "adiados": 0,
+            "notificados": 0, "itens": [], "erro": None,
+        }
+        base.update(extras)
+        return SimpleNamespace(**base)
+
+    def _resultado_retry(self, **extras):
+        base = {
+            "fila": 2, "tentados": 2, "recuperados": 1, "ainda_em_erro": 1,
+            "adiados": 0, "esgotados": 0, "persistentes": 1, "erro": None,
+            "itens": [],
+        }
+        base.update(extras)
+        return SimpleNamespace(**base)
+
+    def _rodar_main(self, retry):
+        from unittest.mock import MagicMock
+
+        from scripts import processar_documentos_pendentes as script
+
+        ordem = []
+        if isinstance(retry, Exception):
+            def _retry():
+                ordem.append("retry")
+                raise retry
+        else:
+            def _retry():
+                ordem.append("retry")
+                return retry
+
+        def _pendentes(limite=None, **_kwargs):
+            ordem.append("pendentes")
+            return self._resultado_lote()
+
+        def _acoes(limite=None, **_kwargs):
+            ordem.append("acoes")
+            return self._resultado_lote(processados=0, salvo_drive=0)
+
+        registrar = MagicMock()
+        concluir = MagicMock()
+        with patch.object(script, "iniciar_evento", return_value=1), \
+             patch.object(script, "concluir_evento", concluir), \
+             patch.object(script, "registrar_resultado", registrar), \
+             patch.object(script, "arquivar_fora_da_janela", return_value={
+                 "fiis": 0, "acoes": 0, "inicio_fiis": "2026-12-01",
+                 "inicio_acoes": "2026-12-01", "fim": "2026-12-11"}), \
+             patch.object(script, "reclassificar_apresentacoes_resultados_acoes",
+                          return_value=0), \
+             patch.object(script, "rotina_retry_erros_documentos",
+                          side_effect=_retry), \
+             patch.object(script, "rotina_processar_pendentes",
+                          side_effect=_pendentes), \
+             patch.object(script, "rotina_processar_acoes",
+                          side_effect=_acoes), \
+             patch.object(script, "corrigir_taxonomia_fiis",
+                          return_value={"quantidade_corrigida": 0}), \
+             patch("atualizador_documentos.enviar_relatorio_processamento_documental",
+                   return_value=True):
+            script.main()
+        return ordem, registrar, concluir
+
+    def test_retry_roda_antes_da_fila_e_vai_para_o_painel(self):
+        ordem, registrar, concluir = self._rodar_main(self._resultado_retry())
+        self.assertEqual(ordem, ["retry", "pendentes", "acoes"])
+        detalhes = registrar.call_args.args[1]
+        retry = detalhes["retry_erros"]
+        self.assertEqual(retry["fila"], 2)
+        self.assertEqual(retry["tentados"], 2)
+        self.assertEqual(retry["recuperados"], 1)
+        self.assertEqual(retry["ainda_em_erro"], 1)
+        self.assertEqual(retry["persistentes"], 1)
+        mensagem = concluir.call_args.kwargs["mensagem"]
+        self.assertIn(
+            "retry de erros: elegíveis=2, recuperados=1, "
+            "ainda em erro=1, persistentes=1.", mensagem)
+
+    def test_persistentes_geram_alerta_no_resumo(self):
+        _ordem, _registrar, concluir = self._rodar_main(
+            self._resultado_retry())
+        mensagem = concluir.call_args.kwargs["mensagem"]
+        self.assertIn(
+            "Atenção: 1 documento(s) em erro persistente", mensagem)
+        self.assertIn("RETRY_ESGOTADO", mensagem)
+
+    def test_sem_persistentes_nao_ha_alerta(self):
+        _ordem, _registrar, concluir = self._rodar_main(
+            self._resultado_retry(persistentes=0, ainda_em_erro=0,
+                                  recuperados=2))
+        mensagem = concluir.call_args.kwargs["mensagem"]
+        self.assertNotIn("Atenção:", mensagem)
+        self.assertIn("persistentes=0.", mensagem)
+
+    def test_falha_do_retry_nao_derruba_o_processamento(self):
+        ordem, registrar, concluir = self._rodar_main(RuntimeError("boom"))
+        self.assertEqual(ordem, ["retry", "pendentes", "acoes"])
+        detalhes = registrar.call_args.args[1]
+        self.assertEqual(detalhes["retry_erros"]["erro"], "retry_interrompido")
+        self.assertTrue(concluir.call_args.kwargs["sucesso"])
+
+
 if __name__ == "__main__":
     unittest.main()
