@@ -36,6 +36,47 @@ def _selecionar_novos_fiis(candidatos, existentes, limite, agora_dt):
     inicio = (bloco * limite) % len(novos)
     return [novos[(inicio + i) % len(novos)] for i in range(min(limite, len(novos)))]
 
+def _registrar_novatos_fiis_no_universo(novatos, agora_dt, session_factory=None,
+                                       disparar=None):
+    """Oportunidades também adiciona FII novo aprovado, como o Radar.
+
+    ``novatos`` já passou na triagem do garimpo (``eh_oportunidade_fii``).
+    A inserção usa o MESMO caminho do Radar
+    (``adicionar_ativos_aprovados``): vínculo empresa↔ticker automático
+    e teto diário compartilhado Radar+Oportunidades. Depois dispara a
+    coleta de informes mensais (dados financeiros) na hora, sem esperar
+    o dia 13; documentos/gerenciais entram na descoberta FNET seguinte
+    (08:30) porque ela lê ``ativos``, e o snapshot EOD da noturna já
+    cobre todos em ``ativos``. Nunca levanta exceção: falhar aqui não
+    derruba o garimpo — o FII continua entrando pela planilha.
+    """
+    if not novatos:
+        return {}
+    try:
+        if session_factory is None:
+            from atualizador_documentos import SessionDB
+            session_factory = SessionDB
+        eventos = [{"ticker": ticker, "classe": "FII"} for ticker in novatos]
+        with session_factory() as sessao:
+            from services.radar_adicionar_ativos import (
+                adicionar_ativos_aprovados,
+            )
+            resultado = adicionar_ativos_aprovados(
+                sessao, eventos, agora_dt.date(), origem="OPORTUNIDADES")
+        adicionados = [t["ticker"] for t in resultado.get("adicionados", [])]
+        if adicionados:
+            if disparar is None:
+                from services.github_actions import disparar_informes_fiis
+                disparar = disparar_informes_fiis
+            ok, mensagem = disparar()
+            print(f"oportunidades_fiis_novatos={adicionados} "
+                  f"informes_disparo={'ok' if ok else 'pendente'}: {mensagem}")
+        return resultado
+    except Exception as exc:
+        print(f"⚠️ Não foi possível registrar FIIs novatos no universo: {exc}")
+        return {}
+
+
 def rodar_garimpo_fiis(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, pausa_entre_ativos=0, prazo_monotonic=None, clock=time.monotonic, sleep=time.sleep):
     print("🏢 [1/5] Iniciando varredura com Yahoo Finance e Fundamentus...")
     aba_fiis = planilha.worksheet("BD_FIIs")
@@ -133,6 +174,9 @@ def rodar_garimpo_fiis(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, p
         cat_opps = []
 
     if tickers_lote is None:
+        # Oportunidades adiciona o FII novo aprovado ao universo na
+        # hora (mesmo caminho/teto do Radar) e dispara os informes dele.
+        _registrar_novatos_fiis_no_universo(novatos_garimpados, agora_dt)
         fila_total = cat_populares + cat_opps + novatos_garimpados
     else:
         solicitados = [str(t or "").strip().upper() for t in tickers_lote]
