@@ -684,6 +684,40 @@ def _origem_documento(documento) -> tuple[str, str]:
     return "Origem não registrada", ""
 
 
+
+def _leituras_ia_documento(documento) -> dict | None:
+    """As duas leituras da dupla checagem, quando persistidas em resumo_ia.
+
+    Só tipo/confiança de cada checagem (sem provedor/modelo): é o que o
+    administrador precisa para decidir a revisão. Ausente/ilegível -> None,
+    nunca um valor inventado.
+    """
+    import json
+    bruto = getattr(documento, "resumo_ia", None)
+    if not bruto:
+        return None
+    try:
+        dados = json.loads(bruto)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(dados, dict):
+        return None
+    leituras = []
+    for chave in ("checagem_1", "checagem_2"):
+        checagem = dados.get(chave) or {}
+        if isinstance(checagem, dict) and checagem.get("tipo"):
+            leituras.append({
+                "tipo": str(checagem["tipo"]),
+                "confianca": checagem.get("confianca"),
+            })
+    if not leituras:
+        return None
+    return {
+        "leituras": leituras,
+        "acordo": bool(dados.get("acordo")),
+        "motivo": dados.get("motivo_dupla_checagem"),
+    }
+
 def _serializar_documento(documento, ticker: str, tipo_ativo: str | None = None) -> dict:
     """Campos seguros e úteis para auditoria documental no painel."""
     origem, origem_url = _origem_documento(documento)
@@ -701,6 +735,7 @@ def _serializar_documento(documento, ticker: str, tipo_ativo: str | None = None)
         "id_origem": str(documento.id_b3 or "") if getattr(documento, "id_b3", None) else "",
         "asset_type": tipo_ativo or getattr(getattr(documento, "ativo", None), "tipo", ""),
         "tem_resumo": bool(documento.resumo_ia),
+        "leituras_ia": _leituras_ia_documento(documento),
     }
 
 
@@ -725,6 +760,58 @@ def _documentos_para_painel(ticker: str | None = None, status: str | None = None
     finally:
         session.close()
 
+
+
+def _cadastros_pendentes_para_painel(limite: int = 50) -> list[dict]:
+    """Solicitações de cadastro aguardando decisão (bloco Precisa de você)."""
+    from pipeline_dados.modelos_usuarios import STATUS_PENDENTE
+    from pipeline_dados.repositorio_usuarios import RepositorioUsuarios
+
+    repositorio = RepositorioUsuarios()
+    pendentes = repositorio.listar_por_status(
+        STATUS_PENDENTE, limite=min(max(int(limite), 1), 200))
+    return [{
+        "id": dto.id,
+        "name": dto.nome or "Sem nome",
+        "email": dto.email or "",
+        "status": dto.status,
+        "created_at": dto.criado_em.isoformat() if dto.criado_em else None,
+        "favorites": repositorio.obter_favoritos_pendentes(dto.id),
+    } for dto in pendentes]
+
+
+def _pendencias_para_painel() -> dict:
+    """As três filas que exigem decisão do administrador, numa chamada só.
+
+    Cada fila é isolada: se uma fonte falhar, as outras continuam e a
+    falha aparece em ``erros`` — o Início nunca quebra por uma fila só.
+    """
+    from services.pergunta_classificacao_fii import (
+        listar_perguntas_pendentes,
+    )
+
+    filas = {}
+    erros = {}
+    fontes = {
+        "documentos": lambda: _documentos_para_painel(
+            status="AGUARDANDO_REVISAO", limite=50),
+        "classificacoes": listar_perguntas_pendentes,
+        "cadastros": _cadastros_pendentes_para_painel,
+    }
+    for nome, buscar in fontes.items():
+        try:
+            filas[nome] = buscar()
+        except Exception:
+            logger.exception("Fila de pendências %s indisponível", nome)
+            filas[nome] = []
+            erros[nome] = "Não foi possível consultar esta fila agora."
+    return {
+        "documentos": filas["documentos"],
+        "classificacoes": filas["classificacoes"],
+        "cadastros": filas["cadastros"],
+        "total": sum(len(filas[nome]) for nome in fontes),
+        "erros": erros,
+    }
 
 def _cobertura_documental() -> dict:
     """Resumo factual da base documental gravada no Neon."""
@@ -913,6 +1000,13 @@ def tipos_documento():
     catalogo = TIPOS_DOC_ACAO if tipo_ativo == "ACAO" else TIPOS_DOC_FII
     tipos = list(dict.fromkeys(nome for nome in catalogo.values() if nome))
     return jsonify({"asset_type": tipo_ativo, "types": tipos})
+
+
+@admin_api.route("/api/admin/pendencias", methods=["GET"])
+@exige_admin
+def pendencias():
+    """Bloco "Precisa de você": documentos, classificações e cadastros."""
+    return jsonify(_pendencias_para_painel())
 
 
 @admin_api.route("/api/admin/operations", methods=["GET"])
@@ -1621,6 +1715,35 @@ def executar_comando():
             alvo = documento.ativo.ticker
         finally:
             session.close()
+        if status_documento == "AGUARDANDO_REVISAO":
+            # "Salvar no Drive" na revisão = aceitar o tipo oficial atual
+            # e organizar (mesmo confirmar_classificacao_manual do botão
+            # Classificar, sem trocar o tipo). Tipo fora do catálogo
+            # oficial não é aceito às cegas: exige Classificar.
+            from atualizador_documentos import confirmar_classificacao_manual
+            from config import TIPOS_DOC_ACAO, TIPOS_DOC_FII
+            session = SessionDB()
+            try:
+                documento = session.query(DocumentosQualitativos).filter_by(id=documento_id).first()
+                if not documento:
+                    return jsonify({"message": "Documento não encontrado."}), 404
+                if documento.status_processamento != "AGUARDANDO_REVISAO":
+                    return jsonify({"message": f"Este documento já saiu da revisão ({documento.status_processamento}); nada foi alterado."}), 409
+                tipo_ativo = str(getattr(documento.ativo.tipo, "value", documento.ativo.tipo)).upper()
+                tipos_permitidos = set((TIPOS_DOC_ACAO if tipo_ativo == "ACAO" else TIPOS_DOC_FII).values())
+                tipo_atual = documento.tipo_documento
+                if tipo_atual not in tipos_permitidos:
+                    return jsonify({"message": f"O tipo atual ('{tipo_atual}') não está no catálogo oficial; use Classificar para escolher o tipo."}), 409
+                link = confirmar_classificacao_manual(documento, tipo_atual)
+                if not link:
+                    raise RuntimeError("arquivo_nao_organizado_no_drive")
+                session.commit()
+                return jsonify({"message": f"Documento de {alvo} salvo no Drive como '{tipo_atual}'."})
+            except Exception:
+                session.rollback()
+                return jsonify({"message": "Não foi possível organizar o PDF no Drive; o documento continua aguardando revisão."}), 502
+            finally:
+                session.close()
         if status_documento == "PENDENTE":
             tarefa = _registrar_tarefa(action, f"Organização no Drive: {alvo}", alvo)
             _executar_em_background(tarefa, rotina_processar_pendentes, documento_id)
@@ -1664,6 +1787,133 @@ def executar_comando():
             return jsonify({"message": "Não foi possível organizar o PDF no Drive; o tipo não foi alterado. Tente 'Salvar no Drive' ou consulte a origem do documento."}), 502
         finally:
             session.close()
+
+    if action == "responder_classificacao_fii":
+        # Decisão da pergunta de classificação pela Central: mesma lógica
+        # do botão do Telegram (responder_pergunta_classificacao revalida
+        # o estado; pergunta já respondida/encerrada não é sobrescrita).
+        from services.pergunta_classificacao_fii import (
+            OPCOES_CLASSIFICACAO,
+            encerrar_mensagem_pergunta,
+            listar_perguntas_pendentes,
+            responder_pergunta_classificacao,
+        )
+        try:
+            pergunta_id = int(dados.get("pergunta_id"))
+            if pergunta_id <= 0:
+                raise ValueError
+        except (TypeError, ValueError):
+            return jsonify({"message": "Pergunta inválida."}), 400
+        opcao = str(dados.get("opcao") or "").strip().lower()
+        if opcao not in OPCOES_CLASSIFICACAO:
+            return jsonify({"message": "Escolha Papel, Tijolo, Híbrido ou FOF."}), 400
+        # Captura a mensagem do Telegram antes de responder para poder
+        # encerrá-la depois (best-effort; falha não desfaz a decisão).
+        mensagem_telegram = next(
+            (item for item in listar_perguntas_pendentes()
+             if item["id"] == pergunta_id),
+            None,
+        )
+        try:
+            resultado = responder_pergunta_classificacao(pergunta_id, opcao)
+        except Exception:
+            logger.exception("Falha ao responder classificação pela Central")
+            return jsonify({"message": "Não foi possível gravar a classificação. A pergunta continua pendente; tente de novo."}), 502
+        status_resultado = resultado.get("status")
+        if status_resultado == "nao_encontrada":
+            return jsonify({"message": "Pergunta não encontrada."}), 404
+        if mensagem_telegram:
+            if status_resultado == "respondida":
+                texto = (
+                    f"✅ {resultado['ticker']} classificado como "
+                    f"{resultado['tipo']} / {resultado['segmento']} "
+                    "pela Central de Controle.\n"
+                    "Decisão manual bloqueada e BD_FIIs atualizada."
+                )
+            elif status_resultado == "encerrada_outra_via":
+                texto = (
+                    f"ℹ️ {resultado.get('ticker', 'Este FII')} já foi "
+                    "classificado por outra via. Pergunta encerrada sem "
+                    "alterar a classificação."
+                )
+            else:
+                texto = "ℹ️ Esta pergunta já foi encerrada."
+            encerrar_mensagem_pergunta(
+                mensagem_telegram.get("chat_id"),
+                mensagem_telegram.get("message_id"),
+                texto,
+            )
+        if status_resultado == "respondida":
+            mensagem = (
+                f"{resultado['ticker']} classificado como "
+                f"{resultado['tipo']} / {resultado['segmento']}."
+            )
+        elif status_resultado == "encerrada_outra_via":
+            mensagem = (
+                f"{resultado.get('ticker', 'O FII')} já estava classificado "
+                f"({resultado.get('tipo') or 'N/D'} / "
+                f"{resultado.get('segmento') or 'N/D'}); nada foi alterado."
+            )
+        else:
+            mensagem = "Esta pergunta já foi encerrada; nada foi alterado."
+        return jsonify({"message": mensagem, "resultado": status_resultado})
+    if action in ("aprovar_cadastro", "rejeitar_cadastro"):
+        # Mesma decisão do cartão do Telegram: só solicitação ainda
+        # pendente, revalidada na gravação (origens_permitidas), clique
+        # repetido idempotente, favoritos aplicados/descartados e
+        # solicitante avisado só quando houve mudança real.
+        from pipeline_dados.modelos_usuarios import (
+            STATUS_APROVADO,
+            STATUS_PENDENTE,
+            STATUS_REJEITADO,
+        )
+        from pipeline_dados.repositorio_usuarios import RepositorioUsuarios
+        try:
+            usuario_id = int(dados.get("usuario_id"))
+            if usuario_id <= 0:
+                raise ValueError
+        except (TypeError, ValueError):
+            return jsonify({"message": "Solicitação inválida."}), 400
+        aprovar = action == "aprovar_cadastro"
+        alvo = STATUS_APROVADO if aprovar else STATUS_REJEITADO
+        rotulo = "aprovado" if aprovar else "rejeitado"
+        repositorio = RepositorioUsuarios()
+        try:
+            decidir = repositorio.aprovar if aprovar else repositorio.rejeitar
+            dto, mudou = decidir(
+                usuario_id, origens_permitidas={STATUS_PENDENTE})
+        except Exception:
+            logger.exception("Falha ao decidir cadastro pela Central")
+            return jsonify({"message": "Não foi possível gravar a decisão agora. A solicitação continua como está; tente de novo."}), 502
+        if dto is None:
+            return jsonify({"message": "Solicitação não encontrada."}), 404
+        if not mudou and dto.status != alvo:
+            return jsonify({
+                "message": (
+                    "Esta solicitação já não está pendente "
+                    f"(situação atual: {dto.status}); nada foi alterado."
+                ),
+            }), 409
+        try:
+            from bot import cadastro as cadastro_bot
+            if dto.status == STATUS_APROVADO:
+                cadastro_bot.aplicar_favoritos_pendentes(usuario_id)
+            else:
+                cadastro_bot.descartar_favoritos_pendentes(usuario_id)
+            if mudou:
+                cadastro_bot.notificar_usuario(dto)
+        except Exception:
+            # A decisão já está gravada; favoritos/aviso são best-effort
+            # aqui (mesmo espírito do fluxo do Telegram, que também não
+            # desfaz a decisão se o aviso falhar).
+            logger.exception(
+                "Decisão de cadastro gravada, mas favoritos/aviso falharam")
+        nome = dto.nome or "Solicitante"
+        mensagem = (
+            f"{nome} {rotulo}." if mudou
+            else f"{nome} já constava como {rotulo}."
+        )
+        return jsonify({"message": mensagem, "mudou": bool(mudou)})
 
     from services import orquestrador
     acoes = {
