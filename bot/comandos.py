@@ -350,7 +350,8 @@ def acionar_varredura_manual(message):
     chat_id = message.chat.id
     texto = (message.text or "").split()
     from services.configuracoes_sistema import obter_janela_documentos_dias
-    janela_configurada = obter_janela_documentos_dias()
+    # Varredura FNET é de FIIs: teto é a janela FII do painel (item 40).
+    janela_configurada = obter_janela_documentos_dias(classe="FII")
     dias = janela_configurada
     if len(texto) > 1 and texto[1].isdigit():
         dias = min(janela_configurada, max(1, int(texto[1])))
