@@ -175,6 +175,9 @@ on:
       - 'admin/assets/app.js'
       - 'admin/assets/users.js'
       - 'tests/test_central_abas.mjs'
+      - 'tests/test_central_documentos.mjs'
+      - 'admin/index.html'
+      - 'admin/assets/app.css'
   pull_request:
     paths:
       - 'atualizador_ciclico.py'
@@ -349,6 +352,9 @@ on:
       - 'admin/assets/app.js'
       - 'admin/assets/users.js'
       - 'tests/test_central_abas.mjs'
+      - 'tests/test_central_documentos.mjs'
+      - 'admin/index.html'
+      - 'admin/assets/app.css'
 
 concurrency:
   # Em rajadas de commits, mantém somente a validação mais recente da mesma referência.
@@ -374,7 +380,7 @@ jobs:
         run: |
           node --check admin/assets/app.js
           node --check admin/assets/users.js
-          node --test tests/test_central_abas.mjs
+          node --test tests/test_central_abas.mjs tests/test_central_documentos.mjs
 
   migrations-postgres:
     # Testes do runner de migrations contra Postgres real. O job `testes`

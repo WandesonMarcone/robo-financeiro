@@ -38,7 +38,129 @@ async function prepareDocumentWorkflow(){
 async function api(path,opts={}){if(!state.api||!state.token)throw new Error('Conecte a API administrativa antes de executar.');const r=await fetch(state.api.replace(/\/$/,'')+path,{...opts,headers:{'Content-Type':'application/json','Authorization':'Bearer '+state.token,...opts.headers}});const j=await r.json().catch(()=>({message:'Resposta inválida da API.'}));if(!r.ok)throw new Error(j.message||'Falha de conexão.');return j}
 async function loadMarketAlerts(){const box=$('#market-alerts-config'),status=$('#market-alerts-status');if(!state.api||!state.token){status.textContent='Conecte o painel para consultar';status.className='status neutral';return}try{const data=await api('/api/admin/settings/market-alerts'),cfg=data.config||{};const labels={ACAO:'Ações',FII:'FIIs',ETF:'ETFs',BDR:'BDRs'};box.innerHTML=['ACAO','FII','ETF','BDR'].map(classe=>{const x=cfg[classe]||{};return `<fieldset><legend>${labels[classe]}</legend><label>Alta diária (%)<input type=number min=0.1 max=100 step=0.1 data-alert-class=\"${classe}\" data-alert-field=\"daily_up\" value=\"${Number(x.daily_up)||0}\"></label><label>Queda diária (%)<input type=number min=0.1 max=100 step=0.1 data-alert-class=\"${classe}\" data-alert-field=\"daily_down\" value=\"${Number(x.daily_down)||0}\"></label><label>Movimento semanal (%)<input type=number min=0.1 max=100 step=0.1 data-alert-class=\"${classe}\" data-alert-field=\"weekly\" value=\"${Number(x.weekly)||0}\"></label><label><input type=checkbox data-alert-class=\"${classe}\" data-alert-field=\"enabled\" ${x.enabled?'checked':''}> Ativo</label></fieldset>`}).join('')+`<fieldset><legend>Regras gerais</legend><label>Multiplicador extraordinário<input type=number min=1 max=5 step=0.1 data-alert-global=\"extraordinary_multiplier\" value=\"${Number(cfg.global?.extraordinary_multiplier)||2}\"></label><label>Limite do resumo antigo do catálogo (varredura ampla envia todos)<input type=number min=1 max=20 step=1 data-alert-global=\"weekly_top_n\" value=\"${Number(cfg.global?.weekly_top_n)||2}\"></label><label><input type=checkbox data-alert-global=\"admin_all_market\" ${cfg.global?.admin_all_market?'checked':''}> Administrador recebe todo o mercado</label><label><input type=checkbox data-alert-global=\"users_holdings_only\" ${cfg.global?.users_holdings_only?'checked':''}> Usuários recebem somente ativos da carteira</label><label><input type=checkbox data-alert-global=\"users_extraordinary\" ${cfg.global?.users_extraordinary?'checked':''}> Usuários recebem alertas extraordinários</label></fieldset><fieldset><legend>Filtros da varredura de toda a bolsa</legend><label>Preço mínimo (R$)<input type=number min=0.01 max=1000000 step=0.01 data-alert-global="min_price" value="${Number(cfg.global?.min_price ?? 1)}"></label><label>Volume estimado mínimo (R$)<input type=number min=0 max=1000000000 step=1000 data-alert-global="min_volume" value="${Number(cfg.global?.min_volume ?? 100000)}"></label><p>A brapi não informa o número de negócios na listagem ampla. Os filtros de preço, volume estimado e porcentagens se aplicam a ações e FIIs.</p></fieldset>`;status.textContent='Limites carregados';status.className='status ok'}catch(e){status.textContent=e.message;status.className='status error'}}
 async function saveMarketAlerts(){const status=$('#market-alerts-status'),config={ACAO:{},FII:{},ETF:{},BDR:{},global:{}};$$('[data-alert-class]').forEach(x=>{const c=x.dataset.alertClass,f=x.dataset.alertField;config[c][f]=x.type==='checkbox'?x.checked:Number(x.value)});$$('[data-alert-global]').forEach(x=>{config.global[x.dataset.alertGlobal]=x.type==='checkbox'?x.checked:Number(x.value)});try{await api('/api/admin/settings/market-alerts',{method:'POST',body:JSON.stringify({config})});status.textContent='Alertas salvos no Neon';status.className='status ok'}catch(e){status.textContent=e.message;status.className='status error'}}
-async function loadDocumentRules(){const box=$('#document-rules-config'),status=$('#document-rules-status');if(!state.api||!state.token)return;try{const data=await api('/api/admin/settings/document-rules');const norm=x=>String(x).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();const labels={ACAO:'Ações',FII:'Fundos imobiliários'};box.innerHTML=Object.entries(data.available||{}).map(([classe,tipos])=>{const regra=data.rules?.[classe]||{days:30,types:[]};return `<fieldset><legend>${esc(labels[classe]||classe)}</legend><label>Dias da varredura<input type="number" min="${data.min_days||1}" max="${data.max_days||365}" data-doc-days="${esc(classe)}" value="${Number(regra.days)||30}"></label>${tipos.map(tipo=>`<label><input type="checkbox" data-rule-type="${esc(classe)}" value="${esc(tipo)}" ${(regra.types||[]).some(x=>norm(x)===norm(tipo))?'checked':''}> ${esc(tipo)}</label>`).join('')}</fieldset>`}).join('');status.textContent='Regras carregadas';status.className='status ok'}catch(e){status.textContent=e.message;status.className='status error'}}
+// Tipos de documento agrupados por utilidade real neste sistema
+// (auditoria 11/12/2026): nem todo tipo do FNET/CVM importa. Só
+// relatório gerencial e fato relevante (ações: também release de
+// resultados) ganham texto profundo/extração de IA; os demais, se
+// marcados, são baixados, classificados por IA (custo por documento)
+// e arquivados no Drive sem extração. A camada orienta a escolha na
+// tela; a regra salva continua sendo só dias + tipos por classe.
+const DOC_LAYERS=[
+ {id:'essencial',title:'Essencial',desc:'Sem ele o sistema perde dado que usa.'},
+ {id:'recomendado',title:'Recomendado',desc:'Valor claro para acompanhar o ativo.'},
+ {id:'opcional',title:'Opcional / arquivo',desc:'Só guarda o documento; sem extração automática hoje.'},
+ {id:'ruido',title:'Ruído',desc:'Muito volume, pouco valor; normalmente deixe desmarcado.'}
+];
+const DOC_TYPE_META={
+ FII:{
+  'relatorio gerencial':['essencial','Mensal. Fonte da extração de IA: WALT, vacância, inquilinos e alavancagem.'],
+  'fato relevante':['essencial','Evento material do fundo; ganha texto profundo para a IA e alerta.'],
+  'informe mensal':['essencial','Mensal. Composição, patrimônio e cotas declarados à CVM.'],
+  'aviso aos cotistas':['essencial','Avisos do administrador, incl. distribuição e emissões.'],
+  'rendimentos':['essencial','Anúncio mensal da distribuição por cota.'],
+  'comunicado ao mercado':['recomendado','Evento relevante que não virou fato relevante.'],
+  'nova emissao de cotas':['recomendado','Oferta nova: diluição, preço e cronograma da emissão.'],
+  'demonstracoes financeiras':['recomendado','Anual auditado: balanço e resultado do fundo.'],
+  'informe trimestral':['recomendado','Composição trimestral detalhada da carteira.'],
+  'laudo de avaliacao':['recomendado','Avaliação dos imóveis; base do valor patrimonial.'],
+  'alteracao de regulamento':['recomendado','Mudança de regra, taxa ou política do fundo.'],
+  'regulamento':['recomendado','Documento-base: mandato, taxas e regras do fundo.'],
+  'apresentacao trimestral de resultados':['opcional','Rara em FII no FNET; o gerencial mensal já cobre.'],
+  'relatorio anual':['opcional','Resumo do ano; redundante com gerenciais e DF.'],
+  'relatorio do administrador':['opcional','Prestação anual do administrador.'],
+  'prospecto':['opcional','Documento da oferta; útil só durante emissão.'],
+  'relatorio do representante de cotistas':['opcional','Relato anual do representante dos cotistas.'],
+  'carta consulta':['opcional','Consulta formal de deliberação sem assembleia.'],
+  'rentabilidade':['opcional','Lâmina de rentabilidade; redundante com o informe.'],
+  'edital de convocacao':['ruido','Convocação de assembleia; a decisão vem na ata.'],
+  'boletim de voto a distancia':['ruido','Formulário de voto; sem valor analítico.'],
+  'ata de assembleia':['ruido','Registro da assembleia; sobrepõe Assembleia Geral.'],
+  'assembleia geral':['ruido','Documentos da assembleia; sobrepõe a ata.'],
+  'sumario das decisoes':['ruido','Resumo do que a assembleia decidiu.'],
+  'proposta do administrador':['ruido','Pauta proposta para a assembleia.'],
+  'oferta publica':['ruido','Sobrepõe Nova Emissão de Cotas.'],
+  'proposta emissao de cotas':['ruido','Sobrepõe Nova Emissão de Cotas.']
+ },
+ ACAO:{
+  'fato relevante':['essencial','Evento material da empresa; ganha texto profundo para a IA.'],
+  'aviso aos acionistas':['essencial','Dividendos, JCP e outros avisos ao acionista.'],
+  'demonstracoes financeiras':['essencial','ITR/DFP: resultado trimestral e anual oficial.'],
+  'apresentacao de resultados':['essencial','Release de resultados; ganha texto profundo para a IA.'],
+  'comunicado ao mercado':['recomendado','Evento relevante que não virou fato relevante.'],
+  'edital de convocacao':['ruido','Convocação de assembleia; a decisão vem na ata.'],
+  'boletim de voto a distancia':['ruido','Formulário de voto; sem valor analítico.']
+ }
+};
+const docNorm=x=>String(x??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
+function docTypeMeta(tipo,classe){
+ const meta=(DOC_TYPE_META[classe]||{})[docNorm(tipo)];
+ return meta?{layer:meta[0],desc:meta[1]}:{layer:'opcional',desc:'Documento guardado no arquivo; sem extração automática hoje.'};
+}
+function recommendedDocTypes(tipos,classe){
+ return (tipos||[]).filter(tipo=>['essencial','recomendado'].includes(docTypeMeta(tipo,classe).layer));
+}
+function renderDocumentRulesHtml(data){
+ const labels={ACAO:'Ações',FII:'Fundos imobiliários'};
+ const cards=Object.entries(data.available||{}).map(([classe,tipos])=>{
+  const regra=data.rules?.[classe]||{days:30,types:[]};
+  const marcados=new Set((regra.types||[]).map(docNorm));
+  const grupos=DOC_LAYERS.map(camada=>{
+   const itens=tipos.filter(tipo=>docTypeMeta(tipo,classe).layer===camada.id);
+   if(!itens.length)return '';
+   const linhas=itens.map(tipo=>{
+    const meta=docTypeMeta(tipo,classe);
+    return `<label class="doc-type" data-doc-search-text="${esc(docNorm(tipo+' '+meta.desc))}"><input type="checkbox" data-rule-type="${esc(classe)}" value="${esc(tipo)}" ${marcados.has(docNorm(tipo))?'checked':''}><span><b>${esc(tipo)}</b><small>${esc(meta.desc)}</small></span></label>`;
+   }).join('');
+   return `<div class="doc-layer" data-doc-layer="${camada.id}"><h4>${camada.title}<small>${camada.desc}</small></h4>${linhas}</div>`;
+  }).join('');
+  return `<fieldset class="doc-rules-card" data-doc-card="${esc(classe)}"><legend>${esc(labels[classe]||classe)}</legend><label>Dias da varredura<input type="number" min="${data.min_days||1}" max="${data.max_days||365}" data-doc-days="${esc(classe)}" value="${Number(regra.days)||30}"></label><div class="doc-rules-toolbar"><span class="status neutral" data-doc-counter="${esc(classe)}"></span><button type="button" class="secondary" data-doc-action="recommended" data-doc-class="${esc(classe)}">Selecionar recomendados</button><button type="button" class="secondary" data-doc-action="clear" data-doc-class="${esc(classe)}">Limpar</button></div><input type="search" data-doc-search="${esc(classe)}" placeholder="Buscar tipo de documento" aria-label="Buscar tipo de documento em ${esc(labels[classe]||classe)}">${grupos}</fieldset>`;
+ }).join('');
+ return `<div class="doc-rules-grid">${cards}</div>`;
+}
+function updateDocRuleCounters(){
+ $$('[data-doc-counter]').forEach(contador=>{
+  const classe=contador.dataset.docCounter;
+  const boxes=$$(`[data-rule-type="${classe}"]`);
+  contador.textContent=`${boxes.filter(x=>x.checked).length} de ${boxes.length} tipos marcados`;
+ });
+}
+function bindDocumentRules(box){
+ box.querySelectorAll('[data-doc-action]').forEach(botao=>{
+  botao.addEventListener('click',()=>{
+   const classe=botao.dataset.docClass;
+   const boxes=$$(`[data-rule-type="${classe}"]`);
+   const recomendados=new Set(recommendedDocTypes(boxes.map(x=>x.value),classe).map(docNorm));
+   boxes.forEach(x=>{x.checked=botao.dataset.docAction==='recommended'&&recomendados.has(docNorm(x.value))});
+   updateDocRuleCounters();
+  });
+ });
+ box.querySelectorAll('[data-doc-search]').forEach(busca=>{
+  busca.addEventListener('input',()=>{
+   const termo=docNorm(busca.value);
+   const card=busca.closest('[data-doc-card]');
+   card.querySelectorAll('.doc-type').forEach(linha=>{
+    linha.classList.toggle('hidden',Boolean(termo)&&!linha.dataset.docSearchText.includes(termo));
+   });
+   card.querySelectorAll('[data-doc-layer]').forEach(grupo=>{
+    const visiveis=[...grupo.querySelectorAll('.doc-type')].some(linha=>!linha.classList.contains('hidden'));
+    grupo.classList.toggle('hidden',!visiveis);
+   });
+  });
+ });
+ box.querySelectorAll('[data-rule-type]').forEach(x=>x.addEventListener('change',updateDocRuleCounters));
+ updateDocRuleCounters();
+}
+async function loadDocumentRules(){
+ const box=$('#document-rules-config'),status=$('#document-rules-status');
+ if(!state.api||!state.token)return;
+ try{
+  const data=await api('/api/admin/settings/document-rules');
+  box.innerHTML=renderDocumentRulesHtml(data);
+  bindDocumentRules(box);
+  status.textContent='Regras carregadas — a tela mostra o que está salvo; nada muda até salvar.';
+  status.className='status ok';
+ }catch(e){status.textContent=e.message;status.className='status error'}
+}
 async function saveDocumentRules(){const status=$('#document-rules-status'),rules={ACAO:{days:30,types:[]},FII:{days:30,types:[]}};$$('[data-doc-days]').forEach(x=>rules[x.dataset.docDays].days=Number(x.value));$$('[data-rule-type]:checked').forEach(x=>rules[x.dataset.ruleType].types.push(x.value));try{await api('/api/admin/settings/document-rules',{method:'POST',body:JSON.stringify({rules})});status.textContent='Regras salvas no Neon';status.className='status ok'}catch(e){status.textContent=e.message;status.className='status error'}}
 $('#save-market-alerts').onclick=saveMarketAlerts;
 
