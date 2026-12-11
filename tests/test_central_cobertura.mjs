@@ -20,7 +20,7 @@ test('painel de cobertura de conjunto em Ativos e cobertura', () => {
   assert.ok(html.includes('O que falta, por classe'));
   assert.ok(html.includes('id="coverage-summary"'));
   assert.ok(js.includes("api('/api/admin/cobertura')"));
-  assert.ok(sw.includes('estrategia-fardada-central-v12'));
+  assert.ok(sw.includes('estrategia-fardada-central-v13'));
   for (const classe of ['.cobertura-classe', '.cobertura-ok',
                         '.cobertura-lacuna', '.cobertura-tickers',
                         '.cobertura-erro']) {

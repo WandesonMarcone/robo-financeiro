@@ -19,10 +19,13 @@ test('bloco Precisa de você fica no topo do Início', () => {
   const inicio = html.indexOf('<section id="inicio" class="view active">');
   const bloco = html.indexOf('id="precisa-de-voce"');
   assert.ok(inicio >= 0 && bloco > inicio, 'bloco ausente do Início');
-  for (const depois of ['class="hero"', 'id="metrics"', 'id="timeline"']) {
-    assert.ok(bloco < html.indexOf(depois, inicio),
-      `Precisa de você deveria vir antes de ${depois}`);
-  }
+  // Veredito de saúde vem antes; hero e cartões soltos aposentados.
+  assert.ok(html.indexOf('id="saude-veredito"', inicio) < bloco,
+    'veredito de saúde deveria vir antes do Precisa de você');
+  assert.ok(bloco < html.indexOf('id="timeline"', inicio),
+    'Precisa de você deveria vir antes da timeline');
+  assert.ok(!html.includes('class="hero"'), 'hero deveria ter saído');
+  assert.ok(!html.includes('id="metrics"'), 'cartões soltos deveriam ter saído');
   assert.ok(html.includes('PRECISA DE VOCÊ'));
   assert.ok(html.includes('id="precisa-count"'));
   assert.ok(html.includes('id="precisa-list"'));
@@ -74,7 +77,7 @@ test('depois de decidir, a lista recarrega', () => {
 });
 
 test('cache do PWA subiu e CSS do bloco existe', () => {
-  assert.ok(sw.includes('estrategia-fardada-central-v12'),
+  assert.ok(sw.includes('estrategia-fardada-central-v13'),
     'cache não foi bumpado');
   assert.ok(css.includes('.precisa-grid'));
   assert.ok(css.includes('.precisa-card'));
