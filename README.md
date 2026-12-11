@@ -149,8 +149,10 @@ Sem esconder — estes são os itens abertos acompanhados no espaço
   então correções manuais de vacância (XPML11 5,3%, XPLG11 3,9%) e de
   classificação podem reverter no próximo ciclo enquanto o scraper não for
   corrigido.
-- **Outros achados de auditoria em aberto:** documentos de ações duplicados
-  (`url_pdf` sobrescrito com o link do Drive); documentos em
+- **Outros achados de auditoria em aberto:** duplicatas antigas de documentos
+  de ações (01-04/12) ainda no banco — o dedup foi fechado (braço legado
+  que repara a linha sem `url_origem`), falta a limpeza das linhas
+  legadas redundantes; documentos em
   `ERRO_DRIVE`/`ERRO_DOWNLOAD` nunca voltam à fila; token Bearer admin único
   e compartilhado; migrações 0001–0007 com lacunas e números duplicados;
   campos do Neon (vacância física/financeira, receita de imóveis etc.)

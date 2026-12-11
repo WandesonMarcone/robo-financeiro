@@ -44,13 +44,13 @@ def _zip_ipe(linhas):
     return conteudo.getvalue()
 
 
-def _linha(link, data=DATA_DOC, categoria="Apresentação de Resultados"):
+def _linha(link, data=DATA_DOC, categoria="Apresentação de Resultados", assunto="Resultado do trimestre"):
     return {
         "CNPJ_Companhia": CNPJ_BBAS3,
         "Link_Download": link,
         "Data_Referencia": data.isoformat(),
         "Categoria": categoria,
-        "Assunto": "Resultado do trimestre",
+        "Assunto": assunto,
     }
 
 
@@ -95,6 +95,107 @@ class TesteDedupDocumentosAcoes(unittest.TestCase):
             self.assertEqual(len(documentos), 1)
             self.assertEqual(documentos[0].url_origem, LINK_CVM)
             self.assertEqual(documentos[0].url_pdf, LINK_DRIVE)
+        finally:
+            sessao.close()
+            engine.dispose()
+
+    def test_documento_legado_processado_e_reparado_em_vez_de_duplicar(self):
+        """Regressao (lote 12/12): linha legada sem url_origem.
+
+        A linha foi processada antes da migration 0036: `url_pdf` ja e
+        o link do Drive e `url_origem` e NULL, entao o dedup por link
+        nao a enxerga e a coleta gravaria duplicata (foi o que gerou
+        os pares legado/novo de 01-04/12 em producao). O correto e
+        reconhecer pela identidade restante (ativo, data, tipo,
+        assunto) e REPARAR a linha com o link original, sem gravar
+        nada novo.
+        """
+        engine, sessao = _sessao_com_ativo()
+        try:
+            ativo = sessao.query(Ativo).first()
+            sessao.add(DocumentosQualitativos(
+                ativo_id=ativo.id,
+                data_publicacao=DATA_DOC,
+                tipo_documento="Apresentação de Resultados",
+                url_pdf=LINK_DRIVE,
+                url_origem=None,
+                assunto="Resultado do trimestre",
+                status_processamento="SALVO_DRIVE",
+            ))
+            sessao.commit()
+
+            resultado = _coletar(sessao, [_linha(LINK_CVM)])
+
+            documentos = sessao.query(DocumentosQualitativos).all()
+            self.assertEqual(resultado.gravados, 0)
+            self.assertEqual(resultado.ja_existentes, 1)
+            self.assertEqual(len(documentos), 1)
+            self.assertEqual(documentos[0].url_origem, LINK_CVM)
+            self.assertEqual(documentos[0].url_pdf, LINK_DRIVE)
+        finally:
+            sessao.close()
+            engine.dispose()
+
+    def test_legado_mesmo_dia_mesmo_tipo_assunto_diferente_e_gravado(self):
+        """A tripla (ativo, data, tipo) sozinha NAO e chave de dedup.
+
+        Dois comunicados distintos do mesmo dia e tipo (assuntos
+        diferentes, como GGBR4 em 01/12) nao podem ser confundidos:
+        a linha legada com outro assunto nao impede a gravacao do
+        documento novo.
+        """
+        engine, sessao = _sessao_com_ativo()
+        try:
+            ativo = sessao.query(Ativo).first()
+            sessao.add(DocumentosQualitativos(
+                ativo_id=ativo.id,
+                data_publicacao=DATA_DOC,
+                tipo_documento="Apresentação de Resultados",
+                url_pdf=LINK_DRIVE,
+                url_origem=None,
+                assunto="Outro assunto qualquer",
+                status_processamento="SALVO_DRIVE",
+            ))
+            sessao.commit()
+
+            resultado = _coletar(sessao, [_linha(LINK_CVM)])
+
+            documentos = sessao.query(DocumentosQualitativos).all()
+            self.assertEqual(resultado.gravados, 1)
+            self.assertEqual(len(documentos), 2)
+        finally:
+            sessao.close()
+            engine.dispose()
+
+    def test_legado_assunto_vazio_nao_usa_braco_legado(self):
+        """Assunto vazio nao discrimina: o braco legado nao dispara.
+
+        Com assunto vazio no documento novo, uma linha legada do
+        mesmo dia e tipo nao pode ser identificada com seguranca —
+        o coletor grava o documento (comportamento conservador: e
+        melhor uma possivel duplicata do que perder um documento
+        real). A linha legada continua protegida pelo dedup por link
+        quando o documento voltar com o link original registrado.
+        """
+        engine, sessao = _sessao_com_ativo()
+        try:
+            ativo = sessao.query(Ativo).first()
+            sessao.add(DocumentosQualitativos(
+                ativo_id=ativo.id,
+                data_publicacao=DATA_DOC,
+                tipo_documento="Apresentação de Resultados",
+                url_pdf=LINK_DRIVE,
+                url_origem=None,
+                assunto="",
+                status_processamento="SALVO_DRIVE",
+            ))
+            sessao.commit()
+
+            resultado = _coletar(sessao, [_linha(LINK_CVM, assunto="")])
+
+            documentos = sessao.query(DocumentosQualitativos).all()
+            self.assertEqual(resultado.gravados, 1)
+            self.assertEqual(len(documentos), 2)
         finally:
             sessao.close()
             engine.dispose()
