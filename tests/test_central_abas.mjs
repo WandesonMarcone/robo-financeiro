@@ -175,3 +175,38 @@ test('controle: openView("documentos") continua carregando documentos', () => {
   assert.ok(calls.includes('loadDocuments'),
     `esperava loadDocuments, chamadas: ${calls.join(', ')}`);
 });
+
+// Item 40 (auditoria 08/12): tres telas de configuracao eram apagadas
+// pelo JavaScript na inicializacao. A PR #168 restaurou "Tipos e janela
+// por classe" e removeu os paineis globais duplicados ("Janela de
+// documentos" e "Filtro de coleta"). Estes testes travam o estado:
+// painel por classe presente e carregando ao abrir "Conexao e regras",
+// nenhum codigo removendo paineis e nenhum HTML morto dos globais.
+test('openView("config") carrega alertas e regras documentais por classe', () => {
+  const { sandbox, calls } = loadCentral();
+  sandbox.openView('config');
+  assert.ok(calls.includes('loadMarketAlerts'),
+    `esperava loadMarketAlerts, chamadas: ${calls.join(', ')}`);
+  assert.ok(calls.includes('loadDocumentRules'),
+    `esperava loadDocumentRules, chamadas: ${calls.join(', ')}`);
+});
+
+test('painel de regras por classe existe e paineis globais nao voltaram', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'admin', 'index.html'), 'utf8');
+  assert.ok(html.includes('id="document-rules-config"'),
+    'painel Tipos e janela por classe ausente do HTML');
+  assert.ok(html.includes('id="save-document-rules"'),
+    'botao Salvar regras por classe ausente do HTML');
+  assert.ok(!html.includes('id="document-window-days"'),
+    'HTML morto da Janela de documentos global voltou');
+  assert.ok(!html.includes('id="document-types-config"'),
+    'HTML morto do Filtro de coleta global voltou');
+});
+
+test('app.js nao remove paineis de configuracao na inicializacao', () => {
+  const js = fs.readFileSync(APP_JS, 'utf8');
+  assert.ok(!js.includes("closest('section.panel')?.remove()"),
+    'codigo que apagava as telas de configuracao voltou');
+  assert.ok(js.includes("/api/admin/settings/document-rules"),
+    'painel nao consulta/salva mais pelas regras por classe');
+});
