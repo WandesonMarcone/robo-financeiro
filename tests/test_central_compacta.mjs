@@ -57,7 +57,7 @@ test('todas as secoes tem blocos recolhiveis fechados por padrao', () => {
 });
 
 test('nenhum painel sumiu: ids essenciais continuam no HTML', () => {
-  for (const id of ['metrics', 'main-market', 'timeline', 'health', 'workflow-runs',
+  for (const id of ['saude-veredito', 'main-market', 'timeline', 'workflow-runs',
                     'document-notifications-list', 'documents-list', 'document-rules-config',
                     'coverage-summary', 'assets-list', 'alerts-list', 'market-alerts-config',
                     'stock-opportunities-list', 'history-operations', 'history-notifications',
@@ -97,6 +97,6 @@ test('salvamentos continuam nos mesmos endpoints', () => {
 });
 
 test('cache do PWA subiu de versao e CSS compacto existe', () => {
-  assert.ok(sw.includes('estrategia-fardada-central-v12'), 'cache nao foi bumpado');
+  assert.ok(sw.includes('estrategia-fardada-central-v13'), 'cache nao foi bumpado');
   assert.ok(css.includes('.fold>summary'), 'estilo dos blocos recolhiveis ausente');
 });
