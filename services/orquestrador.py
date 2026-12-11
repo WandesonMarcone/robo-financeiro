@@ -92,15 +92,43 @@ def varredura_diaria():
 
 
 def coleta_informes_fiis():
-    """Cron mensal: informes mensais de FIIs da CVM (equivalente a /forcar_fiis)."""
+    """Cron mensal: informes mensais de FIIs da CVM (equivalente a /forcar_fiis).
+
+    Registra o evento operacional (lote 12/12): antes esta coleta não
+    deixava nenhum rastro em `eventos_operacionais` — a rodada de
+    12/11/2026 não aconteceu (ou falhou em silêncio) e só se percebeu
+    pela ausência dos dados de outubro. Com o evento, uma rodada
+    perdida aparece como ausência de COLETA_INFORMES_FIIS no mês.
+    """
+    from services.historico_operacional import (
+        concluir_evento,
+        iniciar_evento,
+        registrar_resultado,
+    )
+
     _avisar("Iniciando coleta mensal de informes de FIIs (CVM).")
+    evento = iniciar_evento(
+        "COLETA_INFORMES_FIIS",
+        origem="RENDER_CRON",
+        mensagem="Coleta mensal de informes de FIIs (CVM) iniciada.",
+    )
     try:
         from pipeline_dados.coletor_fiis import processar_informes_fiis_cvm
 
         resultado = processar_informes_fiis_cvm()
+        registrar_resultado(evento, {"mensagem": resultado.mensagem_telegram()})
+        concluir_evento(
+            evento,
+            sucesso=getattr(resultado, "status", "erro") != "erro",
+            mensagem=resultado.mensagem_telegram(),
+        )
         _avisar_relatorio_documental(resultado, titulo="📄 Informes de FIIs processados nesta coleta")
         return resultado
     except Exception as e:
+        concluir_evento(
+            evento, sucesso=False, erro=type(e).__name__,
+            mensagem="Falha na coleta mensal de informes de FIIs.",
+        )
         _avisar(f"Erro na coleta mensal de FIIs: {type(e).__name__}")
         raise
 

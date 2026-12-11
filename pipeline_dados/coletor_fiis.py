@@ -309,6 +309,16 @@ def _ler_zip_informes(conteudo):
                     )
                     if cotas_emitidas is not None:
                         consolidados[chave]["cotas_emitidas"] = cotas_emitidas
+                    valor_pat_cota = _valor_coluna(
+                        linha, "Valor_Patrimonial_Cotas"
+                    )
+                    if valor_pat_cota is not None:
+                        consolidados[chave]["valor_patrimonial_cotas"] = valor_pat_cota
+                    dy_mes = _valor_coluna(
+                        linha, "Percentual_Dividend_Yield_Mes"
+                    )
+                    if dy_mes is not None:
+                        consolidados[chave]["percentual_dividend_yield_mes"] = dy_mes
         return consolidados
 
 
@@ -420,6 +430,16 @@ def processar_informes_fiis_cvm(ano=None, session=None, http_get=None):
                 if "cotas_emitidas" in metricas
                 else None
             )
+            valor_pat_cota = (
+                _float_cvm(metricas["valor_patrimonial_cotas"])
+                if "valor_patrimonial_cotas" in metricas
+                else None
+            )
+            dy_mes = (
+                _float_cvm(metricas["percentual_dividend_yield_mes"])
+                if "percentual_dividend_yield_mes" in metricas
+                else None
+            )
             if rendimento is None:
                 metricas.pop("rendimento_por_cota", None)
 
@@ -446,6 +466,19 @@ def processar_informes_fiis_cvm(ano=None, session=None, http_get=None):
                     registro.rendimento_por_cota = rendimento
                 if "cotas_emitidas" in metricas:
                     registro.cotas_emitidas = cotas_emitidas
+                if "valor_patrimonial_cotas" in metricas:
+                    registro.valor_patrimonial_cotas = valor_pat_cota
+                if "percentual_dividend_yield_mes" in metricas:
+                    registro.percentual_dividend_yield_mes = dy_mes
+                # Proveniência (lote 12/12): antes o coletor nunca
+                # preenchia `data_coleta` — as 155 linhas estavam com
+                # ela NULL e não havia como saber quando cada linha
+                # foi coletada. Vacância NÃO vem do informe mensal
+                # (não existe nesse arquivo) e continua sem fonte aqui.
+                registro.data_coleta = datetime.now()
+                registro.fonte = "CVM — Informe Mensal"
+                registro.fonte_primaria = "CVM"
+                registro.url_origem = url
                 session.commit()
                 resultado.gravados += 1
             except Exception as erro:
