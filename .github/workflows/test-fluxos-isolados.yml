@@ -185,6 +185,8 @@ on:
       - 'tests/test_central_documentos.mjs'
       - 'tests/test_central_compacta.mjs'
       - 'tests/test_central_responsiva.mjs'
+      - 'tests/test_central_precisa.mjs'
+      - 'tests/test_pendencias_central.py'
       - 'admin/assets/dashboard.css'
       - 'admin/index.html'
       - 'admin/assets/app.css'
@@ -372,6 +374,8 @@ on:
       - 'tests/test_central_documentos.mjs'
       - 'tests/test_central_compacta.mjs'
       - 'tests/test_central_responsiva.mjs'
+      - 'tests/test_central_precisa.mjs'
+      - 'tests/test_pendencias_central.py'
       - 'admin/assets/dashboard.css'
       - 'admin/index.html'
       - 'admin/assets/app.css'
@@ -400,7 +404,7 @@ jobs:
         run: |
           node --check admin/assets/app.js
           node --check admin/assets/users.js
-          node --test tests/test_central_abas.mjs tests/test_central_documentos.mjs tests/test_central_compacta.mjs tests/test_central_responsiva.mjs
+          node --test tests/test_central_abas.mjs tests/test_central_documentos.mjs tests/test_central_compacta.mjs tests/test_central_responsiva.mjs tests/test_central_precisa.mjs
 
   migrations-postgres:
     # Testes do runner de migrations contra Postgres real. O job `testes`
