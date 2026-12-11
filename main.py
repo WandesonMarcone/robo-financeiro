@@ -5,11 +5,8 @@ import os
 import sys
 import time
 
-import pytz
 import telebot
 from flask import Flask, request
-from apscheduler.schedulers.background import BackgroundScheduler
-from apscheduler.triggers.cron import CronTrigger
 
 # 1. Configurações Globais
 import config
@@ -36,18 +33,6 @@ import bot.comandos
 import bot.handlers
 import bot.callbacks_revisao
 import bot.callbacks_menus
-
-# 4. Serviços (Orquestrador)
-from services.orquestrador import (
-    alimentar_ia,
-    auditar_drive,
-    coleta_docs_acoes,
-    coleta_informes_fiis,
-    processar_ia_acoes,
-    retry_erros_documentos,
-    snapshot_eod,
-    varredura_diaria,
-)
 
 # 5. Banco de Dados (conexão centralizada e normalizada)
 from pipeline_dados.banco_dados import Base
@@ -132,11 +117,14 @@ def index():
     return "Bot Institucional Ativo e Operante!", 200
 
 
-# ==========================================
-# ⏰ AGENDADOR DE TAREFAS (DESPERTADOR)
-# ==========================================
-fuso_horario = pytz.timezone('America/Sao_Paulo')
-scheduler = BackgroundScheduler(timezone=fuso_horario)
+# Sem agendador interno (itens 41/42, 11/12/2026): o plano Free do
+# Render dorme apos 15 min sem trafego, entao alarmes dentro do servico
+# nao tocavam (caso real: retry das 07:30 nunca rodou). Todo trabalho
+# agendado roda fora daqui, via cron-job.org disparando workflows do
+# GitHub Actions; este servico atende apenas HTTP (webhook do bot,
+# Central de Controle, logos e API da carteira). Manter o servico
+# acordado com ping de keep-alive NAO pode ressuscitar alarmes
+# duplicados -- por isso nao ha agendador interno aqui.
 
 
 def _flag_ativa(nome):
@@ -223,82 +211,9 @@ def _eh_wsgi_producao():
     )
 
 
-def registrar_jobs():
-    """Jobs combinados; ids fixos para reentrada segura no mesmo processo."""
-    jobs = (
-        (
-            "varredura_diaria",
-            varredura_diaria,
-            CronTrigger(day_of_week="mon-fri", hour=8, minute=0),
-        ),
-        (
-            "coleta_informes_fiis",
-            coleta_informes_fiis,
-            CronTrigger(day=12, hour=9, minute=0),
-        ),
-        (
-            "coleta_docs_acoes",
-            coleta_docs_acoes,
-            CronTrigger(day_of_week="tue", hour=9, minute=30),
-        ),
-        (
-            "processar_ia_acoes",
-            processar_ia_acoes,
-            CronTrigger(day_of_week="tue", hour=10, minute=0),
-        ),
-        (
-            "alimentar_ia",
-            alimentar_ia,
-            CronTrigger(day_of_week="mon-fri", hour=10, minute=0),
-        ),
-        (
-            "auditar_drive",
-            auditar_drive,
-            CronTrigger(day_of_week="sat", hour=9, minute=0),
-        ),
-        (
-            "retry_erros_documentos",
-            retry_erros_documentos,
-            CronTrigger(day_of_week="mon-fri", hour=7, minute=30),
-        ),
-        (
-            "snapshot_eod",
-            snapshot_eod,
-            CronTrigger(day_of_week="mon-fri", hour=19, minute=0),
-        ),
-    )
-    for job_id, funcao, trigger in jobs:
-        scheduler.add_job(
-            funcao,
-            trigger,
-            id=job_id,
-            replace_existing=True,
-            max_instances=1,
-            coalesce=True,
-            misfire_grace_time=3600,
-        )
-
-
-def iniciar_agendador():
-    """Registra os crons e inicia o APScheduler (timezone America/Sao_Paulo)."""
-    if scheduler.running:
-        logger.info("Agendador ja em execucao; jobs nao reinsercidos.")
-        return
-    registrar_jobs()
-    scheduler.start()
-    logger.info(
-        "Agendador iniciado: retry_erros_documentos seg-sex 07:30; "
-        "varredura_diaria seg-sex 08:00; "
-        "fiis dia 12 09:00; docs_acoes ter 09:30; ia_acoes ter 10:00; "
-        "alimentar_ia seg-sex 10:00; auditar_drive sab 09:00; "
-        "snapshot_eod seg-sex 19:00."
-    )
-
-
 def inicializar_aplicacao():
     """Efeitos colaterais de produção (chamados explicitamente no boot)."""
     criar_tabelas_se_solicitado()
-    iniciar_agendador()
     configurar_webhook()
     retomar_tarefas_interrompidas()
 
