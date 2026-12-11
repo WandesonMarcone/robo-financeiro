@@ -200,7 +200,7 @@ _METRICAS_CAPITAL = (
 )
 
 
-def _corrigir_escala_capital(fatos_por_chave):
+def _corrigir_escala_capital(fatos_por_chave, patrimonio_referencia=None):
     """Converte para unidades as quantidades de ações que vieram em milhares.
 
     O CSV de composição de capital da CVM não traz nenhuma coluna de escala:
@@ -210,41 +210,112 @@ def _corrigir_escala_capital(fatos_por_chave):
     real e o DCF divide o valor da empresa por um número 1000x menor (preço
     por ação absurdo, como R$ 31.122,49 para o ITUB4).
 
-    A correção usa o próprio lote extraído: lucro líquido / LPA diluído
+    Sinal primário, do próprio lote extraído: lucro líquido / LPA diluído
     aproxima a média ponderada de ações do período. Se a quantidade informada
     está de 100x a 10000x abaixo desse implícito, ela estava em milhares e as
     cinco métricas de capital do período são multiplicadas por 1000. A banda
     é segura contra desdobramentos (fatores de até 10:1) e contra
-    reestruturações (ex.: Azul, razão 0,26, não é tocada). Sem lucro ou LPA
-    no lote (ex.: SANB4 e CSUD3 trazem LPA 0 na própria DRE da CVM), a
-    quantidade fica como veio — limitação conhecida, não silenciada.
+    reestruturações (ex.: Azul, razão 0,26, não é tocada). Quando lucro e LPA
+    existem, esse sinal decide sozinho — o fallback abaixo nunca o sobrepõe.
+
+    Fallback, só quando lucro ou LPA falta/é zero no lote (SANB4 e CSUD3
+    trazem LPA 0 na própria DRE da CVM; CEEB3 nem tem demonstração
+    consolidada): o VPA implícito bruto, patrimônio líquido do período /
+    quantidade ex-tesouraria informada. Se ele está entre R$ 1.000 e
+    R$ 500.000, a quantidade estava em milhares: corrigida, o VPA cai para
+    R$ 1–500, faixa plausível. Abaixo de R$ 1.000 pode ser VPA real alto com
+    quantidade já em unidades (no DFP 2025, companhias em unidades com sinal
+    primário válido chegam a ~R$ 400); acima de R$ 500.000 nem a correção
+    torna o VPA plausível (escala de milhões ou pouquíssimas ações — não
+    chutamos). PL negativo ou zero não decide. Sem PL consolidado no lote,
+    ``patrimonio_referencia`` traz o PL da demonstração individual do mesmo
+    ZIP, usado só como referência de magnitude, nunca persistido como fato.
+
+    Limitação restante, conhecida: companhia em milhares com VPA real abaixo
+    de R$ 1 (VPA bruto < 1.000) e sem lucro/LPA continua como veio.
     """
+    patrimonio_referencia = patrimonio_referencia or {}
     por_fim = {}
     for (fim, metrica), fato in fatos_por_chave.items():
         if metrica in _METRICAS_CAPITAL or metrica in (
             "lucro_liquido",
             "lpa_diluido",
             "lpa_basico",
+            "patrimonio_liquido",
         ):
             por_fim.setdefault(fim, {})[metrica] = fato
-    for fatos in por_fim.values():
+    for fim, fatos in por_fim.items():
         quantidade = fatos.get("acoes_circulacao_ex_tesouraria", {}).get("valor")
+        if not quantidade or quantidade <= 0:
+            continue
         lucro = fatos.get("lucro_liquido", {}).get("valor")
         lpa = (
             fatos.get("lpa_diluido", {}).get("valor")
             or fatos.get("lpa_basico", {}).get("valor")
         )
-        if not quantidade or not lucro or not lpa:
-            continue
-        try:
-            razao = abs(lucro / lpa) / quantidade
-        except (TypeError, ValueError, ZeroDivisionError):
-            continue
-        if 100 <= razao <= 10000:
+        corrigir = False
+        if lucro and lpa:
+            try:
+                razao = abs(lucro / lpa) / quantidade
+            except (TypeError, ValueError, ZeroDivisionError):
+                razao = None
+            corrigir = razao is not None and 100 <= razao <= 10000
+        else:
+            patrimonio = fatos.get("patrimonio_liquido", {}).get("valor")
+            if not patrimonio:
+                patrimonio = patrimonio_referencia.get(fim)
+            if patrimonio and patrimonio > 0:
+                vpa_bruto = patrimonio / quantidade
+                corrigir = 1000 <= vpa_bruto <= 500_000
+        if corrigir:
             for metrica in _METRICAS_CAPITAL:
                 fato = fatos.get(metrica)
                 if fato is not None and fato.get("valor"):
                     fato["valor"] = fato["valor"] * 1000
+
+
+def _patrimonio_individual_referencia(pacote, documento, ano, cnpj_alvo):
+    """PL da demonstração individual do ZIP, só p/ magnitude (não persiste).
+
+    Companhias sem demonstração consolidada (ex.: CEEB3, ASAI3) só têm o
+    BPP_ind no pacote. O valor serve apenas de referência para o fallback
+    de escala de ``_corrigir_escala_capital``; nenhum fato _ind_ é gravado.
+    """
+    nome_alvo = f"{documento.lower()}_cia_aberta_bpp_ind_{ano}.csv"
+    nomes = {nome.lower(): nome for nome in pacote.namelist()}
+    if nome_alvo not in nomes:
+        return {}
+    referencia = {}
+    with pacote.open(nomes[nome_alvo]) as arquivo:
+        leitor = csv.DictReader(
+            io.TextIOWrapper(arquivo, encoding="latin1"), delimiter=";",
+        )
+        for linha in leitor:
+            if normalizar_cnpj(linha.get("CNPJ_CIA")) != cnpj_alvo:
+                continue
+            if _texto(linha.get("ORDEM_EXERC")) not in {"ULTIMO", ""}:
+                continue
+            descricao = _texto(linha.get("DS_CONTA"))
+            if not descricao.startswith("PATRIMONIO LIQUIDO"):
+                continue
+            if "NAO CONTROLADORES" in descricao:
+                continue
+            fim = _data(linha.get("DT_FIM_EXERC") or linha.get("DT_REFER"))
+            valor = _numero(linha.get("VL_CONTA"))
+            if not fim or valor is None:
+                continue
+            valor *= _escala(linha, "patrimonio_liquido")
+            prioridade = 10
+            if "CONSOLIDADO" in descricao:
+                prioridade = 20
+            if "ATRIBUIDO AO CONTROLADOR" in descricao:
+                prioridade = 30
+            if valor != 0:
+                prioridade += 1
+            anterior = referencia.get(fim)
+            if anterior is None or prioridade >= anterior[0]:
+                referencia[fim] = (prioridade, valor)
+    return {fim: valor for fim, (_, valor) in referencia.items()}
 
 
 def _arquivos_demonstracoes(pacote, documento, ano):
@@ -362,9 +433,24 @@ def extrair_demonstracoes_cvm(conteudo, ticker, cnpj, documento, ano):
                             "qualidade_fonte": "DERIVADO" if metrica == "acoes_circulacao_ex_tesouraria" else "OFICIAL",
                             "url_origem": URL_CVM[documento].format(ano=ano), "_prioridade": versao,
                         }
+        # Sem PL consolidado em algum período com capital, o PL individual
+        # do mesmo ZIP serve de referência de magnitude ao fallback de
+        # escala (não é persistido). Ver _corrigir_escala_capital.
+        patrimonio_referencia = {}
+        periodos_capital = {
+            fim for (fim, metrica) in fatos_por_chave
+            if metrica == "acoes_circulacao_ex_tesouraria"
+        }
+        if any(
+            (fim, "patrimonio_liquido") not in fatos_por_chave
+            for fim in periodos_capital
+        ):
+            patrimonio_referencia = _patrimonio_individual_referencia(
+                pacote, documento, ano, cnpj_alvo,
+            )
     # A composição de capital da CVM não traz escala: corrige as quantidades
     # que vieram em milhares antes de persistir (ver _corrigir_escala_capital).
-    _corrigir_escala_capital(fatos_por_chave)
+    _corrigir_escala_capital(fatos_por_chave, patrimonio_referencia)
     fatos = []
     for fato in fatos_por_chave.values():
         fato.pop("_prioridade", None)
