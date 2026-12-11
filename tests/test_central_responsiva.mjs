@@ -76,9 +76,9 @@ test('tablet intermediario coerente', () => {
 
 test('nenhum painel sumiu e cache do PWA subiu', () => {
   for (const id of ['document-rules-config', 'save-document-rules',
-                    'market-alerts-config', 'api-token', 'command-grid',
+                    'market-alerts-config', 'api-token', 'fold-config-comandos',
                     'assets-list', 'metrics']) {
     assert.ok(html.includes(`id="${id}"`), `painel ${id} sumiu`);
   }
-  assert.ok(sw.includes('estrategia-fardada-central-v10'), 'cache nao foi bumpado');
+  assert.ok(sw.includes('estrategia-fardada-central-v11'), 'cache nao foi bumpado');
 });
