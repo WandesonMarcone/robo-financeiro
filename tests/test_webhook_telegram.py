@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+from services.inicializacao_app import eh_wsgi_producao, em_teste
 from services.webhook_telegram import (
     caminho_webhook,
     registrar_webhook,
@@ -118,6 +119,73 @@ class TestMainUsaDesenhoNovo(unittest.TestCase):
     def test_handler_rejeita_segredo_invalido_com_403(self):
         self.assertIn("segredo_webhook_valido(cabecalho_segredo, segredo_webhook)", self.fonte)
         self.assertIn('return "Erro", 403', self.fonte)
+
+
+class TestBootProducaoNaoConfundeUnittestTransitivo(unittest.TestCase):
+    """Regressão item 13: ``unittest`` em sys.modules não é teste.
+
+    Em produção, ``unittest`` entra transitivamente (main →
+    bot.callbacks_revisao → modules.GoogleDriveManager →
+    googleapiclient.discovery → httplib2/pyparsing). A detecção antiga
+    tratava isso como teste, o boot de produção nunca rodava sob
+    gunicorn/Render e o ``setWebhook`` com ``secret_token`` nunca era
+    chamado — o Telegram recebia 403 ao entregar updates.
+    """
+
+    def test_unittest_transitivo_nao_e_teste(self):
+        self.assertFalse(
+            em_teste(
+                modulos={"unittest": object(), "gunicorn": object()},
+                argv=["gunicorn"],
+                environ={"RENDER": "true"},
+            )
+        )
+
+    def test_wsgi_producao_com_unittest_transitivo(self):
+        self.assertTrue(
+            eh_wsgi_producao(
+                "main",
+                modulos={"unittest": object(), "gunicorn": object()},
+                argv=["gunicorn"],
+                environ={"RENDER": "true"},
+            )
+        )
+
+    def test_pytest_continua_sendo_teste(self):
+        self.assertTrue(
+            em_teste(modulos={"pytest": object()}, argv=["pytest"], environ={})
+        )
+        self.assertTrue(
+            em_teste(
+                modulos={},
+                argv=["pytest"],
+                environ={"PYTEST_CURRENT_TEST": "x"},
+            )
+        )
+        self.assertFalse(
+            eh_wsgi_producao(
+                "main",
+                modulos={"pytest": object(), "gunicorn": object()},
+                argv=["pytest"],
+                environ={"RENDER": "true"},
+            )
+        )
+
+    def test_unittest_runner_continua_sendo_teste(self):
+        self.assertTrue(
+            em_teste(
+                modulos={"unittest": object()},
+                argv=["/usr/lib/python3.12/unittest/__main__.py"],
+                environ={},
+            )
+        )
+
+    def test_main_nao_usa_presenca_de_unittest_como_teste(self):
+        fonte = (Path(__file__).resolve().parent.parent / "main.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn('("unittest", "pytest", "_pytest")', fonte)
+        self.assertIn("from services.inicializacao_app import eh_wsgi_producao", fonte)
 
 
 if __name__ == "__main__":

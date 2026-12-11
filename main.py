@@ -1,6 +1,5 @@
 import logging
 import os
-import sys
 
 import telebot
 from flask import Flask, request
@@ -161,37 +160,16 @@ def configurar_webhook():
         logger.exception("TELEGRAM - falha ao configurar webhook (%s).", type(exc).__name__)
 
 
-def _em_teste():
-    """Importacao em unittest/pytest nao deve agendar jobs nem registrar webhook."""
-    if os.environ.get("PYTEST_CURRENT_TEST"):
-        return True
-    return any(
-        nome in sys.modules
-        for nome in ("unittest", "pytest", "_pytest")
-    )
+from services.inicializacao_app import eh_wsgi_producao
 
 
 def _eh_wsgi_producao():
-    """Gunicorn (e equivalentes) importam o modulo sem ``__main__``.
-
-    Sem isso o agendador so subia com ``ROBO_INICIAR_NO_IMPORT=1`` ou
-    ``python main.py``, e o cron das 08:00 nunca disparava no Render.
-    """
-    if _em_teste():
-        return False
-    if __name__ == "__main__":
-        return False
-    if "gunicorn" in sys.modules:
-        return True
-    servidor = (os.environ.get("SERVER_SOFTWARE") or "").lower()
-    if "gunicorn" in servidor:
-        return True
-    if os.environ.get("RENDER"):
-        return True
-    return any(
-        chave.startswith("GUNICORN_") or chave.startswith("RENDER_")
-        for chave in os.environ
-    )
+    # A detecção vive em services.inicializacao_app: a presença de
+    # ``unittest`` em sys.modules NÃO indica teste (ele é importado
+    # transitivamente via googleapiclient/httplib2/pyparsing), e tratá-la
+    # como teste impedia o boot de produção — o setWebhook com
+    # secret_token nunca era chamado no Render (item 13).
+    return eh_wsgi_producao(__name__)
 
 
 def inicializar_aplicacao():
