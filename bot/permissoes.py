@@ -114,6 +114,9 @@ CALLBACKS_ADMIN_EXATOS = frozenset(
 )
 CALLBACKS_ADMIN_PREFIXOS = (
     "rev_",
+    # Decisão de classificação de FII sem evidência (botões Papel/Tijolo/
+    # Híbrido/FOF da pergunta durável): exclusiva do administrador.
+    "classfii_",
     "cad_",
     "adm_",
     # Navegacao geral por setor/segmento (lista ativos nao favoritados).
