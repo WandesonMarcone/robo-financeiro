@@ -145,11 +145,12 @@ class DescobertaInstrumentosTests(unittest.TestCase):
         planilha = Planilha(Aba(eventos, linhas=linhas))
         payload = {"stocks": [
             {"stock": "NOVO11", "name": "ETF Novo", "close": 10,
-             "change": 1, "volume": 1000, "subType": "etf"},
+             "change": 1, "volume": 2_000_000, "subType": "etf"},
         ]}
         chamados = []
         resultado = descobrir_e_cadastrar(
             "ETF", planilha=planilha,
+            buscar_existentes_neon=lambda _tipo: set(),
             get=lambda *_a, **_k: Resposta(payload),
             registrar=lambda *a, **k: chamados.append((a, k)),
         )
@@ -159,17 +160,83 @@ class DescobertaInstrumentosTests(unittest.TestCase):
     def test_descoberta_continua_quando_lista_planilha_falha(self):
         payload = {"stocks": [
             {"stock": "NOVO11", "name": "ETF Novo", "close": 10,
-             "change": 1, "volume": 1000, "subType": "etf"},
+             "change": 1, "volume": 2_000_000, "subType": "etf"},
         ]}
         chamados = []
         resultado = descobrir_e_cadastrar(
             "ETF", planilha=PlanilhaIndisponivel(),
+            buscar_existentes_neon=lambda _tipo: set(),
             get=lambda *_a, **_k: Resposta(payload),
             registrar=lambda *a, **k: chamados.append((a, k)) or {"ticker": a[0]},
             enriquecer=lambda *a, **k: {},
         )
         self.assertEqual("PENDENTE", resultado["espelho_lista"])
         self.assertEqual("NOVO11", chamados[0][0][0])
+
+    def test_descoberta_nao_reativa_desativado_no_neon(self):
+        """Lápide do enxugamento: ticker desativado no Neon (ativo=FALSE)
+        e já removido da planilha NÃO pode ser recadastrado — o upsert de
+        registrar_instrumento o reativaria (ativo=TRUE no conflito)."""
+        eventos = []
+        planilha = Planilha(Aba(eventos))  # planilha sem o ticker
+        payload = {"stocks": [
+            {"stock": "EXTRA11", "name": "ETF Extra", "close": 10,
+             "change": 1, "volume": 2_000_000, "subType": "etf"},
+        ]}
+        chamados = []
+        resultado = descobrir_e_cadastrar(
+            "ETF", planilha=planilha,
+            buscar_existentes_neon=lambda _tipo: {"EXTRA11"},
+            get=lambda *_a, **_k: Resposta(payload),
+            registrar=lambda *a, **k: chamados.append((a, k)),
+        )
+        self.assertEqual([], chamados)
+        self.assertEqual([], resultado["adicionados"])
+        self.assertEqual("OK", resultado["cadastro_neon"])
+
+    def test_descoberta_respeita_piso_de_qualidade(self):
+        """Mesmo piso do importar/Radar: ETF novo abaixo de R$ 10M de
+        volume financeiro no dia não entra pela descoberta."""
+        eventos = []
+        planilha = Planilha(Aba(eventos))
+        payload = {"stocks": [
+            {"stock": "FRACO11", "name": "ETF Fraco", "close": 10,
+             "change": 1, "volume": 1000, "subType": "etf"},
+        ]}
+        chamados = []
+        resultado = descobrir_e_cadastrar(
+            "ETF", planilha=planilha,
+            buscar_existentes_neon=lambda _tipo: set(),
+            get=lambda *_a, **_k: Resposta(payload),
+            registrar=lambda *a, **k: chamados.append((a, k)),
+        )
+        self.assertEqual([], chamados)
+        self.assertEqual(["FRACO11"], resultado["ignorados_qualidade"])
+
+    def test_descoberta_nao_cadastra_sem_conferir_o_neon(self):
+        """Sem ler o cadastro do Neon (ativos e desativados), a
+        descoberta falha fechada em vez de registrar às cegas."""
+        eventos = []
+        planilha = Planilha(Aba(eventos))
+        payload = {"stocks": [
+            {"stock": "NOVO11", "name": "ETF Novo", "close": 10,
+             "change": 1, "volume": 2_000_000, "subType": "etf"},
+        ]}
+
+        def neon_indisponivel(_tipo):
+            raise RuntimeError("Neon indisponível")
+
+        chamados = []
+        resultado = descobrir_e_cadastrar(
+            "ETF", planilha=planilha,
+            buscar_existentes_neon=neon_indisponivel,
+            get=lambda *_a, **_k: Resposta(payload),
+            registrar=lambda *a, **k: chamados.append((a, k)),
+        )
+        self.assertEqual([], chamados)
+        self.assertEqual([], resultado["adicionados"])
+        self.assertEqual("INDISPONIVEL", resultado["cadastro_neon"])
+        self.assertTrue(resultado["falhas"])
 
     def test_aba_legada_sem_cabecalho_preserva_primeiro_ativo(self):
         eventos = []

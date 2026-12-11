@@ -586,6 +586,34 @@ class ImportarDescritivosTest(unittest.TestCase):
             self.assertEqual(linha[1], 'Technology')
             self.assertEqual(linha[2], 'COLETA_NOTURNA')
 
+    def test_desativado_no_catalogo_nao_e_reativado_pelo_importar(self):
+        """Lápide do enxugamento de 2026-12-10: extra desativado
+        (ativo=FALSE) continua fora mesmo passando no piso de liquidez —
+        o importar só registra descritivo de ticker que NÃO existe no
+        catálogo; apagar a linha, ao contrário, o recriaria como novo."""
+        ativos = {('ACAO', 'ACAO3'), ('FII', 'FIIR11'),
+                  ('BDR', 'MSFT34'), ('ETF', 'IVVB11')}
+        lote = [self.cotacao('ACAO3', 'ACAO', 90, -10),
+                self.cotacao('FIIR11', 'FII', 97, -3),
+                self.cotacao('MSFT34', 'BDR', nome='Microsoft Corporation',
+                             setor='Technology', volume=40_000_000),
+                self.cotacao('IVVB11', 'ETF', nome='IVVB11',
+                             volume=15_000_000)]
+        with Session(self.engine) as sessao:
+            sessao.execute(text(
+                "INSERT INTO instrumentos_internacionais "
+                "(ticker,tipo,nome,simbolo_yahoo_br,setor,subsetor,"
+                "valor_mercado,fonte_cadastro,ativo) VALUES "
+                "('MSFT34','BDR','Microsoft Corporation','MSFT34.SA',"
+                "'Technology',NULL,NULL,'IMPORTAR_MERCADO_AMPLO',FALSE)"))
+            sessao.commit()
+            importar(sessao, ativos, lote, self.ref, 'BRAPI_LIST',
+                     self.minimos)
+            linha = sessao.execute(text(
+                "SELECT ativo FROM instrumentos_internacionais "
+                "WHERE ticker='MSFT34'")).first()
+            self.assertEqual(0, int(linha[0]))
+
     def test_importar_sem_tabela_de_catalogo_nao_perde_o_fechamento(self):
         """Migration 0034 ainda não aplicada: o catálogo falha, mas o
         fechamento já validado tem que entrar mesmo assim."""
