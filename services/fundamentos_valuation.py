@@ -279,7 +279,9 @@ def _patrimonio_individual_referencia(pacote, documento, ano, cnpj_alvo):
 
     Companhias sem demonstração consolidada (ex.: CEEB3, ASAI3) só têm o
     BPP_ind no pacote. O valor serve apenas de referência para o fallback
-    de escala de ``_corrigir_escala_capital``; nenhum fato _ind_ é gravado.
+    de escala de ``_corrigir_escala_capital``; esta referência em si não é
+    persistida (o fato de PL individual, quando existe, vem do fallback
+    restrito de ``_preencher_com_individual``).
     """
     nome_alvo = f"{documento.lower()}_cia_aberta_bpp_ind_{ano}.csv"
     nomes = {nome.lower(): nome for nome in pacote.namelist()}
@@ -325,68 +327,152 @@ def _arquivos_demonstracoes(pacote, documento, ano):
     return [nome for nome in pacote.namelist() if nome.lower() in alvos]
 
 
+# Métricas que a demonstração individual pode preencher quando a
+# consolidada está ausente ou zerada no arquivo da CVM. É um conjunto
+# deliberadamente estreito: o lucro individual da controladora (método de
+# equivalência patrimonial) é o lucro atribuído aos controladores, o LPA
+# individual usa as mesmas ações e o PL individual é o PL do controlador —
+# os três conceitos que valuation consome. Receita, EBIT, caixa etc.
+# individuais NÃO substituem os consolidados.
+_METRICAS_FALLBACK_INDIVIDUAL = {
+    "lucro_liquido", "lpa_basico", "lpa_diluido", "patrimonio_liquido",
+}
+
+
+def _arquivos_individuais(pacote, documento, ano):
+    prefixo = documento.lower() + "_cia_aberta_"
+    alvos = {f"{prefixo}{dem}_ind_{ano}.csv".lower() for dem in ("BPP", "DRE")}
+    return [nome for nome in pacote.namelist() if nome.lower() in alvos]
+
+
+def _ler_demonstracoes(pacote, arquivos, ticker, cnpj_alvo, documento, ano,
+                       escopo, metricas_permitidas=None):
+    """Lê linhas de demonstrações (con ou ind) com a regra de prioridade.
+
+    Prioridade: conta exata/3.99 vale 2, descrição vale 1; valor não-zero
+    vale +10; PL/lucro atribuídos ao controlador valem +20 — mas SOMENTE
+    com valor não-zero. Antes, uma linha atribuída zerada (3.11.01 = 0,
+    como a CVM publica para CSUD3/SBSP3/RSUL4/SEER3) tinha prioridade
+    1+20=21 e vencia o lucro consolidado real da 3.11 (2+10=12),
+    gravando lucro_liquido = 0. Regra geral que fecha a classe do erro:
+    valor zero nunca sobrescreve valor não-zero da mesma métrica/período,
+    e valor não-zero sempre sobrescreve zero. Lucro genuinamente zero
+    (todas as linhas zero) continua zero.
+    """
+    fatos_por_chave = {}
+    for nome in arquivos:
+        demonstracao = re.search(r"_(BPA|BPP|DRE|DFC_MI|DFC_MD)_(?:con|ind)_", nome, re.I)
+        demonstracao = demonstracao.group(1).upper() if demonstracao else "OUTRA"
+        with pacote.open(nome) as arquivo:
+            leitor = csv.DictReader(io.TextIOWrapper(arquivo, encoding="latin1"), delimiter=";")
+            for linha in leitor:
+                if normalizar_cnpj(linha.get("CNPJ_CIA")) != cnpj_alvo:
+                    continue
+                if _texto(linha.get("ORDEM_EXERC")) not in {"ULTIMO", ""}:
+                    continue
+                fim = _data(linha.get("DT_FIM_EXERC") or linha.get("DT_REFER"))
+                inicio = _data(linha.get("DT_INI_EXERC"))
+                if not fim:
+                    continue
+                conta = str(linha.get("CD_CONTA") or "").strip()
+                descricao = linha.get("DS_CONTA") or ""
+                metrica = _metrica(conta, descricao, demonstracao)
+                descricao_normalizada = _texto(descricao)
+                if (escopo == "INDIVIDUAL" and demonstracao == "BPP"
+                        and descricao_normalizada.startswith("PATRIMONIO LIQUIDO")
+                        and "NAO CONTROLADOR" not in descricao_normalizada):
+                    # No BPP individual o PL aparece como "Patrimônio
+                    # Líquido" simples, em conta variável (2.03, 2.05,
+                    # 2.07 conforme o plano) — _metrica não o reconhece.
+                    metrica = "patrimonio_liquido"
+                if metricas_permitidas is not None and metrica not in metricas_permitidas:
+                    continue
+                valor = _numero(linha.get("VL_CONTA"))
+                if not metrica or valor is None:
+                    continue
+                valor *= _escala(linha, metrica)
+                if metrica in {"capex", "depreciacao_amortizacao"}:
+                    valor = abs(valor)
+                periodicidade = "ANUAL" if documento == "DFP" else "TRIMESTRAL"
+                chave = (fim, metrica)
+                prioridade = 2 if conta in CONTAS_EXATAS or conta.startswith("3.99") else 1
+                if valor != 0:
+                    prioridade += 10
+                    if metrica == "patrimonio_liquido" and "ATRIBUIDO AO CONTROLADOR" in descricao_normalizada:
+                        prioridade += 20
+                    if (metrica == "lucro_liquido"
+                            and "ATRIBUIDO" in descricao_normalizada
+                            and "CONTROLADORA" in descricao_normalizada
+                            and "NAO CONTROLADOR" not in descricao_normalizada):
+                        # O LPA pertence aos acionistas da controladora.
+                        # Usar o lucro consolidado (3.11) inclui não
+                        # controladores e distorce ações médias, VPA, ROE
+                        # e múltiplos. Vale para 3.11.01 e também para o
+                        # plano bancário (BPAC11: 3.09.01). Só com valor
+                        # real: linha atribuída zerada não vence a 3.11.
+                        prioridade += 20
+                anterior = fatos_por_chave.get(chave)
+                if anterior is not None:
+                    if anterior["valor"] != 0 and valor == 0:
+                        continue
+                    if (valor == 0 or anterior["valor"] != 0) and \
+                            anterior.get("_prioridade", 0) > prioridade:
+                        continue
+                fatos_por_chave[chave] = {
+                    "identificador": _id(ticker, documento, fim, metrica, "CVM"),
+                    "ticker": ticker, "cnpj": cnpj_alvo, "classe": "ACAO",
+                    "periodo_inicio": inicio, "periodo_fim": fim, "exercicio": fim.year,
+                    "periodicidade": periodicidade, "documento": documento,
+                    "escopo": escopo, "demonstracao": demonstracao,
+                    "conta_codigo": conta, "metrica": metrica, "valor": valor,
+                    "unidade": "BRL_ACAO" if metrica.startswith("lpa_") else "BRL",
+                    "moeda": "BRL", "fonte": "CVM_DADOS_ABERTOS",
+                    "qualidade_fonte": "OFICIAL", "url_origem": URL_CVM[documento].format(ano=ano),
+                    "_prioridade": prioridade,
+                }
+    return fatos_por_chave
+
+
+def _preencher_com_individual(fatos_por_chave, fatos_individuais):
+    """Preenche lucro/LPA/PL ausentes ou zerados no consolidado.
+
+    Casos reais no DFP da CVM (verificado 2026-12-11): MDNE3, RECV3,
+    VIVT3 e WIZC3 publicam as linhas 3.99* consolidadas zeradas e o LPA
+    real só nos filhos ON da DRE individual; BPAC11 idem (LPA genérico
+    individual); TIMS3 publica DRE/BPP consolidados inteiramente zerados
+    em 2024/2025 com o individual real; ABCB4 só publica demonstração
+    individual em 2024/2025. O individual NUNCA sobrescreve valor
+    consolidado não-zero (o lucro/PL individual diferem do consolidado
+    quando há não controladores) e valor individual zero não preenche
+    nada (CSUD3/ABCB4: LPA é 0 nas duas demonstrações e continua 0 —
+    não se inventa LPA). O fato preenchido carrega escopo INDIVIDUAL.
+    """
+    for chave, fato in fatos_individuais.items():
+        if fato["valor"] == 0:
+            continue
+        anterior = fatos_por_chave.get(chave)
+        if anterior is None or anterior["valor"] == 0:
+            fatos_por_chave[chave] = fato
+    return fatos_por_chave
+
+
 def extrair_demonstracoes_cvm(conteudo, ticker, cnpj, documento, ano):
     """Extrai fatos oficiais de um único emissor a partir de um ZIP CVM."""
     cnpj_alvo = normalizar_cnpj(cnpj)
-    fatos_por_chave = {}
     with zipfile.ZipFile(io.BytesIO(conteudo)) as pacote:
         arquivos = _arquivos_demonstracoes(pacote, documento, ano)
-        if not arquivos:
+        arquivos_ind = _arquivos_individuais(pacote, documento, ano)
+        if not arquivos and not arquivos_ind:
             raise ValueError("zip_sem_demonstracoes_consolidadas")
-        for nome in arquivos:
-            demonstracao = re.search(r"_(BPA|BPP|DRE|DFC_MI|DFC_MD)_con_", nome, re.I)
-            demonstracao = demonstracao.group(1).upper() if demonstracao else "OUTRA"
-            with pacote.open(nome) as arquivo:
-                leitor = csv.DictReader(io.TextIOWrapper(arquivo, encoding="latin1"), delimiter=";")
-                for linha in leitor:
-                    if normalizar_cnpj(linha.get("CNPJ_CIA")) != cnpj_alvo:
-                        continue
-                    if _texto(linha.get("ORDEM_EXERC")) not in {"ULTIMO", ""}:
-                        continue
-                    fim = _data(linha.get("DT_FIM_EXERC") or linha.get("DT_REFER"))
-                    inicio = _data(linha.get("DT_INI_EXERC"))
-                    if not fim:
-                        continue
-                    conta = str(linha.get("CD_CONTA") or "").strip()
-                    descricao = linha.get("DS_CONTA") or ""
-                    metrica = _metrica(conta, descricao, demonstracao)
-                    valor = _numero(linha.get("VL_CONTA"))
-                    if not metrica or valor is None:
-                        continue
-                    valor *= _escala(linha, metrica)
-                    if metrica in {"capex", "depreciacao_amortizacao"}:
-                        valor = abs(valor)
-                    periodicidade = "ANUAL" if documento == "DFP" else "TRIMESTRAL"
-                    chave = (fim, metrica)
-                    descricao_normalizada = _texto(descricao)
-                    prioridade = 2 if conta in CONTAS_EXATAS or conta.startswith("3.99") else 1
-                    if valor != 0:
-                        prioridade += 10
-                    if metrica == "patrimonio_liquido" and "ATRIBUIDO AO CONTROLADOR" in descricao_normalizada:
-                        prioridade += 20
-                    if metrica == "lucro_liquido" and conta.startswith("3.11.01"):
-                        # O LPA pertence aos acionistas da controladora. Usar o
-                        # lucro consolidado (3.11) inclui não controladores e
-                        # distorce ações médias, VPA, ROE e múltiplos.
-                        prioridade += 20
-                    anterior = fatos_por_chave.get(chave)
-                    prioridade_anterior = anterior.get("_prioridade", 0) if anterior else 0
-                    if anterior and prioridade_anterior > prioridade:
-                        anterior["_prioridade"] = prioridade_anterior
-                        fatos_por_chave[chave] = anterior
-                        continue
-                    fatos_por_chave[chave] = {
-                        "identificador": _id(ticker, documento, fim, metrica, "CVM"),
-                        "ticker": ticker, "cnpj": cnpj_alvo, "classe": "ACAO",
-                        "periodo_inicio": inicio, "periodo_fim": fim, "exercicio": fim.year,
-                        "periodicidade": periodicidade, "documento": documento,
-                        "escopo": "CONSOLIDADO", "demonstracao": demonstracao,
-                        "conta_codigo": conta, "metrica": metrica, "valor": valor,
-                        "unidade": "BRL_ACAO" if metrica.startswith("lpa_") else "BRL",
-                        "moeda": "BRL", "fonte": "CVM_DADOS_ABERTOS",
-                        "qualidade_fonte": "OFICIAL", "url_origem": URL_CVM[documento].format(ano=ano),
-                        "_prioridade": prioridade,
-                    }
+        fatos_por_chave = _ler_demonstracoes(
+            pacote, arquivos, ticker, cnpj_alvo, documento, ano, "CONSOLIDADO",
+        )
+        if arquivos_ind:
+            fatos_individuais = _ler_demonstracoes(
+                pacote, arquivos_ind, ticker, cnpj_alvo, documento, ano,
+                "INDIVIDUAL", metricas_permitidas=_METRICAS_FALLBACK_INDIVIDUAL,
+            )
+            _preencher_com_individual(fatos_por_chave, fatos_individuais)
         # Composição de capital é uma fonte oficial separada da DRE.
         nome_capital = f"{documento.lower()}_cia_aberta_composicao_capital_{ano}.csv"
         nomes = {nome.lower(): nome for nome in pacote.namelist()}
