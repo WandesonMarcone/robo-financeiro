@@ -61,7 +61,7 @@ test('nenhum painel sumiu: ids essenciais continuam no HTML', () => {
                     'document-notifications-list', 'documents-list', 'document-rules-config',
                     'coverage-summary', 'assets-list', 'alerts-list', 'market-alerts-config',
                     'stock-opportunities-list', 'history-operations', 'history-notifications',
-                    'api-token', 'users-list', 'command-grid', 'market-summary',
+                    'api-token', 'users-list', 'fold-config-comandos', 'market-summary',
                     'sources-grid', 'storage-grid']) {
     assert.ok(html.includes(`id="${id}"`), `painel ${id} sumiu`);
   }
@@ -97,6 +97,6 @@ test('salvamentos continuam nos mesmos endpoints', () => {
 });
 
 test('cache do PWA subiu de versao e CSS compacto existe', () => {
-  assert.ok(sw.includes('estrategia-fardada-central-v10'), 'cache nao foi bumpado');
+  assert.ok(sw.includes('estrategia-fardada-central-v11'), 'cache nao foi bumpado');
   assert.ok(css.includes('.fold>summary'), 'estilo dos blocos recolhiveis ausente');
 });
