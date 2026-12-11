@@ -24,15 +24,27 @@
   .connection-panel>div{display:grid;grid-template-columns:1fr 1fr}.connection-panel>div button{width:100%}
 }
 
-/* Regras de documentos por camada de utilidade (11/12/2026). */
+/* Regras de documentos por camada de utilidade (11/12/2026).
+   Camadas minimizadas: bloco recolhível fechado por padrão, com
+   contador e caixa de seleção da camada inteira no cabeçalho. */
 .doc-rules-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}
 .doc-rules-card{border:1px solid var(--line);border-radius:12px;padding:16px;margin:0;display:grid;gap:12px;min-width:0}
 .doc-rules-card legend{padding:0 6px;font-weight:800;color:var(--gold2)}
 .doc-rules-toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .doc-rules-toolbar .status{margin-right:auto}
-.doc-layer{border-top:1px solid var(--line);padding-top:10px;display:grid;gap:4px}
-.doc-layer h4{margin:0 0 6px;font-size:12px;letter-spacing:.4px;text-transform:uppercase;color:var(--gold2)}
-.doc-layer h4 small{display:block;margin-top:3px;font-size:11px;font-weight:400;letter-spacing:0;text-transform:none;color:var(--muted)}
+.doc-layer{border-top:1px solid var(--line);padding-top:4px}
+.doc-layer-summary{display:flex;align-items:center;gap:10px;min-height:48px;padding:4px 2px;cursor:pointer;list-style:none}
+.doc-layer-summary::-webkit-details-marker{display:none}
+.doc-layer-select{display:flex;align-items:center;justify-content:center;min-width:44px;min-height:44px;margin:-6px 0 -6px -8px;cursor:pointer;flex:none}
+.doc-layer-select input{width:20px;height:20px;accent-color:var(--gold);cursor:pointer}
+.doc-layer-title{min-width:0}
+.doc-layer-title b{display:block;font-size:12px;letter-spacing:.4px;text-transform:uppercase;color:var(--gold2)}
+.doc-layer-title small{display:block;margin-top:3px;font-size:11px;font-weight:400;letter-spacing:0;text-transform:none;color:var(--muted)}
+.doc-layer-counter{margin-left:auto;flex:none}
+.doc-layer-summary .fold-hint{flex:none}
+.doc-layer[open]>.doc-layer-summary .fold-hint{color:var(--muted)}
+.doc-layer[open]>.doc-layer-summary .fold-hint::after{content:" ▾"}
+.doc-layer-items{display:grid;gap:4px;padding:2px 0 8px}
 .doc-type{display:flex;gap:9px;align-items:flex-start;padding:7px 8px;border-radius:8px;cursor:pointer}
 .doc-type:hover{background:#1b281e}
 .doc-type input{margin-top:2px;accent-color:var(--gold);width:16px;height:16px;flex:none}
