@@ -12,6 +12,21 @@ class TestCapital(unittest.TestCase):
     def test_escala_nao_chuta(self):
         self.assertTrue(escala_suspeita(15616526,15616526000,1))
         self.assertFalse(escala_suspeita(15616526000,15616526000,1))
+    def test_escala_sem_lucro_lpa_usa_vpa_implicito(self):
+        # LPA 0 (SANB/DEXP na DRE da CVM): decide o VPA implícito
+        # PL/quantidade. Na banda sã (< R$ 1.000, mesmo limiar do fallback
+        # de escala) não é suspeita; acima dela a quantidade segue em
+        # milhares e bloqueia.
+        self.assertFalse(escala_suspeita(7471200000,12766035000,0,125173530000))
+        self.assertTrue(escala_suspeita(7471200,12766035000,0,125173530000))
+        self.assertFalse(escala_suspeita(50000,None,None,500000))
+        # Sem PL não há magnitude para decidir: continua suspeita.
+        self.assertTrue(escala_suspeita(50000,100000,0))
+        self.assertTrue(escala_suspeita(50000,100000,0,0))
+        # Lucro/LPA presentes decidem sozinhos: o fallback não sobrepõe
+        # a guarda primária nem para liberar nem para bloquear.
+        self.assertTrue(escala_suspeita(50,100000000,2,500000))
+        self.assertFalse(escala_suspeita(50000,100000,2,100000000))
     def test_ticker_b3(self):
         self.assertEqual(normalizar_ticker_acao("B3SA3"),"B3SA3")
         self.assertIsNone(normalizar_ticker_acao("TICKER"))
