@@ -97,6 +97,6 @@ test('salvamentos continuam nos mesmos endpoints', () => {
 });
 
 test('cache do PWA subiu de versao e CSS compacto existe', () => {
-  assert.ok(sw.includes('estrategia-fardada-central-v11'), 'cache nao foi bumpado');
+  assert.ok(sw.includes('estrategia-fardada-central-v12'), 'cache nao foi bumpado');
   assert.ok(css.includes('.fold>summary'), 'estilo dos blocos recolhiveis ausente');
 });
