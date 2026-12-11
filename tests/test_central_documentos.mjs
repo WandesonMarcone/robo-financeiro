@@ -126,10 +126,10 @@ test('tela agrupa por camada e abre mostrando o que esta salvo', () => {
   assert.equal((html.match(/data-rule-type="FII"/g) || []).length, 27);
   assert.equal((html.match(/data-rule-type="ACAO"/g) || []).length, 7);
   // So o tipo salvo de FII vem marcado; recomendados nao sao forcados.
-  const fiiMarcados = [...html.matchAll(/data-rule-type="FII" value="([^"]+)" checked/g)]
+  const fiiMarcados = [...html.matchAll(/data-rule-type="FII"[^>]* value="([^"]+)" checked/g)]
     .map((m) => m[1]);
   assert.deepEqual(fiiMarcados, ['Relatorio Gerencial']);
-  const acaoMarcados = [...html.matchAll(/data-rule-type="ACAO" value="([^"]+)" checked/g)]
+  const acaoMarcados = [...html.matchAll(/data-rule-type="ACAO"[^>]* value="([^"]+)" checked/g)]
     .map((m) => m[1]);
   assert.equal(acaoMarcados.length, 7);
   // Contador, busca e botoes por classe.
