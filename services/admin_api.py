@@ -685,6 +685,73 @@ def _origem_documento(documento) -> tuple[str, str]:
 
 
 
+def _url_http_segura(valor) -> str:
+    """Só http(s) vira link no painel — nada de esquema estranho."""
+    url = str(valor or "").strip()
+    return url if url.lower().startswith(("http://", "https://")) else ""
+
+
+def _links_documento(documento) -> dict:
+    """Links para o administrador analisar o documento antes de decidir.
+
+    Origem oficial e Drive são coisas distintas: ``url_origem`` guarda o
+    link da fonte (CVM/FNET) e ``url_pdf`` é sobrescrito com o link do
+    Drive após o upload. Documento em revisão pode ainda não ter Drive —
+    nesse caso ``drive_url`` vem vazio e o cartão mostra só a origem.
+    Sem ``url_origem``, a rota oficial do FNET é montada do ``id_b3``
+    (a B3 pode exigir sessão no navegador; é a rota registrada).
+    """
+    url_pdf = _url_http_segura(getattr(documento, "url_pdf", None))
+    drive_url = url_pdf if "drive.google.com" in url_pdf else ""
+    origem_url = _url_http_segura(getattr(documento, "url_origem", None))
+    if not origem_url and url_pdf and not drive_url:
+        origem_url = url_pdf
+    id_b3 = str(getattr(documento, "id_b3", None) or "").strip()
+    if not origem_url and id_b3:
+        origem_url = ("https://fnet.bmfbovespa.com.br/fnet/publico/"
+                      "downloadDocumento?" + urlencode({"id": id_b3}))
+    if "fnet" in origem_url or "bmfbovespa" in origem_url:
+        origem_rotulo = "Abrir origem B3/FNET"
+    elif "cvm" in origem_url:
+        origem_rotulo = "Abrir origem CVM"
+    elif origem_url:
+        origem_rotulo = "Abrir documento na fonte"
+    else:
+        origem_rotulo = ""
+    return {
+        "origem_url": origem_url,
+        "origem_rotulo": origem_rotulo,
+        "drive_url": drive_url,
+    }
+
+
+def _assunto_exibicao(assunto) -> str:
+    """Assunto em texto humano, sem código interno cru no cartão.
+
+    O coletor grava metadados como ``2026-10-31
+    BACKFILL_GERENCIAL_ENTREGA:2026-12-04`` no assunto. Para exibição,
+    datas ISO soltas e tokens em caixa alta com sublinhado/dois-pontos
+    saem; o texto humano que houver permanece. Nada é inventado: se só
+    havia código, o resultado é vazio e o cartão omite a linha.
+    """
+    import re
+
+    texto = str(assunto or "").strip()
+    if not texto:
+        return ""
+    partes = []
+    for trecho in texto.split(";"):
+        trecho = trecho.strip()
+        # Remove tokens de código interno e datas ISO repetidas.
+        trecho = re.sub(r"\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+(?::[^\s;]+)?\b",
+                        "", trecho)
+        trecho = re.sub(r"\b\d{4}-\d{2}-\d{2}\b", "", trecho)
+        trecho = re.sub(r"\s+", " ", trecho).strip(" ·-—,")
+        if trecho:
+            partes.append(trecho)
+    return "; ".join(partes)
+
+
 def _leituras_ia_documento(documento) -> dict | None:
     """As duas leituras da dupla checagem, quando persistidas em resumo_ia.
 
@@ -729,7 +796,9 @@ def _serializar_documento(documento, ticker: str, tipo_ativo: str | None = None)
         "status": documento.status_processamento or "SALVO",
         "atualizado_em": documento.data_atualizacao.isoformat() if documento.data_atualizacao else None,
         "assunto": documento.assunto or "",
+        "assunto_exibicao": _assunto_exibicao(documento.assunto),
         "url": documento.url_pdf or "",
+        "links": _links_documento(documento),
         "origin": origem,
         "origin_url": origem_url,
         "id_origem": str(documento.id_b3 or "") if getattr(documento, "id_b3", None) else "",
