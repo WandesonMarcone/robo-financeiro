@@ -233,6 +233,63 @@ class TestCarryforwardFii(unittest.TestCase):
         self.assertEqual(linhas[1][2], "4,47 anos")
         self.assertEqual(linhas[1][3], "19,19%")
 
+    def test_cadeia_quebrada_recupera_ultimo_valor_conhecido(self):
+        """Regressao (lote 12/12): a cadeia quebrou em 07/12 (linha vazia).
+
+        Em producao, 04/12 tinha WALT/alavancagem, 07/12 nasceu vazio
+        (codigo antigo) e 08-10/12 continuaram vazios: o carry-forward
+        olhava so o snapshot imediatamente anterior, que ja estava vazio.
+        O correto e buscar o ULTIMO valor conhecido de cada campo, mesmo
+        que haja linhas vazias no meio do caminho.
+        """
+        from pipeline_dados.repositorio_snapshots import persistir_snapshots
+
+        engine, fabrica = _banco_memoria([(1, "GGRC11")])
+        _semear_snapshot(engine, 1, date(2026, 12, 4), "4,47 anos", "19,19%")
+        _semear_snapshot(engine, 1, date(2026, 12, 7), None, None)
+        persistir_snapshots(
+            [], [_payload_fii("GGRC11", tipo_fii="Tijolo")],
+            date(2026, 12, 8), session_factory=fabrica,
+        )
+        linhas = _linhas_snapshot(engine)
+        self.assertEqual(linhas[2][2], "4,47 anos")
+        self.assertEqual(linhas[2][3], "19,19%")
+
+    def test_cada_campo_carrega_da_propria_ultima_linha(self):
+        """WALT e alavancagem podem ter vindo de dias diferentes.
+
+        O ultimo valor conhecido e por campo: o WALT vem da linha mais
+        recente que tem WALT e a alavancagem, da mais recente que tem
+        alavancagem — mesmo que nao seja a mesma linha.
+        """
+        from pipeline_dados.repositorio_snapshots import persistir_snapshots
+
+        engine, fabrica = _banco_memoria([(1, "GGRC11")])
+        _semear_snapshot(engine, 1, date(2026, 12, 4), "4,0 anos", None)
+        _semear_snapshot(engine, 1, date(2026, 12, 5), None, "10%")
+        persistir_snapshots(
+            [], [_payload_fii("GGRC11", tipo_fii="Tijolo")],
+            date(2026, 12, 7), session_factory=fabrica,
+        )
+        linhas = _linhas_snapshot(engine)
+        self.assertEqual(linhas[2][2], "4,0 anos")
+        self.assertEqual(linhas[2][3], "10%")
+
+    def test_papel_com_cadeia_quebrada_carrega_so_alavancagem(self):
+        """Fundo de papel com cadeia quebrada: WALT continua null."""
+        from pipeline_dados.repositorio_snapshots import persistir_snapshots
+
+        engine, fabrica = _banco_memoria([(1, "KNCR11")])
+        _semear_snapshot(engine, 1, date(2026, 12, 4), "2,0 anos", "10%")
+        _semear_snapshot(engine, 1, date(2026, 12, 7), None, None)
+        persistir_snapshots(
+            [], [_payload_fii("KNCR11", tipo_fii="Papel")],
+            date(2026, 12, 8), session_factory=fabrica,
+        )
+        linhas = _linhas_snapshot(engine)
+        self.assertIsNone(linhas[2][2])  # WALT de papel continua null
+        self.assertEqual(linhas[2][3], "10%")
+
     def test_acoes_nao_sao_afetadas(self):
         """O carry-forward so existe para FIIs; acoes seguem iguais."""
         from pipeline_dados.repositorio_snapshots import persistir_snapshots
