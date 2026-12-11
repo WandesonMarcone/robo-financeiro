@@ -207,3 +207,12 @@ main{min-width:0}
 .precisa-ia strong{color:var(--ink)}
 .precisa-divergencia{color:#e9bd64;font-weight:700}
 @media(max-width:768px){.precisa-tipo strong{font-size:16px;padding:6px 12px}}
+
+/* Cobertura de conjunto: completo discreto, lacuna com tickers. */
+.cobertura-classe{margin-top:14px}
+.cobertura-classe h4{display:flex;align-items:center;gap:10px;margin:0 0 8px;font-size:15px}
+.cobertura-ok{margin:4px 0;color:var(--muted);font-size:13px}
+.cobertura-erro{margin:4px 0;color:var(--gold2);font-size:13px}
+.cobertura-lacuna{margin-bottom:8px}
+.cobertura-tickers{display:flex;flex-wrap:wrap;gap:6px;margin:0}
+.cobertura-tickers span{font:12px 'DM Mono',monospace;border:1px solid var(--line);border-radius:20px;padding:3px 9px;color:var(--gold2)}
