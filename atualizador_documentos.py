@@ -275,6 +275,22 @@ def enviar_relatorio_processamento_documental(detalhes):
         f"FIIs: {fii.get('processados', 0)} processados · {fii.get('salvo_drive', 0)} salvos · {fii.get('revisao', 0)} revisão · {fii.get('erros', 0)} erros",
         f"Ações: {acoes.get('processados', 0)} processadas · {acoes.get('salvo_drive', 0)} salvos · {acoes.get('revisao', 0)} revisão · {acoes.get('erros', 0)} erros",
     ]
+    # Retry de erros (acoplado ao processamento das 20:30): o resumo leva
+    # as contagens e o alerta quando há erro persistente (limite de
+    # tentativas esgotado), para o administrador não depender do painel.
+    retry = detalhes.get("retry_erros") or {}
+    if retry:
+        linhas.append(
+            f"Retry de erros: {retry.get('tentados', 0)} tentados · "
+            f"{retry.get('recuperados', 0)} recuperados · "
+            f"{retry.get('ainda_em_erro', 0)} ainda em erro · "
+            f"{retry.get('persistentes', 0)} persistentes"
+        )
+        if retry.get("persistentes"):
+            linhas.append(
+                "Atenção: há documento(s) em erro persistente (limite de "
+                "retry esgotado) — ver log_erro com RETRY_ESGOTADO."
+            )
     for lote in (fii, acoes):
         if lote.get("erro"):
             linhas.append(str(lote["erro"]))
