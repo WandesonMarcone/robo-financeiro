@@ -26,12 +26,13 @@ URL_INFORME_MENSAL = (
     "https://dados.cvm.gov.br/dados/FII/DOC/INF_MENSAL/DADOS/inf_mensal_fii_{ano}.zip"
 )
 
-# Limiares validados em 11/12/2026 contra o informe de out/2026 dos 34 FIIs
-# com CNPJ do universo: papel >= 60% acerta KNSC11/KNCR11/MCCI11/MXRF11
-# (CVBI11/VGIR11 dependem de CNPJ correto no cadastro — ver PR) e
-# imóveis+SPE >= 60% acerta HGLG11/XPLG11/GGRC11/TRXF11. GARE11 (73% em
-# cotas de FIIs) fica de fora de propósito: composição não prova mandato.
-_LIMIAR_DOMINANTE = 0.60
+# Limiar = regra dos 2/3 da ANBIMA, validado em 11/12/2026 contra o
+# informe de out/2026: papel >= 2/3 acerta KNSC11/KNCR11/VGIR11/MCCI11/
+# MXRF11/CVBI11 (com o CNPJ correto de cada fundo) e imóveis+SPE >= 2/3
+# acerta HGLG11/XPLG11/GGRC11 (68,6% somando SPE)/TRXF11 (73,6%).
+# GARE11 (73% em cotas de FIIs) fica de fora de propósito: sem
+# look-through, composição não prova mandato.
+_LIMIAR_DOMINANTE = 2 / 3
 _LIMIAR_RESIDUAL = 0.20
 
 _CAMPOS_PAPEL = (
