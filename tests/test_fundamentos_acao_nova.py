@@ -158,6 +158,120 @@ class RadarEnfileiraTest(unittest.TestCase):
         self.assertEqual(fila, ["BOA3"])
 
 
+class TetoDiarioCompartilhadoTest(unittest.TestCase):
+    def test_radar_e_oportunidades_dividem_o_teto_do_dia(self):
+        from datetime import date
+
+        from services.radar_adicionar_ativos import adicionar_ativos_aprovados
+
+        engine = _engine()
+        referencia = date(2026, 12, 11)
+        eventos_radar = [{"ticker": f"RAD{n:02d}3", "classe": "ACAO"}
+                         for n in range(9)]
+        eventos_oport = [{"ticker": f"OPO{n:02d}3", "classe": "ACAO"}
+                         for n in range(3)]
+        with Session(engine) as sessao:
+            radar = adicionar_ativos_aprovados(
+                sessao, eventos_radar, referencia, origem="RADAR")
+            oport = adicionar_ativos_aprovados(
+                sessao, eventos_oport, referencia, origem="OPORTUNIDADES")
+            origens = sessao.execute(text(
+                "SELECT origem, COUNT(*) FROM auto_adicoes_ativos"
+                " GROUP BY origem ORDER BY origem")).all()
+        self.assertEqual(len(radar["adicionados"]), 9)
+        # Teto diário total = 10: o Oportunidades só encaixa mais 1.
+        self.assertEqual(len(oport["adicionados"]), 1)
+        self.assertEqual(len(oport["adiados_por_limite"]), 2)
+        self.assertEqual(origens, [("OPORTUNIDADES", 1), ("RADAR", 9)])
+
+
+class OportunidadesAdicionaTest(unittest.TestCase):
+    def test_novata_aprovada_entra_e_dispara_fundamentos(self):
+        from datetime import datetime
+
+        from modules.scraper_acoes import _registrar_novatas_no_universo
+
+        engine = _engine()
+        disparos = []
+
+        def disparar():
+            disparos.append(True)
+            return True, "ok"
+
+        resultado = _registrar_novatas_no_universo(
+            ["BOA3"], datetime(2026, 12, 11, 11, 0),
+            session_factory=lambda: Session(engine), disparar=disparar)
+        with Session(engine) as sessao:
+            ativos = sessao.execute(text(
+                "SELECT ticker FROM ativos WHERE ticker='BOA3'")).scalars().all()
+            fila = sessao.execute(text(
+                "SELECT ticker FROM fila_fundamentos_acoes")).scalars().all()
+        self.assertEqual([t["ticker"] for t in resultado["adicionados"]],
+                         ["BOA3"])
+        self.assertEqual(ativos, ["BOA3"])
+        self.assertEqual(fila, ["BOA3"])
+        self.assertEqual(disparos, [True])
+
+    def test_reprovado_na_triagem_nao_e_candidato(self):
+        # A porta de entrada do Oportunidades é a triagem de fundamentos
+        # do garimpo: reprovado nem vira candidato a novata.
+        from modules.relatorio_mercado import eh_oportunidade_acao
+
+        filtros = {"pl_min": 3, "pl_max": 12, "pvp_min": 0.5,
+                   "pvp_max": 1.8, "dy_min": 0.06, "roe_min": 0.10}
+        self.assertTrue(eh_oportunidade_acao(
+            6, 1.0, 0.08, 0.15, None, "BOAA3", filtros))
+        self.assertFalse(eh_oportunidade_acao(
+            40, 3.0, 0.01, 0.02, None, "RUIM3", filtros))
+
+
+class OportunidadesAdicionaFiiTest(unittest.TestCase):
+    def test_fii_novato_aprovado_entra_e_dispara_informes(self):
+        from datetime import datetime
+
+        from modules.scraper_fiis import _registrar_novatos_fiis_no_universo
+
+        engine = _engine()
+        disparos = []
+
+        def disparar():
+            disparos.append(True)
+            return True, "ok"
+
+        resultado = _registrar_novatos_fiis_no_universo(
+            ["NOVO11"], datetime(2026, 12, 11, 11, 0),
+            session_factory=lambda: Session(engine), disparar=disparar)
+        with Session(engine) as sessao:
+            ativos = sessao.execute(text(
+                "SELECT ticker, tipo FROM ativos"
+                " WHERE ticker='NOVO11'")).all()
+            # FII não entra na fila de fundamentos de ações.
+            fila = sessao.execute(text(
+                "SELECT ticker FROM fila_fundamentos_acoes")).scalars().all() \
+                if sessao.execute(text(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                    " AND name='fila_fundamentos_acoes'")).scalar() else []
+        self.assertEqual([t["ticker"] for t in resultado["adicionados"]],
+                         ["NOVO11"])
+        self.assertEqual(ativos, [("NOVO11", "FII")])
+        self.assertEqual(fila, [])
+        self.assertEqual(disparos, [True])
+
+    @patch("services.github_actions.requests.post")
+    def test_dispatch_informes_fiis(self, post):
+        from services.github_actions import disparar_informes_fiis
+
+        post.return_value = Mock(status_code=204, text="")
+        with patch.dict(os.environ, {"GITHUB_TOKEN": "token-do-workflow",
+                                     "GITHUB_REPOSITORY": "dono/repo"},
+                        clear=False):
+            os.environ.pop("GITHUB_ACTIONS_TOKEN", None)
+            ok, _mensagem = disparar_informes_fiis()
+        self.assertTrue(ok)
+        self.assertTrue(post.call_args.args[0].endswith(
+            "/coleta-informes-fiis.yml/dispatches"))
+
+
 class DispatchNovosTest(unittest.TestCase):
     @patch("services.github_actions.requests.post")
     def test_dispara_modo_novos_com_token_do_workflow(self, post):
