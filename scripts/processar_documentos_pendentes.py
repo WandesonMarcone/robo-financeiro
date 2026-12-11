@@ -185,7 +185,15 @@ def main(arquivo_resultado=None):
 
         # Só usa PDFs que acabaram de ser confirmados no Drive; nunca infere
         # setor de FII a partir de preço, ticker ou fonte não documental.
-        taxonomia = corrigir_taxonomia_fiis()
+        # Contingência ligada no fluxo diário: a composição CVM (regra 2/3)
+        # classifica FII novo sem documento/catálogo, e quem continuar sem
+        # evidência gera pergunta durável ao administrador no Telegram
+        # (uma por ticker, sem lembrete). Falha de rede da CVM adia a
+        # pergunta em vez de derrubar o processamento.
+        taxonomia = corrigir_taxonomia_fiis(
+            usar_contingencia=True,
+            perguntar_sem_classificacao=True,
+        )
         detalhes["taxonomia"] = taxonomia
         from atualizador_documentos import enviar_relatorio_processamento_documental
         detalhes["telegram_resumo_enviado"] = enviar_relatorio_processamento_documental(detalhes)
