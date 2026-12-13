@@ -35,12 +35,12 @@ jobs:
       SEC_EDGAR_USER_AGENT: ${{ secrets.SEC_EDGAR_USER_AGENT }}
       EOD_SNAPSHOTS: 'true'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Preparar diretório de status
         run: |
           mkdir -p "$RUNNER_TEMP/workflow-status"
           echo "WORKFLOW_STATUS_DIR=$RUNNER_TEMP/workflow-status" >> "$GITHUB_ENV"
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - name: Instalar dependências
