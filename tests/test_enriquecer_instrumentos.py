@@ -142,7 +142,7 @@ class EnriquecerInstrumentosTests(unittest.TestCase):
     def test_descoberta_resolve_nome_igual_ao_ticker_antes_de_cadastrar(self):
         payload = {"stocks": [
             {"stock": "NVDC34", "name": "NVDC34", "close": 15.46,
-             "change": -6.02, "volume": 1000, "subType": "bdr",
+             "change": -6.02, "volume": 2_000_000, "subType": "bdr",
              "sector": "Electronic Technology", "subsector": "Semiconductors",
              "market_cap": 17991824770815.746},
         ]}
@@ -156,6 +156,7 @@ class EnriquecerInstrumentosTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"BRAPI_TOKEN": "tok-teste"}):
             resultado = descobrir_e_cadastrar(
                 "BDR", planilha=PlanilhaIndisponivel(),
+                buscar_existentes_neon=lambda _tipo: set(),
                 get=lambda *_a, **_k: Resposta(payload),
                 registrar=lambda *a, **k: chamados.append((a, k)) or {"ticker": a[0]},
                 enriquecer=enriquecer_falso,
@@ -172,7 +173,7 @@ class EnriquecerInstrumentosTests(unittest.TestCase):
     def test_descoberta_pula_enriquecimento_quando_lista_ja_traz_tudo(self):
         payload = {"stocks": [
             {"stock": "BOVA11", "name": "ISHARES IBOVESPA", "close": 100,
-             "change": 1, "volume": 1000, "subType": "etf",
+             "change": 1, "volume": 2_000_000, "subType": "etf",
              "sector": "Finance", "subsector": "Index Funds",
              "market_cap": 5_000_000_000},
         ]}
@@ -183,6 +184,7 @@ class EnriquecerInstrumentosTests(unittest.TestCase):
         chamados = []
         resultado = descobrir_e_cadastrar(
             "ETF", planilha=PlanilhaIndisponivel(),
+            buscar_existentes_neon=lambda _tipo: set(),
             get=lambda *_a, **_k: Resposta(payload),
             registrar=lambda *a, **k: chamados.append((a, k)) or {"ticker": a[0]},
             enriquecer=enriquecer_nunca,

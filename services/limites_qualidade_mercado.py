@@ -7,7 +7,11 @@ redefinem:
   só registra os descritivos de um ETF/BDR novo se ele passar no piso
   de liquidez e de preço;
 - o Radar (``services/qualidade_mercado_amplo.py``, PR #166): só vira
-  alerta o movimento de ETF/BDR que passar no mesmo piso.
+  alerta o movimento de ETF/BDR que passar no mesmo piso;
+- a descoberta automática (``services/descoberta_instrumentos.py``):
+  só cadastra ETF/BDR novo que passar no piso pelo volume do dia, e
+  nunca recadastra ticker já presente no Neon — ativo ou desativado
+  (a linha desativada é a lápide do enxugamento dos 10+10).
 
 Valores (decisão do usuário, 2026-12-10; não mudam aqui, só o local
 onde vivem): volume financeiro médio diário dos últimos 5 pregões

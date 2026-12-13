@@ -14,6 +14,11 @@ import re
 import requests
 
 from services.coletor_etfs_bdrs import registrar_instrumento
+from services.limites_qualidade_mercado import (
+    PRECO_MINIMO_INSTRUMENTO,
+    VOLUME_MINIMO_BDR,
+    VOLUME_MINIMO_ETF,
+)
 from services.planilha_instrumentos import listar_tickers_planilha
 
 
@@ -135,8 +140,59 @@ def _selecionar_rodizio(candidatos, existentes, limite):
     janela = min(len(novos), max(limite * 4, limite))
     return [novos[(inicio + i) % len(novos)] for i in range(janela)]
 
+def _tickers_cadastrados_neon(tipo, session_factory=None):
+    """Todos os tickers da classe já no Neon, ativos OU desativados.
+
+    A linha desativada (ativo=FALSE) é a lápide do enxugamento de
+    2026-12-10 (só os 10 ETFs e 10 BDRs mais líquidos ficam): ela precisa
+    barrar um recadastro automático, senão a descoberta reativa pelo
+    upsert de registrar_instrumento (ativo=TRUE no conflito) um extra que
+    foi removido de propósito da planilha. Por isso a consulta NÃO filtra
+    por ativo.
+    """
+    from sqlalchemy import text
+
+    if session_factory is None:
+        from atualizador_documentos import SessionDB
+
+        session_factory = SessionDB
+    sessao = session_factory()
+    try:
+        return {str(linha[0]).upper() for linha in sessao.execute(
+            text("SELECT ticker FROM instrumentos_internacionais "
+                 "WHERE tipo=:tipo"),
+            {"tipo": tipo}).all() if linha[0]}
+    finally:
+        sessao.close()
+
+
+def _passa_no_piso_qualidade(tipo, item):
+    """Mesmo piso do importar (PR #165) e do Radar (PR #166).
+
+    A descoberta é um caminho de cadastro automático como os outros:
+    sem o piso ela enchia o catálogo de ETF/BDR ilíquido (foi assim que
+    o universo cresceu antes do enxugamento). Aqui só há o volume do
+    dia da lista Brapi (quantidade negociada), então o volume
+    financeiro estimado é preço x quantidade — aproximação do dia, não
+    a média de 5 pregões do importar. CRIPTO tem filtro próprio em
+    candidatos_cripto e não passa por aqui.
+    """
+    pisos = {"ETF": VOLUME_MINIMO_ETF, "BDR": VOLUME_MINIMO_BDR}
+    if tipo not in pisos:
+        return True
+    dados = item.get("dados_planilha") or {}
+    try:
+        preco = float(dados.get("fechamento") or 0)
+        volume_financeiro = preco * float(dados.get("volume") or 0)
+    except (TypeError, ValueError):
+        return False
+    return (preco >= PRECO_MINIMO_INSTRUMENTO
+            and volume_financeiro >= pisos[tipo])
+
+
 def descobrir_e_cadastrar(tipo, limite=3, *, planilha=None, get=requests.get,
-                           registrar=registrar_instrumento, enriquecer=None):
+                           registrar=registrar_instrumento, enriquecer=None,
+                           buscar_existentes_neon=None):
     tipo = str(tipo or "").strip().upper()
     limite = max(0, min(int(limite), 10))
     # A planilha é a lista visível, mas uma indisponibilidade transitória não
@@ -148,7 +204,31 @@ def descobrir_e_cadastrar(tipo, limite=3, *, planilha=None, get=requests.get,
     except Exception:
         existentes = set()
         espelho_lista = "PENDENTE"
+    # O Neon é a fonte da verdade do cadastro — inclusive das lápides
+    # (ativo=FALSE). Sem conseguir lê-lo, a descoberta NÃO cadastra
+    # nada: registrar às cegas reativaria extras desativados pelo
+    # enxugamento, porque registrar_instrumento faz ativo=TRUE no
+    # conflito. Falhar fechado aqui é seguro: é um script manual e a
+    # próxima execução tenta de novo.
+    buscar_neon = buscar_existentes_neon or _tickers_cadastrados_neon
+    try:
+        existentes = existentes | {str(t).upper() for t in buscar_neon(tipo)}
+    except Exception as exc:
+        return {
+            "tipo": tipo, "encontrados": 0, "adicionados": [],
+            "falhas": [{"erro": type(exc).__name__,
+                        "motivo": "cadastro do Neon indisponível; "
+                                  "descoberta não cadastra sem conferir "
+                                  "ativos e desativados"}],
+            "ordem_persistencia": "NEON_ANTES_PLANILHA",
+            "espelho_lista": espelho_lista,
+            "cadastro_neon": "INDISPONIVEL",
+        }
     candidatos = candidatos_cripto(get=get) if tipo == "CRIPTO" else candidatos_b3(tipo, get=get)
+    ignorados_qualidade = [item["ticker"] for item in candidatos
+                           if not _passa_no_piso_qualidade(tipo, item)]
+    candidatos = [item for item in candidatos
+                  if _passa_no_piso_qualidade(tipo, item)]
     novos = []
     falhas = []
     candidatos = _selecionar_rodizio(candidatos, existentes, limite)
@@ -196,5 +276,7 @@ def descobrir_e_cadastrar(tipo, limite=3, *, planilha=None, get=requests.get,
         "tipo": tipo, "encontrados": len(candidatos), "adicionados": novos,
         "falhas": falhas, "ordem_persistencia": "NEON_ANTES_PLANILHA",
         "espelho_lista": espelho_lista,
+        "cadastro_neon": "OK",
+        "ignorados_qualidade": ignorados_qualidade,
     }
 
