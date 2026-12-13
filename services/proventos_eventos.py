@@ -49,15 +49,51 @@ def listar_universo_planilha(planilha=None):
     return universo
 
 
-def selecionar_lote(tickers, limite, hoje=None):
-    """Gira a base diariamente para cobrir todos sem uma carga maciça."""
+def selecionar_lote(tickers, limite, hoje=None, prioritarios=None):
+    """Gira a base diariamente para cobrir todos sem uma carga maciça.
+
+    Tickers prioritários (sem nenhum provento registrado) entram primeiro,
+    em ordem alfabética; a rotação completa o resto do lote sem duplicar.
+    Sem prioritários, o comportamento é a rotação pura de sempre.
+    """
     tickers = list(tickers or [])
     if not tickers:
         return []
     limite = max(1, min(int(limite), len(tickers)))
     hoje = hoje or date.today()
     inicio = ((hoje.toordinal() - 1) * limite) % len(tickers)
-    return [tickers[(inicio + indice) % len(tickers)] for indice in range(limite)]
+    rotacao = [tickers[(inicio + indice) % len(tickers)] for indice in range(len(tickers))]
+    prioritarios = sorted({str(t).strip().upper() for t in (prioritarios or [])} & set(tickers))
+    lote = prioritarios[:limite]
+    for ticker in rotacao:
+        if len(lote) >= limite:
+            break
+        if ticker not in lote:
+            lote.append(ticker)
+    return lote
+
+
+def _tickers_com_proventos(session_factory):
+    """Tickers que já têm provento gravado, por classe (somente leitura).
+
+    Falha na leitura devolve None: a coleta cai para a rotação pura em vez
+    de bloquear por causa da priorização.
+    """
+    sessao = session_factory()
+    try:
+        linhas = sessao.execute(text(
+            "SELECT DISTINCT classe, upper(ticker) AS ticker FROM proventos_ativos"
+        )).mappings().all()
+    except Exception:
+        return None
+    finally:
+        sessao.close()
+    cobertos = {}
+    for linha in linhas:
+        cobertos.setdefault(str(linha["classe"]).strip().upper(), set()).add(
+            str(linha["ticker"]).strip().upper()
+        )
+    return cobertos
 
 
 _B3_PROXY = "https://sistemaswebb3-listados.b3.com.br/listedCompaniesProxy/CompanyCall"
@@ -306,12 +342,21 @@ def coletar_proventos_eventos(limite_por_classe=20, janela_dias=75, pausa_segund
     from services.planilha_eventos_mercado import gravar_eventos_planilha
 
     resultado = {"processados": 0, "proventos": 0, "eventos": 0, "sem_eventos": 0,
+                 "prioritarios_no_lote": 0,
                  "falhas": [], "janela_dias": janela_dias,
                  "ordem_persistencia": "NEON_ANTES_PLANILHA",
                  "pagamentos_oficiais": {"confirmados": 0, "pendentes": 0, "conflitos": 0}}
     proventos_espelho, eventos_espelho, tickers_espelho = [], [], []
+    cobertos = _tickers_com_proventos(session_factory)
     for classe, tickers in universo.items():
-        for ticker in selecionar_lote(tickers, limite_por_classe, hoje=hoje):
+        prioritarios = None
+        if cobertos is not None:
+            prioritarios = [t for t in tickers if t not in cobertos.get(classe, set())]
+        lote = selecionar_lote(tickers, limite_por_classe, hoje=hoje,
+                               prioritarios=prioritarios)
+        if prioritarios:
+            resultado["prioritarios_no_lote"] += len(set(lote) & set(prioritarios))
+        for ticker in lote:
             try:
                 proventos, eventos = extrair_eventos_yahoo(
                     ticker, classe, ticker_factory(f"{ticker}.SA"), desde, hoje
