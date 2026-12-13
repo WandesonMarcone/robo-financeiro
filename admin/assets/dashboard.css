@@ -216,3 +216,13 @@ main{min-width:0}
 .cobertura-lacuna{margin-bottom:8px}
 .cobertura-tickers{display:flex;flex-wrap:wrap;gap:6px;margin:0}
 .cobertura-tickers span{font:12px 'DM Mono',monospace;border:1px solid var(--line);border-radius:20px;padding:3px 9px;color:var(--gold2)}
+
+/* Veredito de saúde (Início): ok discreto, atenção/problema em destaque. */
+.saude-ok{border-color:var(--line)}
+.saude-atencao{border-color:#8a6d2f}
+.saude-problema{border-color:#a33}
+.saude .status.pending{color:#e9bd64}
+.saude-motivo{margin:6px 0;color:#e9bd64;font-size:13.5px;line-height:1.55}
+.saude-problema .saude-motivo{color:#ff9d9d}
+.saude-sinais,.saude-servicos{margin-top:10px}
+@media(max-width:768px){.saude-motivo{font-size:14px}}

@@ -240,7 +240,38 @@ async function loadDocumentNotifications(){
   }
 }
 async function loadDocuments(ticker=''){if(!state.api||!state.token){view('configuracoes');return}$('#documents-count').textContent='Consultando';$('#documents-count').className='status neutral';try{const q=$('#document-search').value.trim(),status=$('#document-status').value;const params=new URLSearchParams();if(ticker)params.set('ticker',ticker);if(q)params.set('q',q);if(status)params.set('status',status);const [data]=await Promise.all([api('/api/admin/documents?'+params.toString()),loadDocumentNotifications()]);renderDocuments(data,ticker?`Documentos de ${ticker}`:'Documentos recentes');view('documentos')}catch(e){$('#documents-count').textContent='Falha na API';$('#documents-count').className='status error';$('#documents-list').innerHTML=`<p class="empty">${esc(e.message)}</p>`}}
-function renderHealth(services={}){const labels={render:'Render',neon:'Neon',drive:'Google Drive',github:'GitHub Actions'};$('#health').innerHTML=Object.entries(labels).map(([id,label])=>{const status=services[id]||'unknown';const text=status==='ok'?'Conectado':status==='error'?'Indisponível':status==='missing'?'Token ausente':status==='checking'?'Verificando':'Não verificado';const cls=status==='ok'?'ok':status==='error'||status==='missing'?'error':'neutral';return `<div><span>${label}</span><b class="${cls}">${text}</b></div>`}).join('')}
+// Veredito de saúde (11/12/2026): tudo bem = discreto; problema =
+// destaque com o quê e desde quando. Erro de consulta nunca vira ok.
+function renderSaude(data){
+  const nivel=data.nivel||'atencao';
+  const painel=$('#saude-veredito'),badge=$('#saude-nivel'),corpo=$('#saude-corpo');
+  painel.className='panel saude saude-'+nivel;
+  $('#saude-titulo').textContent=data.titulo||'O robô está bem?';
+  badge.textContent=nivel==='ok'?'✓ Tudo bem':nivel==='problema'?'✕ Problema':'⚠ Atenção';
+  badge.className='status '+(nivel==='ok'?'ok':nivel==='problema'?'error':'pending');
+  const sinais=data.sinais||{},docs=sinais.documentos||{},exec=sinais.execucoes||{},snap=sinais.snapshots||{},serv=sinais.servicos||{};
+  const linha=(rotulo,valor)=>valor?`<div><span>${rotulo}</span><b>${valor}</b></div>`:'';
+  const servico=(rotulo,st)=>{const texto=st==='ok'?'Conectado':st==='error'?'Indisponível':st==='missing'?'Token ausente':st==='checking'?'Verificando':'Não verificado';const cls=st==='ok'?'ok':st==='error'||st==='missing'?'error':'neutral';return `<div><span>${rotulo}</span><b class="${cls}">${texto}</b></div>`};
+  const motivos=(data.motivos||[]).map(m=>`<p class="saude-motivo">⚠ ${esc(m)}</p>`).join('');
+  const ultima=exec.ultima?`${esc(exec.ultima.tipo)} · ${esc(exec.ultima.status)} · ${formatDateTime(exec.ultima.quando)}`:'';
+  const detalhes=[
+    linha('Última execução registrada',ultima),
+    linha('Documentos',docs.erro?esc(docs.erro):`${docs.pendentes??'—'} pendente(s) · ${docs.erros??'—'} em erro · última movimentação ${formatDateTime(docs.ultimo_movimento)}`),
+    linha('Fechamento ações',snap.acoes?`referência ${formatDate(snap.acoes.referencia)}`:(sinais.snapshot_acoes?.erro?esc(sinais.snapshot_acoes.erro):'')),
+    linha('Fechamento FIIs',snap.fiis?`referência ${formatDate(snap.fiis.referencia)}`:(sinais.snapshot_fiis?.erro?esc(sinais.snapshot_fiis.erro):'')),
+    linha('Tarefas rodando agora',exec.erro?esc(exec.erro):String(exec.em_andamento??'—')),
+  ].join('');
+  corpo.innerHTML=`${motivos}<div class="health saude-sinais">${detalhes}</div><div class="health saude-servicos">${servico('Render',serv.render)}${servico('Neon',serv.neon)}${servico('Google Drive',serv.drive)}${servico('GitHub Actions',serv.github)}</div><p class="help">${esc(data.agenda_nota||'')}</p>`;
+}
+async function loadSaude(){
+  if(!state.api||!state.token)return;
+  try{renderSaude(await api('/api/admin/saude'))}
+  catch(e){
+    const painel=$('#saude-veredito');if(painel)painel.className='panel saude saude-atencao';
+    const badge=$('#saude-nivel');if(badge){badge.textContent='⚠ Não verificado';badge.className='status pending'}
+    const corpo=$('#saude-corpo');if(corpo)corpo.innerHTML=`<p class="saude-motivo">⚠ Não consegui consultar a saúde do robô agora (${esc(e.message)}). Isso não é “tudo bem”.</p>`;
+  }
+}
 function formatDateTime(value){if(!value)return '—';const d=new Date(value);return Number.isNaN(d)?esc(value):d.toLocaleString('pt-BR',{dateStyle:'short',timeStyle:'short'})}
 async function loadCoverage(){if(!state.api||!state.token)return;try{const[operations,cobertura]=await Promise.all([api('/api/admin/operations'),api('/api/admin/cobertura')]);renderOperations(operations);renderCobertura(cobertura)}catch(e){const el=$('#coverage-summary');if(el)el.innerHTML=`<p class="empty">${esc(e.message)}</p>`}}
 // Cobertura de conjunto (11/12/2026): na lógica dele — o que está
@@ -431,7 +462,7 @@ document.addEventListener('click',async e=>{
     loadPendencias();if(cadastro)loadUsersPanel();
   }catch(err){button.disabled=false;button.textContent=rotuloOriginal;alert(err.message)}
 });
-async function refresh(){loadPendencias();if(!state.api||!state.token){setConnection('neutral','Sem conexão');return}setConnection('neutral','Consultando');try{const[d,catalog,operations,market]=await Promise.all([api('/api/admin/status'),api('/api/admin/assets'),api('/api/admin/operations'),api('/api/admin/market')]);setConnection('ok','Conectado');const m=d.metrics||{};$('#metrics').innerHTML=`<article><span>●</span><small>Robô</small><strong>${d.robot||'Online'}</strong><p>${d.updated_at||'Status atual'}</p></article><article><span>◌</span><small>Ativos cadastrados</small><strong>${m.assets??'—'}</strong><p>${m.acoes??'—'} ações · ${m.fiis??'—'} FIIs</p></article><article><span>▤</span><small>Documentos no Neon</small><strong>${m.documentos??'—'}</strong><p>Cadastro-base consultado</p></article><article><span>◉</span><small>Tarefas rodando agora</small><strong>${m.queue??'—'}</strong><p>Execuções pendentes</p></article>`;$('#timeline').innerHTML=(d.recent||[]).map(x=>`<div class="health"><div><span>${esc(x.label)}</span><b class="${x.status==='ok'?'ok':x.status==='falha'?'error':'neutral'}">${esc(x.when)}</b></div></div>`).join('')||'<p class="empty">Ainda não há execuções registradas.</p>';renderMainMarket(market);renderAssets(catalog);renderHealth(d.services);renderOperations(operations)}catch(e){setConnection('error','Falha na API');renderHealth({});console.warn(e)}}
+async function refresh(){loadPendencias();loadSaude();if(!state.api||!state.token){setConnection('neutral','Sem conexão');return}setConnection('neutral','Consultando');try{const[d,catalog,operations,market]=await Promise.all([api('/api/admin/status'),api('/api/admin/assets'),api('/api/admin/operations'),api('/api/admin/market')]);setConnection('ok','Conectado');$('#timeline').innerHTML=(d.recent||[]).map(x=>`<div class="health"><div><span>${esc(x.label)}</span><b class="${x.status==='ok'?'ok':x.status==='falha'?'error':'neutral'}">${esc(x.when)}</b></div></div>`).join('')||'<p class="empty">Ainda não há execuções registradas.</p>';renderMainMarket(market);renderAssets(catalog);renderOperations(operations)}catch(e){setConnection('error','Falha na API');console.warn(e)}}
 async function openClassification(button){const id=button.dataset.editDocument,assetType=String(button.dataset.assetType||'FII').toUpperCase();const select=$('#classify-type');$('#classify-document-id').value=id;$('#classify-document-info').textContent=`${button.dataset.ticker||'Ativo'} · tipo atual: ${button.dataset.currentType||'Não classificado'}`;$('#classify-result').textContent='';select.innerHTML='<option value="">Carregando catálogo…</option>';$('#classify-dialog').showModal();try{const data=await api('/api/admin/document-types?asset_type='+encodeURIComponent(assetType));select.innerHTML='<option value="">Escolha o tipo</option>'+data.types.map(t=>`<option value="${esc(t)}" ${t===button.dataset.currentType?'selected':''}>${esc(t)}</option>`).join('')}catch(err){select.innerHTML='<option value="">Catálogo indisponível</option>';$('#classify-result').textContent='⚠ '+err.message}}
 function renderAssets(catalog){const ativos=catalog.assets||[];const totals=catalog.totals||{};$('#assets-count').textContent=`${totals.assets??ativos.length} ativos`;$('#assets-count').className='status ok';$('#assets-list').innerHTML=ativos.map(a=>{const internacional=Boolean(a.instrumento_internacional);const action=internacional?'data-instrument':'data-asset';const detalhe=internacional?`Última cotação: ${a.ultima_cotacao_em?formatDate(a.ultima_cotacao_em):'—'}`:`Último doc: ${a.ultimo_documento_em?formatDateTime(a.ultimo_documento_em):'—'}`;return `<button class="asset-chip" ${action}="${esc(a.ticker)}"><b>${esc(a.ticker)}</b><small>${esc(a.tipo)}${internacional?' · sem fluxo documental':''}</small><small>${internacional?'Indicadores e cotação monitorados':`${a.documentos||0} docs · ${a.pendentes||0} pendentes · ${a.revisao||0} revisão`}</small><small>${detalhe}</small></button>`}).join('')||'<p class="empty">Nenhum ativo encontrado no Neon.</p>'}
 document.addEventListener('click',e=>{const edit=e.target.closest('[data-edit-document]');if(!edit)return;e.preventDefault();e.stopImmediatePropagation();openClassification(edit)},true);

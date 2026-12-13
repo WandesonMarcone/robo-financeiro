@@ -92,5 +92,5 @@ test('dialogo e endpoint dos comandos intactos', () => {
 });
 
 test('cache do PWA bumpado', () => {
-  assert.ok(sw.includes('estrategia-fardada-central-v12'), 'cache nao foi bumpado');
+  assert.ok(sw.includes('estrategia-fardada-central-v13'), 'cache nao foi bumpado');
 });
