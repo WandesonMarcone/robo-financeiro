@@ -173,6 +173,73 @@ class ProventosEventosTests(unittest.TestCase):
         segundo = selecionar_lote(tickers, 2, hoje=date(2026, 11, 25))
         self.assertNotEqual(primeiro, segundo)
 
+    def test_prioritario_fora_da_fatia_entra_primeiro(self):
+        tickers = ["A", "B", "C", "D", "E"]
+        rotacao = selecionar_lote(tickers, 2, hoje=date(2026, 11, 24))
+        fora = next(t for t in tickers if t not in rotacao)
+        lote = selecionar_lote(tickers, 2, hoje=date(2026, 11, 24),
+                               prioritarios=[fora])
+        self.assertEqual(fora, lote[0])
+        self.assertEqual(2, len(lote))
+
+    def test_prioritario_nao_duplica_e_respeita_limite(self):
+        tickers = ["A", "B", "C", "D", "E"]
+        lote = selecionar_lote(tickers, 3, hoje=date(2026, 11, 24),
+                               prioritarios=["E", "E", "D", "C", "B"])
+        self.assertEqual(["B", "C", "D"], lote)
+        self.assertEqual(len(lote), len(set(lote)))
+
+    def test_sem_prioritarios_mantem_rotacao_atual(self):
+        tickers = ["A", "B", "C", "D", "E"]
+        self.assertEqual(
+            selecionar_lote(tickers, 2, hoje=date(2026, 11, 24)),
+            selecionar_lote(tickers, 2, hoje=date(2026, 11, 24), prioritarios=[]),
+        )
+
+    def test_coleta_prioriza_sem_provento_e_falha_leitura_nao_bloqueia(self):
+        eventos = []
+        planilha = Planilha(eventos)
+        planilha.abas["BD_Acoes"] = Aba(
+            [["TICKER"], ["AAAA3"], ["BBAS3"], ["CCCC3"]], eventos)
+
+        class SessaoCobertos(Sessao):
+            def execute(self, sql, parametros=None):
+                if parametros is None:
+                    retorno = Mock()
+                    retorno.mappings.return_value.all.return_value = [
+                        {"classe": "ACAO", "ticker": "AAAA3"},
+                        {"classe": "ACAO", "ticker": "BBAS3"},
+                    ]
+                    return retorno
+                return super().execute(sql, parametros)
+
+        simbolos = []
+        resultado = coletar_proventos_eventos(
+            limite_por_classe=1, janela_dias=30, pausa_segundos=0,
+            planilha=planilha, session_factory=lambda: SessaoCobertos(eventos),
+            ticker_factory=lambda simbolo: simbolos.append(simbolo) or Papel(),
+            hoje=date(2026, 11, 24), b3_fetcher=lambda _ticker: [],
+        )
+        self.assertEqual(["CCCC3.SA"], simbolos)
+        self.assertEqual(1, resultado["prioritarios_no_lote"])
+
+        class SessaoQuebrada(Sessao):
+            def execute(self, sql, parametros=None):
+                if parametros is None:
+                    raise RuntimeError("Neon indisponível")
+                return super().execute(sql, parametros)
+
+        simbolos.clear()
+        resultado = coletar_proventos_eventos(
+            limite_por_classe=1, janela_dias=30, pausa_segundos=0,
+            planilha=planilha, session_factory=lambda: SessaoQuebrada(eventos),
+            ticker_factory=lambda simbolo: simbolos.append(simbolo) or Papel(),
+            hoje=date(2026, 11, 24), b3_fetcher=lambda _ticker: [],
+        )
+        self.assertEqual(1, len(simbolos))
+        self.assertEqual(0, resultado["prioritarios_no_lote"])
+        self.assertEqual(1, resultado["proventos"])
+
     def test_reconsulta_falha_transitoria_do_yahoo(self):
         class PapelInstavel:
             chamadas = 0
