@@ -20,14 +20,20 @@ def get_request_with_retry(url, headers):
     """Uma requisição blindada que tenta 3 vezes antes de desistir."""
     session = requests.Session()
     retry = Retry(
-        total=3, 
-        backoff_factor=1, # Espera 1s, 2s, 4s entre tentativas
-        status_forcelist=[500, 502, 503, 504]
+        total=5,
+        connect=5,
+        read=3,
+        backoff_factor=2, # Espera 2s, 4s, 8s... entre tentativas
+        status_forcelist=[429, 500, 502, 503, 504]
     )
     adapter = HTTPAdapter(max_retries=retry)
     session.mount('http://', adapter)
     session.mount('https://', adapter)
-    return session.get(url, headers=headers, timeout=15)
+    resposta = session.get(url, headers=headers, timeout=(10, 30))
+    # Sem isto, uma página de erro (403/429/5xx após os retries) era
+    # entregue como se fosse a tabela, e o chamador só descobria no parse.
+    resposta.raise_for_status()
+    return resposta
 
 
 def converter_numero(valor):
