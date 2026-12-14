@@ -128,6 +128,7 @@ def rodar_garimpo_acoes(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, 
         print("⏱️ Prazo do lote de ações atingido antes de iniciar; mantendo para o próximo ciclo.")
         return [], montar_digest("", [], "acao"), aba_base
 
+    fundamentus_indisponivel = False
     try:
         # Sem "www": o certificado TLS do Fundamentus só cobre o domínio raiz
         # (fundamentus.com.br); "www" causa SSLCertVerificationError (hostname
@@ -157,7 +158,8 @@ def rodar_garimpo_acoes(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, 
             
     except Exception as e:
         print(f"⚠️ Fundamentus indisponível: {e}. Alternando para Yahoo.")
-        df = pd.DataFrame() 
+        fundamentus_indisponivel = True
+        df = pd.DataFrame()
 
     dados_planilha = aba_base.get_all_values()
     # Linha duplicada no original removida (dados_planilha = aba_base.get_all_values())
@@ -261,6 +263,19 @@ def rodar_garimpo_acoes(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, 
         solicitados = [str(t or "").strip().upper() for t in tickers_lote]
         fila = list(dict.fromkeys(t for t in solicitados if t in todas_originais))
     if not fila:
+        # Fonte fora do ar não pode virar silêncio: sem a tabela do
+        # Fundamentus não há garimpo, e o usuário precisa saber que a
+        # varredura rodou parcial — não que "não havia oportunidade".
+        if fundamentus_indisponivel:
+            aviso = (
+                "🤖 *AÇÕES — atualização de mercado*\n\n"
+                "⚠️ *Fundamentus indisponível nesta rodada* — sem a tabela "
+                "da fonte não há como garimpar oportunidades de ações. "
+                "A próxima varredura tenta de novo."
+            )
+            digest = montar_digest(aviso, [], "acao")
+            digest["fundamentus_indisponivel"] = True
+            return [], digest, aba_base
         return [], montar_digest("", [], "acao"), aba_base
 
     print(f"-> Fila de Ações: {fila}")
@@ -498,6 +513,12 @@ def rodar_garimpo_acoes(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, 
         return f"{titulo}\n" + "\n\n".join(agrupado)
 
     msg_blocos = ["🤖 *AÇÕES — atualização de mercado*"]
+    if fundamentus_indisponivel:
+        msg_blocos.append(
+            "⚠️ *Fundamentus indisponível nesta rodada* — só a carteira "
+            "popular com preço do Yahoo; o garimpo de oportunidades ficou "
+            "de fora. A próxima varredura tenta de novo."
+        )
     vip = _bloco("🏆 *ALERTA VIP:*", relatorio_fixas_opps, alerta=True)
     if vip:
         msg_blocos.append(vip)
@@ -511,10 +532,11 @@ def rodar_garimpo_acoes(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, 
     if nov:
         msg_blocos.append(nov)
 
-    msg_out = "\n\n".join(msg_blocos) if batch_updates else ""
+    msg_out = "\n\n".join(msg_blocos) if (batch_updates or fundamentus_indisponivel) else ""
     tickers_digest = tickers_do_digest(fila)
 
     digest = montar_digest(msg_out, tickers_digest, "acao", itens_individuais)
     digest["tentados"] = tentados
     digest["falhas"] = falhas
+    digest["fundamentus_indisponivel"] = fundamentus_indisponivel
     return batch_updates, digest, aba_base
