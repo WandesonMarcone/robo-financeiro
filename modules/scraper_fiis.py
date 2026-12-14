@@ -93,6 +93,7 @@ def rodar_garimpo_fiis(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, p
     novatos_garimpados = []
     cat_opps = []
     
+    fundamentus_indisponivel = False
     try:
         # Sem "www": o certificado TLS do Fundamentus só cobre o domínio raiz
         # (fundamentus.com.br). Usar "www" causa SSLCertVerificationError por
@@ -109,6 +110,7 @@ def rodar_garimpo_fiis(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, p
             if col in df.columns: df[col] = df[col].map(converter_numero)
     except Exception as e:
         print(f"⚠️ Fundamentus indisponível para FIIs: {e}")
+        fundamentus_indisponivel = True
         df = pd.DataFrame()
 
     dados_planilha = aba_fiis.get_all_values()
@@ -188,13 +190,25 @@ def rodar_garimpo_fiis(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, p
         fila_total = list(dict.fromkeys(t for t in solicitados if t in tickers_planilha))
     print(f"DEBUG: Tamanho da fila para varredura: {len(fila_total)}")
     
-    if not fila_total: 
+    if not fila_total:
+        # Fonte fora do ar não pode virar silêncio: o usuário precisa saber
+        # que a varredura rodou parcial, não que "não havia oportunidade".
+        if fundamentus_indisponivel:
+            aviso = (
+                "🏢 *FIIs — atualização de mercado*\n\n"
+                "⚠️ *Fundamentus indisponível nesta rodada* — sem a tabela "
+                "da fonte não há como garimpar oportunidades de FIIs. "
+                "A próxima varredura tenta de novo."
+            )
+            digest = montar_digest(aviso, [], "fii")
+            digest["fundamentus_indisponivel"] = True
+            return [], digest, aba_fiis
         return [], montar_digest("", [], "fii"), aba_fiis
 
     # Consulta automática de segmento somente quando a tabela principal não o fornece.
     # A fonte é carregada uma vez por lote e não por ticker.
     segmentos_automaticos = {}
-    if "Segmento" not in getattr(df, "columns", []):
+    if not df.empty and "Segmento" not in getattr(df, "columns", []):
         try:
             from services.taxonomia_fiis_automatica import segmentos_fundamentus
             segmentos_automaticos = segmentos_fundamentus()
@@ -358,8 +372,15 @@ def rodar_garimpo_fiis(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, p
             preco_velho = precos_antigos.get(ticker, 0.0)
             preco_exib = preco if eh_valido(preco) else preco_velho
             tipo_exib = tipo if tipo else "N/D"
-            pvp_txt = f"{pvp:.2f}" if eh_valido(pvp) else "N/D"
-            dy_txt = formatar_pct(dy)
+            # Fonte fora do ar: exibe o indicador da última coleta gravado
+            # na planilha em vez de N/D — o aviso no topo da mensagem diz
+            # que P/VP/DY são da rodada anterior. Nada é regravado a partir
+            # do valor antigo (as células só recebem dado fresco válido).
+            ant_exib = indicadores_antigos.get(ticker) or {}
+            pvp_exib = pvp if eh_valido(pvp) else ant_exib.get("pvp")
+            dy_exib = dy if eh_valido(dy) else ant_exib.get("dy")
+            pvp_txt = f"{pvp_exib:.2f}" if eh_valido(pvp_exib) else "N/D"
+            dy_txt = formatar_pct(dy_exib)
             icone_variacao = "📈" if preco_exib > preco_velho else ("📉" if preco_exib < preco_velho else "➖")
             txt_vacancia = f" | 🏚️ Vacância: {formatar_pct(vacancia)}" if (tipo == "Tijolo" and eh_valido(vacancia)) else ""
 
@@ -408,13 +429,20 @@ def rodar_garimpo_fiis(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, p
             sleep(pausa_entre_ativos)
 
     msg_blocos = ["🏢 *FIIs — atualização de mercado*"]
+    if fundamentus_indisponivel:
+        msg_blocos.append(
+            "⚠️ *Fundamentus indisponível nesta rodada* — preço pelo Yahoo; "
+            "P/VP e DY são os da última coleta, e o garimpo de "
+            "oportunidades ficou de fora. A próxima varredura tenta de novo."
+        )
     if relatorio_fixas_opps: msg_blocos.append("🏆 *ALERTA VIP:*\n" + "\n\n".join(relatorio_fixas_opps))
     if relatorio_fixas: msg_blocos.append("📌 *CARTEIRA POPULAR:*\n" + "\n\n".join(relatorio_fixas))
     if relatorio_opps: msg_blocos.append("🎯 *TOP OPORTUNIDADES:*\n" + "\n\n".join(relatorio_opps))
     tickers_digest = tickers_do_digest(fila_total)
-    msg_out = "\n\n".join(msg_blocos) if batch_updates else ""
+    msg_out = "\n\n".join(msg_blocos) if (batch_updates or fundamentus_indisponivel) else ""
 
     digest = montar_digest(msg_out, tickers_digest, "fii", itens_individuais)
     digest["tentados"] = tentados
     digest["falhas"] = falhas
+    digest["fundamentus_indisponivel"] = fundamentus_indisponivel
     return batch_updates, digest, aba_fiis
