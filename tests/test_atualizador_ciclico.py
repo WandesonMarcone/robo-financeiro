@@ -168,5 +168,60 @@ class OrcamentoPorFaseTests(unittest.TestCase):
         self.assertEqual(math.ceil(34 / fiis), 7)
 
 
+class FundamentusIndisponivelTests(unittest.TestCase):
+    """Regressão de 14/12/2026: timeout do Fundamentus às 10h e 16h fez a
+    varredura entregar só MXRF11 com P/VP/DY N/D e nenhuma ação, sem avisar
+    que a fonte estava fora do ar."""
+
+    def test_fiis_avisam_e_usam_indicadores_da_ultima_coleta(self):
+        linha = ["MXRF11", "Papel", "Recebíveis", "8,59", "", "0,93", "0,137"]
+        linha += [""] * 11
+        planilha = _Planilha([], [])
+        planilha._abas["BD_FIIs"] = _Aba([["Ticker"], linha])
+        with (
+            patch(
+                "modules.scraper_fiis.get_request_with_retry",
+                side_effect=TimeoutError("connect timeout"),
+            ),
+            patch(
+                "modules.scraper_fiis.obter_carteira_popular",
+                return_value=["MXRF11"],
+            ),
+            patch("modules.scraper_fiis.yf.Ticker") as ticker_yf,
+            patch(
+                "services.taxonomia_fiis_automatica."
+                "_tickers_manualmente_bloqueados",
+                return_value=set(),
+            ),
+        ):
+            ticker_yf.return_value.info = {"currentPrice": 8.53}
+            _atualizacoes, digest, _aba = rodar_garimpo_fiis(
+                planilha, AGORA, "14/12 16:00", FUSO, sleep=lambda s: None,
+            )
+        self.assertTrue(digest["fundamentus_indisponivel"])
+        self.assertIn("Fundamentus indisponível", digest["texto"])
+        self.assertIn("P/VP: 0.93", digest["texto"])
+        self.assertNotIn("N/D", digest["texto"])
+
+    def test_acoes_sem_fila_avisam_em_vez_de_silencio(self):
+        planilha = _planilha_base()
+        with (
+            patch(
+                "modules.scraper_acoes.get_request_with_retry",
+                side_effect=TimeoutError("connect timeout"),
+            ),
+            patch(
+                "modules.scraper_acoes.obter_carteira_popular",
+                return_value=[],
+            ),
+        ):
+            atualizacoes, digest, _aba = rodar_garimpo_acoes(
+                planilha, AGORA, "14/12 16:00", FUSO, sleep=lambda s: None,
+            )
+        self.assertEqual(atualizacoes, [])
+        self.assertTrue(digest["fundamentus_indisponivel"])
+        self.assertIn("Fundamentus indisponível", digest["texto"])
+
+
 if __name__ == "__main__":
     unittest.main()
