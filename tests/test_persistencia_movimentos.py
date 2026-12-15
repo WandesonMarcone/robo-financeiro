@@ -1,5 +1,5 @@
 import unittest
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import Session
@@ -43,5 +43,58 @@ class PersistenciaMovimentosTest(unittest.TestCase):
         status=self.session.execute(text('SELECT status FROM entregas_alertas_movimento')).scalar()
         self.assertEqual(status,'FALHOU')
         self.assertTrue(entregar(self.session,[self.item['chave']],'123','teste',lambda *_: None))
+
+    def _status(self, chave=None):
+        return self.session.execute(text(
+            'SELECT status FROM entregas_alertas_movimento WHERE chave=:chave'),
+            {'chave': chave or self.item['chave']}).scalar()
+
+    def test_queda_apos_telegram_aceitar_nao_duplica_na_reexecucao(self):
+        # Simula a janela do defeito: o Telegram aceitou (mensagem consta
+        # enviada) e a execução morreu antes de gravar ENVIADA.
+        registrar_eventos(self.session,[self.item])
+        agora=datetime(2026,12,3,12,0,tzinfo=timezone.utc)
+        enviados=[]
+        def enviar_e_morrer(destino,mensagem):
+            enviados.append((destino,mensagem))
+            raise KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            entregar(self.session,[self.item['chave']],'123','teste',
+                     enviar_e_morrer,agora=agora)
+        self.assertEqual(self._status(),'ENVIANDO')
+        # Reexecução imediata: em andamento, não reenvia.
+        self.assertFalse(entregar(self.session,[self.item['chave']],'123','teste',
+            lambda d,m:enviados.append((d,m)),agora=agora+timedelta(minutes=1)))
+        self.assertEqual(self._status(),'ENVIANDO')
+        # Reexecução após a janela: vira INCERTA visível, continua sem reenviar.
+        self.assertFalse(entregar(self.session,[self.item['chave']],'123','teste',
+            lambda d,m:enviados.append((d,m)),agora=agora+timedelta(minutes=16)))
+        self.assertEqual(self._status(),'INCERTA')
+        self.assertEqual(enviados,[('123','teste')])
+
+    def test_timeout_ambiguo_vira_incerta_e_nao_reenvia(self):
+        registrar_eventos(self.session,[self.item])
+        def timeout(*_): raise TimeoutError('resposta perdida')
+        with self.assertRaises(TimeoutError):
+            entregar(self.session,[self.item['chave']],'123','teste',timeout)
+        self.assertEqual(self._status(),'INCERTA')
+        enviados=[]
+        self.assertFalse(entregar(self.session,[self.item['chave']],'123','teste',
+            lambda d,m:enviados.append((d,m))))
+        self.assertEqual(enviados,[])
+
+    def test_lote_com_incerta_nao_envia_nem_reivindica_as_demais(self):
+        outro=dict(self.item,chave='PETR4:ACAO:diario:2026-12-03:queda',
+                   ticker='PETR4',classe='ACAO')
+        registrar_eventos(self.session,[self.item,outro])
+        def timeout(*_): raise TimeoutError('resposta perdida')
+        with self.assertRaises(TimeoutError):
+            entregar(self.session,[self.item['chave']],'123','teste',timeout)
+        enviados=[]
+        self.assertFalse(entregar(self.session,
+            [self.item['chave'],outro['chave']],'123','lote',
+            lambda d,m:enviados.append((d,m))))
+        self.assertEqual(enviados,[])
+        self.assertEqual(self._status(outro['chave']),'PENDENTE')
 
 if __name__=='__main__':unittest.main()
