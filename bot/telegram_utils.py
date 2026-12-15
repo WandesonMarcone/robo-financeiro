@@ -11,6 +11,7 @@ import telebot
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 import config
+from modules.privacidade import mascarar_identificador
 
 logger = logging.getLogger("robo.telegram")
 
@@ -515,25 +516,36 @@ def chat_autorizado(update, chats_autorizados=None):
 
 
 def descrever_update(update):
-    """Gera uma descrição curta e sem dados sensíveis, para logs verificáveis."""
+    """Descrição curta para logs, sem dado pessoal (auditoria 15/12/2026).
+
+    Não registra chat_id integral nem trecho do texto: durante o cadastro o
+    texto é nome/e-mail do solicitante. Comando (``/start``) é registrado só
+    pelo nome; callback vai com dígitos mascarados (ids viram ``#``).
+    """
     if update is None:
         return "desconhecido"
 
     message = getattr(update, "message", None)
     if message is not None:
+        chat = mascarar_identificador(getattr(message.chat, "id", None))
         texto = getattr(message, "text", None)
         if texto:
-            trecho = texto.strip().splitlines()[0][:80]
-            return f"message chat_id={message.chat.id} text={trecho!r}"
+            limpo = texto.strip()
+            if limpo.startswith("/"):
+                comando = limpo.split()[0].split("@")[0][:32]
+                return f"message chat={chat} comando={comando}"
+            return f"message chat={chat} texto_len={len(limpo)}"
         return (
-            f"message chat_id={message.chat.id} "
+            f"message chat={chat} "
             f"tipo={getattr(message, 'content_type', 'nao-texto')}"
         )
 
     callback = getattr(update, "callback_query", None)
     if callback is not None:
         chat_id = callback.message.chat.id if callback.message is not None else None
-        return f"callback chat_id={chat_id} data={getattr(callback, 'data', None)!r}"
+        dados = str(getattr(callback, "data", "") or "")
+        dados = "".join("#" if caractere.isdigit() else caractere for caractere in dados)
+        return f"callback chat={mascarar_identificador(chat_id)} data={dados[:64]!r}"
 
     return f"tipo={getattr(update, 'content_type', 'desconhecido')}"
 
