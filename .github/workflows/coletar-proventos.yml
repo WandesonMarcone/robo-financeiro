@@ -49,7 +49,15 @@ jobs:
               arquivo.write(os.environ['GOOGLE_CREDS'])
       - name: Coletar proventos e eventos
         id: coletar
-        run: python -m scripts.coletar_proventos_eventos --limite-por-classe "${{ inputs.limite_por_classe || '20' }}" --janela-dias "${{ inputs.janela_dias || '75' }}" --arquivo-resultado "$GITHUB_OUTPUT"
+        env:
+          LIMITE_POR_CLASSE: ${{ inputs.limite_por_classe || '20' }}
+          JANELA_DIAS: ${{ inputs.janela_dias || '75' }}
+        run: |
+          if [[ ! "$LIMITE_POR_CLASSE" =~ ^[0-9]+$ || ! "$JANELA_DIAS" =~ ^[0-9]+$ ]]; then
+            echo "::error::limite_por_classe e janela_dias devem ser somente numeros"
+            exit 1
+          fi
+          python -m scripts.coletar_proventos_eventos --limite-por-classe "$LIMITE_POR_CLASSE" --janela-dias "$JANELA_DIAS" --arquivo-resultado "$GITHUB_OUTPUT"
       - name: Avisar administrador sobre conclusão parcial
         if: success() && steps.coletar.outputs.status == 'PARCIAL'
         continue-on-error: true
