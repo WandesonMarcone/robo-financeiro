@@ -1251,22 +1251,9 @@ def rotina_processar_pendentes(documento_id: int | None = None, ticker: str | No
                                         doc_db.resumo_ia,
                                         {"extracao_gerencial": extracao},
                                     )
-                                    from services.auditoria_completude_ativos import registrar_auditoria
-                                    registrar_auditoria(
-                                        session, ticker, "FII",
-                                        {
-                                            "nome_fundo": ticker,
-                                            "segmentos": extracao.get("segmentos"),
-                                            "vacancia": extracao.get("vacancia"),
-                                            "inadimplencia": extracao.get("inadimplencia"),
-                                            "numero_imoveis": extracao.get("numero_imoveis"),
-                                        },
-                                        {item.get("campo"): item.get("trecho") for item in (extracao.get("evidencias") or []) if item.get("campo")},
-                                        observacoes="Extração assistida por IA a partir de relatório gerencial; campos sem prova permanecem pendentes.",
-                                        ia_status="CONCLUIDA",
-                                    )
                             except Exception:
-                                logger.warning("Auditoria de completude do FII %s indisponível", ticker, exc_info=True)
+                                logger.warning("Extração gerencial (resumo) do FII %s indisponível", ticker, exc_info=True)
+                            resultado_extracao = None
                             # Extração estruturada (WALT, alavancagem, inquilinos,
                             # vacância) por dupla checagem de IA, somente para
                             # relatório gerencial NOVO. Não reextrai documento
@@ -1317,6 +1304,39 @@ def rotina_processar_pendentes(documento_id: int | None = None, ticker: str | No
                                         "Extração gerencial do FII %s indisponível",
                                         ticker, exc_info=True,
                                     )
+                            # Auditoria de completude DEPOIS das duas
+                            # extrações, unindo o que já existe no Neon
+                            # (P/VP/DY/liquidez do snapshot, patrimônio,
+                            # classificação aplicada, nome do catálogo) com
+                            # as evidências do gerencial, e medindo a
+                            # cobertura pelo tipo do fundo (papel: WALT/
+                            # inquilinos/vacância são N/A, alavancagem não).
+                            # Antes ela recebia só 5 campos deste documento
+                            # e cobrava 11 de todo fundo: COMPLETO era
+                            # inalcançável (0/31, 29 REVISAR em 14/12/2026).
+                            try:
+                                from services.auditoria_completude_ativos import (
+                                    auditar_fii,
+                                )
+                                auditar_fii(
+                                    session, ticker,
+                                    extracao_gerencial=extracao,
+                                    extracao_estruturada=(
+                                        (resultado_extracao or {}).get("extracao")
+                                    ),
+                                    documento=f"gerencial {data_ref} id_b3 {id_doc}",
+                                    registrar=True,
+                                    ia_status=(
+                                        "CONCLUIDA"
+                                        if extracao or resultado_extracao
+                                        else "NAO_SOLICITADA"
+                                    ),
+                                )
+                            except Exception:
+                                logger.warning(
+                                    "Auditoria de completude do FII %s indisponível",
+                                    ticker, exc_info=True,
+                                )
                         except Exception as e:
                             print(f"⚠️ Erro ao extrair RAG ({type(e).__name__}). Plano B (PyPDF2)...")
                             doc_db.texto_extraido = _compactar_texto_rag(texto_pdf)
