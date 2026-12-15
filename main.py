@@ -35,6 +35,7 @@ import bot.callbacks_menus
 from pipeline_dados.banco_dados import Base
 from pipeline_dados.conexao import obter_engine
 from pipeline_dados.modelos_catalogo import BaseCatalogo
+from services.fila_updates_telegram import ACEITO, CHEIA, FilaUpdatesTelegram
 from services.tarefas_longas import retomar_tarefas_interrompidas
 from services.webhook_telegram import (
     caminho_webhook,
@@ -62,6 +63,14 @@ app.register_blueprint(logo_api)
 # remover TELEGRAM_WEBHOOK_SECRET nunca muda a URL registrada (item 13).
 CAMINHO_WEBHOOK = caminho_webhook(config.TELEGRAM_BOT_TOKEN)
 
+# Webhook rápido + processamento serial em background, com deduplicação por
+# update_id contra retry do Telegram (auditoria 15/12/2026, item f). Ver
+# services/fila_updates_telegram.py para o limite (memória do processo) e o
+# desenho da caixa de entrada durável.
+_fila_updates = FilaUpdatesTelegram(
+    lambda update: tele_bot.process_new_updates([update])
+)
+
 
 @app.route(CAMINHO_WEBHOOK, methods=['POST'])
 def webhook_handler():
@@ -77,29 +86,29 @@ def webhook_handler():
         try:
             update = telebot.types.Update.de_json(json_string)
         except Exception:
-            logger.exception("TELEGRAM - payload JSON invalido recebido no webhook.")
-            return "OK", 200
+            # Payload ilegível não vira ação: status correto é 400, não um
+            # 200 que finge sucesso (item f). Retry não conserta JSON quebrado.
+            logger.warning(
+                "TELEGRAM - payload JSON invalido recebido no webhook."
+            )
+            return "Erro", 400
 
         if update is None:
             logger.warning("TELEGRAM - update vazio ou invalido ignorado no webhook.")
             return "OK", 200
 
-        chat_id = None
-        if getattr(update, "message", None):
-            chat_id = update.message.chat.id
-        elif getattr(update, "edited_message", None):
-            chat_id = update.edited_message.chat.id
-        elif getattr(update, "callback_query", None) and update.callback_query.message:
-            chat_id = update.callback_query.message.chat.id
-        if chat_id is not None:
-            logger.info("TELEGRAM DIAGNOSTICO - chat_id recebido: %s", chat_id)
-
-        try:
-            # CORREÇÃO: Usamos tele_bot para processar as mensagens, e não a pasta 'bot'
-            tele_bot.process_new_updates([update])
-        except Exception:
-            logger.exception("TELEGRAM - erro nao tratado ao processar update no webhook.")
-
+        # Sem log de chat_id (item c) e sem processar aqui dentro: enfileira
+        # e responde já. Duplicado (retry) também é 200, sem reexecutar.
+        resultado = _fila_updates.enfileirar(
+            getattr(update, "update_id", None), update
+        )
+        if resultado == CHEIA:
+            # 503 faz o Telegram tentar de novo; o id não foi marcado, então
+            # a nova tentativa pode ser aceita. Nada é perdido em silêncio.
+            logger.warning("TELEGRAM - fila de updates cheia; pedindo retry.")
+            return "Erro", 503
+        if resultado != ACEITO:
+            logger.info("TELEGRAM - update duplicado ignorado (retry).")
         return "OK", 200
     return "Erro", 403
 
