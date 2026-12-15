@@ -149,6 +149,70 @@ def _buscar_indicadores_acao_fundamentus(tickers):
         return {}
 
 
+def _motivos_fii(indicadores, filtros, *, vacancia_como_criterio=False):
+    """Marca cada indicador do FII pelo critério dele, não pelo geral.
+
+    Mesmas regras de ``eh_oportunidade_fii`` (modules/relatorio_mercado),
+    avaliadas uma a uma para a auditoria e a mensagem: pvp na faixa,
+    dy >= dy_min (escala percentual quando o valor vem >= 1), liquidez
+    >= liquidez_min e, só no caminho que a entrega à seleção (fallback
+    Fundamentus), vacância <= vacancia_max. Indicador sem critério de
+    aprovação (inadimplência, imóveis, segmento — e a vacância no
+    snapshot local, que não entra na seleção) é INFORMATIVO quando
+    preenchido e SEM_DADO quando ausente: estar preenchido nunca vira
+    "aprovado". A elegibilidade geral continua sendo a de
+    ``eh_oportunidade_fii``; aqui só a marcação por indicador muda.
+    """
+    filtros = filtros or {}
+    motivos = []
+    for chave in ("pvp", "dy", "liquidez", "vacancia",
+                  "inadimplencia", "imoveis", "segmento"):
+        valor = indicadores.get(chave)
+        if valor is None or valor == "":
+            motivos.append({"criterio": chave, "resultado": "SEM_DADO",
+                            "valor": valor})
+            continue
+        if chave in {"inadimplencia", "imoveis", "segmento"} or (
+                chave == "vacancia" and not vacancia_como_criterio):
+            motivos.append({"criterio": chave, "resultado": "INFORMATIVO",
+                            "valor": valor})
+            continue
+        try:
+            numero = float(valor)
+        except (TypeError, ValueError):
+            motivos.append({"criterio": chave, "resultado": "REPROVADO",
+                            "valor": valor})
+            continue
+        if chave == "pvp":
+            ok = (math.isfinite(numero) and numero > 0
+                  and filtros.get("pvp_min", 0) <= numero
+                  <= filtros.get("pvp_max", 1.05))
+        elif chave == "dy":
+            dy_min = filtros.get("dy_min", 0.09)
+            if dy_min < 1 and numero >= 1:
+                dy_min = dy_min * 100
+            ok = math.isfinite(numero) and numero >= 0 and numero >= dy_min
+        elif chave == "liquidez":
+            liq_min = filtros.get("liquidez_min")
+            ok = liq_min is None or (
+                math.isfinite(numero) and numero >= liq_min)
+            if liq_min is None:
+                motivos.append({"criterio": chave,
+                                "resultado": "INFORMATIVO", "valor": valor})
+                continue
+        else:  # vacancia como critério (fallback Fundamentus)
+            vac_max = filtros.get("vacancia_max")
+            if vac_max is None:
+                motivos.append({"criterio": chave,
+                                "resultado": "INFORMATIVO", "valor": valor})
+                continue
+            ok = math.isfinite(numero) and 0 <= numero <= vac_max
+        motivos.append({"criterio": chave,
+                        "resultado": "APROVADO" if ok else "REPROVADO",
+                        "valor": valor})
+    return motivos
+
+
 def filtrar_por_oportunidade(sessao, eventos, referencia):
     """Mantém a auditoria de preços intacta e entrega apenas ativos qualificados.
 
@@ -158,7 +222,9 @@ def filtrar_por_oportunidade(sessao, eventos, referencia):
     fundamentos: o movimento acima do limite é o sinal, mas só vira alerta
     com liquidez — volume financeiro médio dos últimos 5 pregões >= piso da
     classe (R$ 10M ETF, R$ 20M BDR) e preço >= R$ 1,00. Se a consulta de
-    volume falhar, mantém a aprovação só pelo movimento (resiliência).
+    volume falhar, o critério obrigatório fica não verificado e o ativo
+    NÃO é aprovado só pelo movimento (falha fechado, como a ausência de
+    fundamentos): fica fora do alerta e conta como sem_dados.
     """
     from config import FILTROS_FIXOS
     from modules.relatorio_mercado import eh_oportunidade_fii
@@ -240,14 +306,7 @@ def filtrar_por_oportunidade(sessao, eventos, referencia):
         completo = None not in (pvp, dy, liquidez)
         elegivel = completo and eh_oportunidade_fii(
             pvp, dy, liquidez, filtros=FILTROS_FIXOS["fii"])
-        motivos = []
-        for chave in ("pvp", "dy", "liquidez", "vacancia", "inadimplencia", "imoveis", "segmento"):
-            valor = indicadores[chave]
-            motivos.append({"criterio": chave,
-                            "resultado": "SEM_DADO" if valor is None else
-                                         "APROVADO" if elegivel and chave in {"pvp", "dy", "liquidez"} else
-                                         "REPROVADO" if chave in {"pvp", "dy", "liquidez"} else "INFORMATIVO",
-                            "valor": valor})
+        motivos = _motivos_fii(indicadores, FILTROS_FIXOS["fii"])
         if completo:
             fiis_avaliados.add(ticker)
         registrar(sessao, ticker, "FII", referencia, elegivel, indicadores, motivos,
@@ -270,12 +329,8 @@ def filtrar_por_oportunidade(sessao, eventos, referencia):
         completo = None not in (pvp, dy, liquidez)
         elegivel = completo and eh_oportunidade_fii(
             pvp, dy, liquidez, dados.get("vacancia"), FILTROS_FIXOS["fii"])
-        motivos = []
-        for chave, valor in indicadores.items():
-            motivos.append({"criterio": chave,
-                            "resultado": "SEM_DADO" if valor is None or valor == "" else
-                                         "APROVADO" if elegivel else "REPROVADO",
-                            "valor": valor})
+        motivos = _motivos_fii(indicadores, FILTROS_FIXOS["fii"],
+                               vacancia_como_criterio=True)
         registrar(sessao, ticker, "FII", referencia, elegivel, indicadores, motivos,
                   sum(m.get("resultado") == "APROVADO" for m in motivos))
         detalhes[ticker] = {"indicadores": indicadores, "motivos": motivos}
@@ -286,9 +341,10 @@ def filtrar_por_oportunidade(sessao, eventos, referencia):
     # ETFs e BDRs não têm fundamentos (sem P/VP, DY, PL...): o movimento
     # acima do limite é o sinal, mas só vira alerta com liquidez — volume
     # financeiro médio dos últimos 5 pregões >= piso da classe (R$ 10M ETF,
-    # R$ 20M BDR) e preço >= R$ 1,00. Sem a consulta de volume (falha),
-    # mantém o comportamento anterior (só movimento) e registra em log: a
-    # triagem nunca pode morrer por causa do filtro.
+    # R$ 20M BDR) e preço >= R$ 1,00. Sem a consulta de volume (falha), o
+    # critério obrigatório fica não verificado e o ativo NÃO aprova só
+    # pelo movimento: fica fora do alerta (sem_dados), com log — a
+    # triagem não morre, mas também não entrega o que não verificou.
     internacionais_avaliados = set()
     internacionais = [evento for evento in eventos
                       if evento["classe"] in {"ETF", "BDR"}]
@@ -299,7 +355,7 @@ def filtrar_por_oportunidade(sessao, eventos, referencia):
                 sessao, {evento["ticker"].upper() for evento in internacionais})
         except Exception as exc:
             print(f"⚠️ Filtro de volume do Radar indisponível ({type(exc).__name__}); "
-                  f"ETF/BDR aprovados só pelo movimento.")
+                  f"ETF/BDR não aprovados (liquidez não verificada).")
             medias = None
     pisos = {"ETF": Decimal(str(VOLUME_MINIMO_ETF)),
              "BDR": Decimal(str(VOLUME_MINIMO_BDR))}
@@ -308,11 +364,23 @@ def filtrar_por_oportunidade(sessao, eventos, referencia):
         ticker = evento["ticker"].upper()
         variacao = _numero_para_auditoria(evento.get("variacao"))
         if medias is None:
-            # Resiliência: sem a consulta de volume, aprova só pelo movimento.
-            indicadores = {"variacao": variacao}
-            motivos = [{"criterio": "movimento", "resultado": "APROVADO",
-                        "valor": variacao}]
-            elegivel = True
+            # Falha fechado: sem a consulta de volume, liquidez é critério
+            # obrigatório não verificado — não aprova só pelo movimento.
+            # O preço, conhecido, segue avaliado pelo critério dele.
+            preco = Decimal(str(evento.get("preco_atual") or 0))
+            preco_ok = preco >= preco_minimo
+            indicadores = {"variacao": variacao, "volume_medio": None,
+                           "preco": _numero_para_auditoria(preco)}
+            motivos = [
+                {"criterio": "movimento", "resultado": "APROVADO",
+                 "valor": variacao},
+                {"criterio": "volume", "resultado": "SEM_DADO",
+                 "valor": None},
+                {"criterio": "preco",
+                 "resultado": "APROVADO" if preco_ok else "REPROVADO",
+                 "valor": _numero_para_auditoria(preco)},
+            ]
+            elegivel = False
         else:
             volume_medio = medias.get(ticker)
             if volume_medio is None:
@@ -338,7 +406,10 @@ def filtrar_por_oportunidade(sessao, eventos, referencia):
                   indicadores, motivos,
                   sum(m.get("resultado") == "APROVADO" for m in motivos))
         detalhes[ticker] = {"indicadores": indicadores, "motivos": motivos}
-        internacionais_avaliados.add(ticker)
+        if medias is not None:
+            # Com a consulta de volume fora do ar o ativo não foi
+            # avaliado por completo: conta como sem_dados, não reprovado.
+            internacionais_avaliados.add(ticker)
         if elegivel:
             aprovadas.add(ticker)
     # Every event is audit logged, including missing fundamentals.
