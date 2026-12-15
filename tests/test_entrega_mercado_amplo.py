@@ -6,11 +6,19 @@ from services.entrega_movimentos import entregar_movimentos_amplos, mensagem_mer
 
 
 class Sessao:
+    bind = None
+
     def execute(self, *_args, **_kwargs):
         return self
 
     def scalar(self):
         return None
+
+    def first(self):
+        return None
+
+    def commit(self):
+        pass
 
 
 class EntregaAmplaTest(unittest.TestCase):
