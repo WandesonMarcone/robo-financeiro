@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import urllib.error
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
@@ -78,10 +77,24 @@ def importar(sessao, ativos, cotacoes, referencia, fonte, minimos):
             "cotacoes": len(cotacoes)}
 
 
-def reservar_consulta(sessao, hoje, referencia):
-    """Serializa a reserva e limita a duas tentativas/dia e sessenta no mês."""
+def validar_janela_consulta(hoje, referencia):
+    """A referência precisa ser um pregão recente; falha sem consumir cota."""
     if referencia > hoje or (hoje - referencia).days > 4:
         raise ValueError("consulta fora da janela recente de pregão")
+
+
+def reservar_consulta(sessao, hoje, referencia):
+    """Reserva UMA chamada autenticada à brapi, antes de ela sair.
+
+    O contador registra chamadas autenticadas, não lotes: cada tentativa
+    (inclusive retentativa após 429/5xx/rede) reserva de novo aqui, sob a
+    mesma trava de concorrência, e nenhuma reserva é devolvida — um 429 ou
+    uma falha de rede não prova que o provedor não contou a chamada, e uma
+    falha posterior nas listas públicas não apaga a chamada já feita.
+    Tetos atuais mantidos: duas chamadas autenticadas por dia e sessenta
+    no mês (a tabela também trava tentativas entre 0 e 2).
+    """
+    validar_janela_consulta(hoje, referencia)
     # Evita que duas execuções simultâneas leiam o mesmo contador e excedam
     # a cota local antes da chamada remota.
     if sessao.get_bind().dialect.name == "postgresql":
@@ -92,6 +105,7 @@ def reservar_consulta(sessao, hoje, referencia):
     total = sessao.execute(text("SELECT COALESCE(SUM(tentativas),0) FROM mercado_consultas_brapi WHERE dia>=:inicio AND dia<=:hoje"),
                            {"inicio": inicio, "hoje": hoje}).scalar()
     if total >= 60:
+        sessao.rollback()
         raise RuntimeError("teto mensal interno da brapi atingido; conferir quota da conta")
     sessao.execute(text("INSERT INTO mercado_consultas_brapi (dia,tentativas) VALUES (:dia,0) ON CONFLICT DO NOTHING"),
                    {"dia": hoje})
@@ -99,35 +113,10 @@ def reservar_consulta(sessao, hoje, referencia):
                            {"dia": hoje}).scalar()
     if atual >= 2:
         sessao.rollback()
-        raise RuntimeError("teto de duas tentativas brapi por dia atingido")
+        raise RuntimeError("teto de duas chamadas autenticadas brapi por dia atingido")
     sessao.execute(text("UPDATE mercado_consultas_brapi SET tentativas=tentativas+1 WHERE dia=:dia"),
                    {"dia": hoje})
-    sessao.commit()  # a reserva é devolvida por reembolsar_consulta se a fonte falhar
-
-
-def _falha_sem_resposta(exc):
-    """True quando a Brapi falhou antes de devolver uma resposta utilizável."""
-    if isinstance(exc, urllib.error.HTTPError):
-        return exc.code == 429 or exc.code >= 500
-    if isinstance(exc, urllib.error.URLError):
-        return True
-    if isinstance(exc, TimeoutError):
-        return True
-    return isinstance(exc, RuntimeError) and str(exc).startswith("brapi HTTP")
-
-
-def reembolsar_consulta(sessao, hoje):
-    """Devolve uma tentativa quando a Brapi falha antes de responder.
-
-    A reserva é feita antes da chamada remota para serializar as execuções;
-    sem reembolso, duas falhas transitórias consumiriam o teto de 2/dia e
-    bloqueariam qualquer nova tentativa no mesmo dia. Nunca zera abaixo de 0.
-    """
-    sessao.execute(text(
-        "UPDATE mercado_consultas_brapi SET tentativas = CASE "
-        "WHEN tentativas > 0 THEN tentativas - 1 ELSE 0 END WHERE dia=:dia"),
-        {"dia": hoje})
-    sessao.commit()
+    sessao.commit()  # reserva definitiva: sem reembolso em falha do provedor
 
 
 INDICES_FECHAMENTO = ("IFIX", "Ibovespa")
@@ -461,15 +450,17 @@ def main():
             token = os.environ.get("BRAPI_TOKEN", "").strip()
             if not token:
                 raise RuntimeError("BRAPI_TOKEN ausente")
-            reservar_consulta(sessao, hoje, referencia)
-            try:
-                ativos, cotacoes = buscar_lote(referencia, token=token)
-            except Exception as exc:
-                # A fonte falhou antes de responder: a tentativa não foi
-                # consumida, então devolve a reserva para não bloquear o dia.
-                if _falha_sem_resposta(exc):
-                    reembolsar_consulta(sessao, hoje)
-                raise
+            # Janela conferida antes de qualquer chamada; a reserva em si
+            # acontece dentro do lote, antes de cada tentativa autenticada
+            # (retentativas incluídas) e nunca é devolvida: 429/5xx/rede
+            # podem já ter contado no provedor. Falha antes da chamada
+            # autenticada (ex.: PETR4 pública) não consome cota; falha
+            # depois (listas) mantém a chamada já contada.
+            validar_janela_consulta(hoje, referencia)
+            ativos, cotacoes = buscar_lote(
+                referencia, token=token,
+                antes_chamada_autenticada=lambda: reservar_consulta(
+                    sessao, hoje, referencia))
             minimos = {c: int(os.environ.get(f"MARKET_MIN_{c}") or n)
                        for c, n in (("ACAO", 300), ("FII", 250), ("ETF", 150), ("BDR", 500))}
             if any(n < 1 for n in minimos.values()):
