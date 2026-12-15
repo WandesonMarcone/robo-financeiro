@@ -92,14 +92,15 @@ class QualidadeMercadoAmploTest(unittest.TestCase):
         self.assertEqual(contagem, {"aprovados": 1, "reprovados": 0, "sem_dados": 0})
         busca.assert_called_once_with({"NOVA3"})
 
-    def test_etf_bdr_aprovados_so_pelo_movimento_sem_fundamentus(self):
-        """Radar unificado: ETF/BDR não têm fundamentos; o movimento acima
-        do limite já é o sinal. Nenhuma consulta ao Fundamentus de FII.
+    def test_etf_bdr_sem_consulta_de_volume_nao_aprovados(self):
+        """Radar unificado: ETF/BDR não têm fundamentos, mas liquidez e
+        preço são critérios obrigatórios. Nenhuma consulta ao Fundamentus
+        de FII.
 
-        Sem a tabela de EOD, a consulta de volume falha e o filtro cai no
-        fallback de resiliência (aprova só pelo movimento) — é o que este
-        teste cobre. Com volume disponível, vale o piso (ver os testes de
-        volume abaixo).
+        Sem a tabela de EOD, a consulta de volume falha: critério
+        obrigatório não verificado NÃO aprova só pelo movimento — o ativo
+        fica fora do alerta e conta como sem_dados (não verificado). Com
+        volume disponível, vale o piso (ver os testes de volume abaixo).
         """
         engine = create_engine("sqlite:///:memory:")
         with engine.begin() as conn:
@@ -112,11 +113,12 @@ class QualidadeMercadoAmploTest(unittest.TestCase):
                    return_value={}) as busca_fii:
             with Session(engine) as sessao:
                 aprovados, contagem = filtrar_por_oportunidade(sessao, eventos, date(2026, 12, 3))
-        self.assertEqual([item["ticker"] for item in aprovados], ["IVVB11", "AAPL34"])
-        self.assertEqual(contagem, {"aprovados": 2, "reprovados": 0, "sem_dados": 0})
+        self.assertEqual(aprovados, [])
+        self.assertEqual(contagem, {"aprovados": 0, "reprovados": 0, "sem_dados": 2})
         busca_fii.assert_called_once_with(set())
-        self.assertEqual(aprovados[0]["indicadores"], {"variacao": -6.0})
-        self.assertEqual(aprovados[0]["criterios_aprovados"], ["movimento"])
+        self.assertEqual(eventos[0]["indicadores"],
+                         {"variacao": -6.0, "volume_medio": None, "preco": 0.0})
+        self.assertEqual(eventos[0]["criterios_aprovados"], ["movimento"])
 
     def test_etf_bdr_registra_auditoria_com_motivo_movimento(self):
         """A auditoria do BDR registra motivo 'movimento', não fundamentos."""
@@ -141,8 +143,23 @@ class QualidadeMercadoAmploTest(unittest.TestCase):
               Column("id", Integer), Column("ativo_id", Integer),
               Column("data_referencia", Date), Column("pvp", Numeric),
               Column("dy", Numeric), Column("liquidez", Numeric))
+        eod = Table("mercado_cotacoes_eod", meta,
+                    Column("data_referencia", Date), Column("classe", String),
+                    Column("ticker", String), Column("fechamento", Numeric),
+                    Column("variacao_dia", Numeric),
+                    Column("volume_financeiro_estimado", Numeric),
+                    Column("fonte", String))
         meta.create_all(engine)
-        eventos = [{"ticker": "AAPL34", "classe": "BDR", "variacao": 5.0}]
+        with Session(engine) as sessao:
+            for dia in (date(2026, 11, 27), date(2026, 11, 30),
+                        date(2026, 12, 1), date(2026, 12, 2), date(2026, 12, 3)):
+                sessao.execute(eod.insert().values(
+                    data_referencia=dia, classe="BDR", ticker="AAPL34",
+                    fechamento=50, variacao_dia=5,
+                    volume_financeiro_estimado=25_000_000, fonte="BRAPI_LIST"))
+            sessao.commit()
+        eventos = [{"ticker": "AAPL34", "classe": "BDR", "variacao": 5.0,
+                    "preco_atual": Decimal("50")}]
         with patch("services.qualidade_mercado_amplo._buscar_indicadores_fii_fundamentus",
                    return_value={}):
             with Session(engine) as sessao:
@@ -154,8 +171,13 @@ class QualidadeMercadoAmploTest(unittest.TestCase):
         self.assertTrue(guardadas["elegivel"])
         motivos = json.loads(guardadas["motivos"])
         criterios = json.loads(guardadas["criterios"])
-        self.assertEqual(motivos, [{"criterio": "movimento", "resultado": "APROVADO", "valor": 5.0}])
-        self.assertEqual(criterios, {"variacao": 5.0})
+        self.assertEqual(motivos, [
+            {"criterio": "movimento", "resultado": "APROVADO", "valor": 5.0},
+            {"criterio": "volume", "resultado": "APROVADO", "valor": 25000000.0},
+            {"criterio": "preco", "resultado": "APROVADO", "valor": 50.0},
+        ])
+        self.assertEqual(criterios, {"variacao": 5.0,
+                                     "volume_medio": 25000000.0, "preco": 50.0})
 
     def _motor_com_eod(self, linhas_eod, triagem=(), ativos=(), snapshots=()):
         """Motor SQLite com as tabelas mínimas + mercado_cotacoes_eod.
@@ -270,9 +292,11 @@ class QualidadeMercadoAmploTest(unittest.TestCase):
         self.assertEqual([item["ticker"] for item in aprovados], ["BOAA3", "BOOM11"])
         self.assertEqual(contagem, {"aprovados": 2, "reprovados": 1, "sem_dados": 0})
 
-    def test_falha_na_consulta_de_volume_mantem_comportamento_anterior(self):
-        """Resiliência: se a consulta de volume falhar, ETF/BDR seguem
-        aprovados só pelo movimento, como antes do filtro."""
+    def test_falha_na_consulta_de_volume_nao_aprova_etf_bdr(self):
+        """Falha fechado: se a consulta de volume falhar, ETF/BDR NÃO são
+        aprovados só pelo movimento. Liquidez não verificada = fora do
+        alerta, contado como sem_dados; o preço (conhecido) continua
+        avaliado por critério próprio."""
         engine = create_engine("sqlite:///:memory:")
         with engine.begin() as conn:
             conn.exec_driver_sql("CREATE TABLE oportunidades_triagem (ticker TEXT, classe TEXT, fonte TEXT, referencia_em DATE, criado_em DATETIME, elegivel BOOLEAN)")
@@ -288,9 +312,12 @@ class QualidadeMercadoAmploTest(unittest.TestCase):
                    side_effect=RuntimeError("banco fora")):
             with Session(engine) as sessao:
                 aprovados, contagem = filtrar_por_oportunidade(sessao, eventos, date(2026, 12, 3))
-        self.assertEqual([item["ticker"] for item in aprovados], ["IVVB11", "AAPL34"])
-        self.assertEqual(contagem, {"aprovados": 2, "reprovados": 0, "sem_dados": 0})
-        self.assertEqual(aprovados[0]["criterios_aprovados"], ["movimento"])
+        self.assertEqual(aprovados, [])
+        self.assertEqual(contagem, {"aprovados": 0, "reprovados": 0, "sem_dados": 2})
+        # Movimento e preço passaram nos seus critérios; volume ficou
+        # SEM_DADO e por isso não entra nos aprovados nem libera o alerta.
+        self.assertEqual(eventos[0]["criterios_aprovados"], ["movimento", "preco"])
+        self.assertIsNone(eventos[0]["indicadores"]["volume_medio"])
 
     def test_filtro_usa_media_de_5_pregoes_e_nao_o_volume_do_dia(self):
         """A média de 5 pregões decide: ETF com dia fraco mas média alta passa."""
@@ -319,6 +346,66 @@ class QualidadeMercadoAmploTest(unittest.TestCase):
                 aprovados, contagem = filtrar_por_oportunidade(sessao, eventos, date(2026, 12, 3))
         self.assertEqual(aprovados, [])
         self.assertEqual(contagem, {"aprovados": 0, "reprovados": 1, "sem_dados": 0})
+
+    def test_fii_fundamentus_marca_cada_indicador_pelo_seu_criterio(self):
+        """Indicador apenas preenchido (imóveis, segmento) não é critério
+        aprovado: a marcação é por indicador, não pelo resultado geral.
+        Vacância tem critério próprio (<= vacancia_max) no fallback."""
+        engine = create_engine("sqlite:///:memory:")
+        with engine.begin() as conn:
+            conn.exec_driver_sql("CREATE TABLE oportunidades_triagem (ticker TEXT, classe TEXT, fonte TEXT, referencia_em DATE, criado_em DATETIME, elegivel BOOLEAN)")
+            conn.exec_driver_sql("CREATE TABLE ativos (id INTEGER, ticker TEXT)")
+            conn.exec_driver_sql("CREATE TABLE snapshots_fiis (id INTEGER, ativo_id INTEGER, data_referencia DATE, pvp NUMERIC, dy NUMERIC, liquidez NUMERIC)")
+        eventos = [{"ticker": "NOVO11", "classe": "FII"}]
+        with patch("services.qualidade_mercado_amplo._buscar_indicadores_fii_fundamentus", return_value={
+            "NOVO11": {"pvp": 0.95, "dy": 0.12, "liquidez": 8000000,
+                       "vacancia": 0.04, "inadimplencia": None,
+                       "imoveis": 12, "segmento": "Logística"}
+        }):
+            with Session(engine) as sessao:
+                aprovados, contagem = filtrar_por_oportunidade(sessao, eventos, date(2026, 12, 3))
+        self.assertEqual([item["ticker"] for item in aprovados], ["NOVO11"])
+        self.assertEqual(contagem, {"aprovados": 1, "reprovados": 0, "sem_dados": 0})
+        self.assertEqual(aprovados[0]["criterios_aprovados"],
+                         ["pvp", "dy", "liquidez", "vacancia"])
+
+    def test_fii_reprovado_no_geral_mantem_indicadores_que_passaram(self):
+        """Um indicador fora do critério reprova o ativo, mas não apaga os
+        que passaram: dy baixo reprova, pvp/liquidez/vacância seguem
+        marcados como aprovados nos seus critérios (auditoria honesta)."""
+        engine = create_engine("sqlite:///:memory:")
+        with engine.begin() as conn:
+            conn.exec_driver_sql("CREATE TABLE oportunidades_triagem (ticker TEXT, classe TEXT, fonte TEXT, referencia_em DATE, criado_em DATETIME, elegivel BOOLEAN)")
+            conn.exec_driver_sql("CREATE TABLE ativos (id INTEGER, ticker TEXT)")
+            conn.exec_driver_sql("CREATE TABLE snapshots_fiis (id INTEGER, ativo_id INTEGER, data_referencia DATE, pvp NUMERIC, dy NUMERIC, liquidez NUMERIC)")
+        eventos = [{"ticker": "PARC11", "classe": "FII"}]
+        with patch("services.qualidade_mercado_amplo._buscar_indicadores_fii_fundamentus", return_value={
+            "PARC11": {"pvp": 0.95, "dy": 0.05, "liquidez": 8000000,
+                       "vacancia": 0.04, "inadimplencia": None,
+                       "imoveis": 12, "segmento": "Logística"}
+        }):
+            with Session(engine) as sessao:
+                aprovados, contagem = filtrar_por_oportunidade(sessao, eventos, date(2026, 12, 3))
+        self.assertEqual(aprovados, [])
+        self.assertEqual(contagem, {"aprovados": 0, "reprovados": 1, "sem_dados": 0})
+        self.assertEqual(eventos[0]["criterios_aprovados"],
+                         ["pvp", "liquidez", "vacancia"])
+
+    def test_fii_snapshot_local_marca_cada_indicador_pelo_seu_criterio(self):
+        """No snapshot local, pvp fora da faixa reprova o ativo, mas dy e
+        liquidez que passaram continuam aprovados nos seus critérios."""
+        engine = self._motor_com_eod(
+            [], ativos=[(1, "RUIM11")],
+            snapshots=[(1, 1, date(2026, 12, 3), Decimal("1.8"),
+                        Decimal("0.12"), Decimal("10000000"))])
+        eventos = [{"ticker": "RUIM11", "classe": "FII"}]
+        with patch("services.qualidade_mercado_amplo._buscar_indicadores_fii_fundamentus",
+                   return_value={}):
+            with Session(engine) as sessao:
+                aprovados, contagem = filtrar_por_oportunidade(sessao, eventos, date(2026, 12, 3))
+        self.assertEqual(aprovados, [])
+        self.assertEqual(contagem, {"aprovados": 0, "reprovados": 1, "sem_dados": 0})
+        self.assertEqual(eventos[0]["criterios_aprovados"], ["dy", "liquidez"])
 
     def test_numero_para_auditoria(self):
         self.assertEqual(_numero_para_auditoria(Decimal("0.95")), 0.95)
