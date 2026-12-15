@@ -8,7 +8,8 @@ Fluxo conversacional:
    de exibição e Chat ID) são coletados junto do formulário.
 3. Antes de enviar, o usuário revisa os dados e confirma. Só então uma
    solicitação ``pendente`` é criada (sem duplicar contas/atendimentos) e o
-   administrador é notificado com um cartão completo da solicitação.
+   administrador é notificado com um cartão minimizado da solicitação
+   (e-mail/username mascarados, sem IDs do Telegram).
 4. O administrador aprova/rejeita com botões; a decisão é revalidada no servidor
    (papel do autor e estado atual da solicitação) e o solicitante é avisado.
 
@@ -27,9 +28,9 @@ Limitação conhecida (documentada, não "inventada"): o estado do formulário v
 na memória do processo (``bot.sessao_cadastro``). Reinícios/múltiplos workers
 podem descartar um formulário em andamento; o usuário reinicia com ``/start``.
 O username do Telegram e o nome de exibição não possuem coluna própria na tabela
-``usuarios``; eles são exibidos ao administrador e registrados na trilha de
-auditoria (logs estruturados, ``robo.auditoria``), mas não persistidos no banco,
-para não alterar o schema.
+``usuarios``; o username é exibido mascarado ao administrador e na trilha de
+auditoria (logs estruturados, ``robo.auditoria``), o nome de exibição não é
+registrado, e nenhum dos dois é persistido no banco, para não alterar o schema.
 """
 
 import logging
@@ -57,6 +58,12 @@ from pipeline_dados.modelos_usuarios import (
 from pipeline_dados.repositorio_favoritos import (
     AtivoNaoCadastradoError,
     RepositorioFavoritos,
+)
+from modules.privacidade import (
+    mascarar_email,
+    mascarar_id_longo,
+    mascarar_identificador,
+    mascarar_username,
 )
 from pipeline_dados.repositorio_usuarios import RepositorioUsuarios
 
@@ -342,26 +349,24 @@ def _registrar_auditoria(
     inexistentes nem tocar o Neon, os eventos sao registrados na infraestrutura
     de auditoria compatível disponivel no codigo: a trilha estruturada de logs.
 
-    Campos opcionais que **nao** possuem coluna na tabela ``usuarios`` (username
-    e nome de exibicao do Telegram) e o estado da solicitacao antes da decisao
-    administrativa sao anexados ao registro, de modo que a solicitacao possa ser
-    rastreada sem alterar o schema.
+    O estado da solicitacao antes da decisao administrativa e anexado ao
+    registro, de modo que a solicitacao possa ser rastreada sem alterar o
+    schema.
 
-    Nenhum token ou credencial e registrado; apenas identificadores de Telegram
-    (ja presentes nos logs de permissao do projeto), o id interno da solicitacao
-    e os dados de contato informados pelo proprio solicitante.
+    Dados pessoais nao sao duplicados no log (auditoria 15/12/2026, item c):
+    o autor e mascarado, ids longos (Telegram) na solicitacao sao mascarados,
+    o username e mascarado e o nome de exibicao nao e registrado. O id
+    interno curto da solicitacao fica, pois e ele que liga a trilha ao banco.
     """
     partes = [
         "AUDITORIA_CADASTRO",
-        f"autor={autor_id}",
-        f"solicitacao={solicitacao_id}",
+        f"autor={mascarar_identificador(autor_id)}",
+        f"solicitacao={mascarar_id_longo(solicitacao_id)}",
         f"acao={acao}",
         f"resultado={resultado}",
     ]
     if username:
-        partes.append(f"username=@{username}")
-    if nome_telegram:
-        partes.append(f"nome_telegram={nome_telegram}")
+        partes.append(f"username={mascarar_username(username)}")
     if status_anterior:
         partes.append(f"status_anterior={status_anterior}")
     logger_auditoria.info(" ".join(partes))
@@ -406,23 +411,26 @@ def _data_solicitacao(dto):
 def _texto_solicitacao(dto, nome_telegram=None, username=None):
     """Cartão da solicitação exibido ao administrador (texto simples).
 
-    Enviado SEM ``parse_mode`` de propósito: nome/e-mail/username vêm do usuário
-    e poderiam conter caracteres que quebrariam a formatação do Telegram.
+    Enviado SEM ``parse_mode`` de propósito: o nome vem do usuário e poderia
+    conter caracteres que quebrariam a formatação do Telegram.
+
+    Minimização (auditoria 15/12/2026, item c): aprovar/rejeitar usa o id
+    interno da solicitação nos botões, então e-mail e username vão mascarados
+    e Telegram User ID/Chat ID/nome de exibição não são duplicados no
+    Telegram. Os dados completos continuam no banco (Central de Controle).
     """
     linhas = [
         "🔔 Nova solicitação de acesso",
         "",
         f"📄 Solicitação #{dto.id}",
         f"👤 Nome completo: {dto.nome or 'Não informado'}",
-        f"📧 E-mail: {dto.email or 'Não informado'}",
-        f"🔗 Username Telegram: @{username}" if username else "🔗 Username Telegram: não informado",
-        f"🆔 Telegram User ID: {dto.telegram_user_id}",
-        f"💬 Chat ID: {dto.telegram_chat_id if dto.telegram_chat_id is not None else 'não informado'}",
+        f"📧 E-mail: {mascarar_email(dto.email)}",
+        f"🔗 Username Telegram: {mascarar_username(username)}"
+        if username
+        else "🔗 Username Telegram: não informado",
         f"🗓️ Data da solicitação: {_data_solicitacao(dto)}",
         f"📌 Situação: {_situacao(dto)}",
     ]
-    if nome_telegram and nome_telegram != dto.nome:
-        linhas.append(f"ℹ️ Nome no Telegram: {nome_telegram}")
     linhas.append("")
     linhas.append("Deseja liberar o acesso a este usuário?")
     return "\n".join(linhas)
