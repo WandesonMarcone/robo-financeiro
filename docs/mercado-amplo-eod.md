@@ -14,7 +14,14 @@ carga evidentemente incompleta.
 - Três listas públicas, paginadas até duas páginas por subtipo: cinco chamadas
   no caso usual; máximo de sete chamadas públicas e uma autenticada por carga.
 - Uma carga por pregão é persistida e não é consultada novamente se reexecutada.
-  Há teto de duas tentativas de carga por dia e 60 no mês, mesmo após falha.
+  O contador (`mercado_consultas_brapi`) registra cada chamada autenticada,
+  não o lote: a reserva é feita antes de cada tentativa, retentativas após
+  429/5xx/rede incluídas, sob trava de concorrência, e nunca é devolvida —
+  uma falha do provedor não prova que ele não contou a chamada, e uma falha
+  nas listas públicas depois da autenticada não apaga a contagem. Falha
+  antes da chamada autenticada (ex.: PETR4 pública) não consome cota.
+  Há teto de duas chamadas autenticadas por dia e 60 no mês, mesmo após falha;
+  atingido o teto, a tentativa seguinte é barrada antes de sair.
   No funcionamento normal, cerca de 20 a 23 chamadas autenticadas por mês
   são feitas. A quota de 1.000 requisições/mês é compartilhada com outros usos
   da mesma conta; acompanhe o consumo no painel da brapi.

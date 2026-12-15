@@ -8,8 +8,8 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 
 from scripts.mercado_amplo_eod import (
-    importar, carregar_cotacoes, reservar_consulta, reembolsar_consulta,
-    _falha_sem_resposta, destino_administrativo, referencia_importar)
+    importar, carregar_cotacoes, reservar_consulta,
+    destino_administrativo, referencia_importar)
 from unittest.mock import patch
 from services.configuracoes_alertas import normalizar_configuracao
 from services.mercado_amplo import calcular_ranking, verificar_cobertura
@@ -107,33 +107,71 @@ class MercadoAmploTest(unittest.TestCase):
             verificar_cobertura({('ACAO', 'ACAO3'), ('FII', 'FIIR11'), ('ETF', 'IVVB11')},
                                 set(), {'ACAO': 1, 'FII': 1, 'ETF': 1, 'BDR': 1})
 
-    def test_reembolso_devolve_tentativa_apos_falha_da_fonte(self):
+    def _sessao_contador(self):
         engine = create_engine('sqlite:///:memory:')
         with engine.begin() as conn:
             conn.exec_driver_sql('CREATE TABLE mercado_consultas_brapi (dia DATE PRIMARY KEY, tentativas INTEGER NOT NULL)')
-        with Session(engine) as sessao:
-            reservar_consulta(sessao, self.ref, self.ref)
-            reservar_consulta(sessao, self.ref, self.ref)
-            reembolsar_consulta(sessao, self.ref)
-            # Com a tentativa devolvida, cabe uma nova reserva no mesmo dia.
-            reservar_consulta(sessao, self.ref, self.ref)
-            reembolsar_consulta(sessao, self.ref)
-            reembolsar_consulta(sessao, self.ref)
-            reembolsar_consulta(sessao, self.ref)
-            # O contador nunca fica negativo.
-            self.assertEqual(sessao.execute(__import__('sqlalchemy').text(
-                'SELECT tentativas FROM mercado_consultas_brapi')).scalar(), 0)
+        return Session(engine)
 
-    def test_falha_sem_resposta_classifica_erros(self):
-        self.assertTrue(_falha_sem_resposta(
-            urllib.error.HTTPError('http://x', 429, 'lento', None, None)))
-        self.assertTrue(_falha_sem_resposta(
-            urllib.error.HTTPError('http://x', 500, 'erro', None, None)))
-        self.assertTrue(_falha_sem_resposta(urllib.error.URLError('rede')))
-        self.assertTrue(_falha_sem_resposta(TimeoutError()))
-        self.assertFalse(_falha_sem_resposta(
-            urllib.error.HTTPError('http://x', 404, 'não existe', None, None)))
-        self.assertFalse(_falha_sem_resposta(ValueError('lista inválida')))
+    def test_reserva_nao_e_devolvida_apos_429_do_provedor(self):
+        # 429/5xx/rede nao provam que o provedor nao contou a chamada:
+        # a reserva fica, e a retentativa reserva de novo.
+        with self._sessao_contador() as sessao:
+            reservar_consulta(sessao, self.ref, self.ref)
+            with self.assertRaises(urllib.error.HTTPError):
+                raise urllib.error.HTTPError('http://x', 429, 'limite', None, None)
+            self.assertEqual(sessao.execute(text(
+                'SELECT tentativas FROM mercado_consultas_brapi')).scalar(), 1)
+            reservar_consulta(sessao, self.ref, self.ref)
+            self.assertEqual(sessao.execute(text(
+                'SELECT tentativas FROM mercado_consultas_brapi')).scalar(), 2)
+            with self.assertRaisesRegex(RuntimeError, 'duas chamadas autenticadas'):
+                reservar_consulta(sessao, self.ref, self.ref)
+
+    def test_lote_com_429_persistente_para_no_teto_diario(self):
+        # Integracao contador + lote: MXRF11 sempre 429 -> duas chamadas
+        # autenticadas chegam ao provedor e a terceira e barrada antes.
+        import io
+        import json as json_mod
+        from services.brapi_mercado_amplo import buscar_lote
+
+        class Resposta(io.BytesIO):
+            status = 200
+
+        autenticadas = []
+
+        def abrir(requisicao, timeout):
+            if 'Authorization' in requisicao.headers:
+                autenticadas.append(requisicao)
+                raise urllib.error.HTTPError(
+                    requisicao.full_url, 429, 'limite', None, None)
+            dados = {'results': [{'symbol': 'PETR4',
+                                  'regularMarketTime': '2026-12-04T20:00:00Z',
+                                  'regularMarketPrice': 30,
+                                  'regularMarketChangePercent': -5}]}
+            return Resposta(json_mod.dumps(dados).encode())
+
+        with self._sessao_contador() as sessao:
+            with self.assertRaisesRegex(RuntimeError, 'duas chamadas autenticadas'):
+                buscar_lote(self.ref, token='token-teste', abrir=abrir,
+                            dormir=lambda _s: None,
+                            antes_chamada_autenticada=lambda: reservar_consulta(
+                                sessao, self.ref, self.ref))
+            self.assertEqual(len(autenticadas), 2)
+            self.assertEqual(sessao.execute(text(
+                'SELECT tentativas FROM mercado_consultas_brapi')).scalar(), 2)
+
+    def test_teto_mensal_barra_sem_contar(self):
+        with self._sessao_contador() as sessao:
+            sessao.execute(text(
+                "INSERT INTO mercado_consultas_brapi (dia,tentativas) "
+                "VALUES ('2026-12-01',60)"))
+            sessao.commit()
+            with self.assertRaisesRegex(RuntimeError, 'teto mensal'):
+                reservar_consulta(sessao, self.ref, self.ref)
+            self.assertEqual(sessao.execute(text(
+                'SELECT COALESCE(SUM(tentativas),0) '
+                'FROM mercado_consultas_brapi')).scalar(), 60)
 
     def test_teto_de_chamadas_persiste_apos_falha(self):
         engine = create_engine('sqlite:///:memory:')
@@ -142,7 +180,7 @@ class MercadoAmploTest(unittest.TestCase):
         with Session(engine) as sessao:
             reservar_consulta(sessao, self.ref, self.ref)
             reservar_consulta(sessao, self.ref, self.ref)
-            with self.assertRaisesRegex(RuntimeError, 'duas tentativas'):
+            with self.assertRaisesRegex(RuntimeError, 'duas chamadas autenticadas'):
                 reservar_consulta(sessao, self.ref, self.ref)
             self.assertEqual(sessao.execute(__import__('sqlalchemy').text(
                 'SELECT tentativas FROM mercado_consultas_brapi')).scalar(), 2)

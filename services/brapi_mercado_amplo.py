@@ -39,13 +39,21 @@ def _erro_brapi_tentavel(exc):
     return isinstance(exc, (urllib.error.URLError, TimeoutError))
 
 
-def _json_get(url, *, token=None, abrir=urllib.request.urlopen, dormir=None):
+def _json_get(url, *, token=None, abrir=urllib.request.urlopen, dormir=None,
+              antes_chamada_autenticada=None):
     dormir = dormir or time.sleep
     cabecalhos = {"Accept": "application/json", "User-Agent": "robo-financeiro/2.0"}
     if token:
         cabecalhos["Authorization"] = "Bearer " + token
     ultimo_erro = None
     for tentativa in range(TENTATIVAS_BRAPI):
+        # Cada tentativa autenticada é reservada/contada ANTES de sair,
+        # inclusive retentativa após 429/5xx/rede: o provedor recebeu (ou
+        # pode ter recebido) a chamada anterior, então ela não é devolvida.
+        # Se o contador barrar (teto), a exceção sobe sem nova chamada e
+        # sem entrar na retentativa. Chamada pública não passa pelo contador.
+        if token and antes_chamada_autenticada is not None:
+            antes_chamada_autenticada()
         try:
             with abrir(urllib.request.Request(url, headers=cabecalhos), timeout=30) as resposta:
                 if resposta.status != 200:
@@ -65,8 +73,9 @@ def _json_get(url, *, token=None, abrir=urllib.request.urlopen, dormir=None):
 
 
 def _conferir_pregao(ticker, referencia, *, token=None, abrir=urllib.request.urlopen,
-                     dormir=None):
-    dados = _json_get(BASE + "/quote/" + ticker, token=token, abrir=abrir, dormir=dormir)
+                     dormir=None, antes_chamada_autenticada=None):
+    dados = _json_get(BASE + "/quote/" + ticker, token=token, abrir=abrir, dormir=dormir,
+                      antes_chamada_autenticada=antes_chamada_autenticada)
     cotacoes = dados.get("results") or []
     if not cotacoes or cotacoes[0].get("symbol") != ticker:
         raise ValueError(f"cotação de referência ausente: {ticker}")
@@ -78,14 +87,24 @@ def _conferir_pregao(ticker, referencia, *, token=None, abrir=urllib.request.url
 
 
 def buscar_lote(referencia: date, *, token: str, abrir=urllib.request.urlopen,
-                  dormir=None):
-    """Até dez chamadas públicas e uma autenticada, sem consulta por ativo."""
+                  dormir=None, antes_chamada_autenticada=None):
+    """Até dez chamadas públicas e uma autenticada, sem consulta por ativo.
+
+    A chamada autenticada (MXRF11) só sai com contador: sem
+    ``antes_chamada_autenticada`` o lote falha antes de qualquer requisição,
+    para nenhuma chamada com token ficar fora da contagem. O contador é
+    chamado antes de cada tentativa autenticada, retentativas incluídas;
+    as chamadas públicas (PETR4 e listas) não passam por ele.
+    """
     if not token:
         raise RuntimeError("BRAPI_TOKEN ausente para conferir a data dos FIIs")
+    if antes_chamada_autenticada is None:
+        raise RuntimeError("contador brapi ausente para a chamada autenticada")
     sentinelas = {
         "PETR4": _conferir_pregao("PETR4", referencia, abrir=abrir, dormir=dormir),
         "MXRF11": _conferir_pregao("MXRF11", referencia, token=token, abrir=abrir,
-                                   dormir=dormir),
+                                   dormir=dormir,
+                                   antes_chamada_autenticada=antes_chamada_autenticada),
     }
     ativos, cotacoes, vistos = set(), [], set()
     for subtipo, classe in SUBTIPOS.items():
