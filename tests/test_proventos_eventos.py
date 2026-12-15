@@ -293,6 +293,40 @@ class ProventosEventosTests(unittest.TestCase):
         self.assertIn(("commit",), operacoes)
         self.assertNotIn(("rollback",), operacoes)
 
+    def test_b3_fora_do_ar_para_de_tentar_apos_tres_falhas(self):
+        eventos = []
+        planilha = Planilha(eventos)
+        planilha.abas["BD_Acoes"] = Aba(
+            [["TICKER"]] + [[f"AAA{i}3"] for i in range(5)], eventos)
+        chamadas = []
+
+        def b3_timeout(ticker):
+            chamadas.append(ticker)
+            raise requests.ReadTimeout("B3 lenta")
+
+        resultado = coletar_proventos_eventos(
+            limite_por_classe=5, janela_dias=30, pausa_segundos=0,
+            planilha=planilha, session_factory=lambda: Sessao(eventos),
+            ticker_factory=lambda _simbolo: Papel(), hoje=date(2026, 11, 24),
+            b3_fetcher=b3_timeout,
+        )
+        self.assertEqual(3, len(chamadas))
+        self.assertEqual(2, resultado["b3_pulada_apos_falhas"])
+        self.assertEqual(5, resultado["processados"])
+        self.assertEqual(3, len(resultado["falhas"]))
+
+    def test_oficial_fora_da_janela_nao_e_pendencia_da_rodada(self):
+        sessao = Mock()
+        sessao.execute.return_value.mappings.return_value.all.return_value = []
+        resultado = conciliar_pagamentos_b3(sessao, "PETR4", oficiais=[{
+            "ticker": "PETR4", "classe": "ACAO", "isin": "BRPETRACNPR6",
+            "data_com": date(2025, 1, 10), "data_pagamento": date(2025, 2, 10),
+            "valor_unitario": 0.47, "tipo_original": "DIVIDENDO",
+            "fonte": "B3_LISTED_COMPANIES", "url_fonte": "https://www.b3.com.br/",
+        }], desde=date(2026, 10, 1))
+        self.assertEqual(0, resultado["pendentes"])
+        self.assertEqual(1, resultado["pendentes_fora_janela"])
+
 
 if __name__ == "__main__":
     unittest.main()
