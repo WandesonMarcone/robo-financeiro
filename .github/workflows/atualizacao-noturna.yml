@@ -58,15 +58,28 @@ jobs:
           python -m scripts.executar_fonte_resiliente --nome sincronizar_cnpj --tentativas 2 --timeout 180 -- python -m scripts.sincronizar_cnpj_acoes || echo "::warning::Sincronização de CNPJs parcial"
       - name: Planejar cobertura integral
         id: planejar
-        run: python -m scripts.planejar_ciclo_noturno --limite-total "${{ inputs.limite_total || '20' }}" --github-output "$GITHUB_OUTPUT"
+        env:
+          LIMITE_TOTAL: ${{ inputs.limite_total || '20' }}
+        run: |
+          if [[ ! "$LIMITE_TOTAL" =~ ^[0-9]+$ ]]; then
+            echo "::error::limite_total invalido: use somente numeros"
+            exit 1
+          fi
+          python -m scripts.planejar_ciclo_noturno --limite-total "$LIMITE_TOTAL" --github-output "$GITHUB_OUTPUT"
       - name: Atualizar ações e FIIs
         id: atualizacao
         shell: bash
+        env:
+          LIMITE_TOTAL: ${{ inputs.limite_total || '20' }}
         run: |
+          if [[ ! "$LIMITE_TOTAL" =~ ^[0-9]+$ ]]; then
+            echo "::error::limite_total invalido: use somente numeros"
+            exit 1
+          fi
           ciclos="${{ steps.planejar.outputs.ciclos }}"
           resultados="$(mktemp)"
           for ciclo in $(seq 1 "${ciclos}"); do
-            python atualizador_ciclico.py --limite-total "${{ inputs.limite_total || '20' }}" --orcamento-segundos 540 --pausa-segundos 2 --arquivo-resultado "$resultados"
+            python atualizador_ciclico.py --limite-total "$LIMITE_TOTAL" --orcamento-segundos 540 --pausa-segundos 2 --arquivo-resultado "$resultados"
           done
           python -m scripts.auditar_cobertura_noturna --max-atraso-dias 1
           python -m scripts.corrigir_taxonomia_fiis --usar-contingencia
