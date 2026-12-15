@@ -16,8 +16,13 @@ ADMIN_DASHBOARD_TOKEN=<token longo, aleatório e exclusivo>
 ADMIN_DASHBOARD_ORIGINS=https://wandesonmarcone.github.io
 ```
 
-4. Abra o painel e informe o endereço do Render e o token. O token permanece
-   somente na sessão atual do navegador.
+4. Abra o painel e informe o endereço do Render e o token. Sem marcar
+   "Manter conectado neste dispositivo", o token fica só na sessão do
+   navegador e expira em 12 horas; marcando, fica guardado no aparelho por
+   até 30 dias. Vencido o prazo, ele é apagado e precisa ser colado de novo.
+   É um token único compartilhado: quem tiver o valor tem acesso total ao
+   painel (usuários e comandos). Tentativas erradas repetidas são freadas
+   (20 falhas em 10 minutos por IP respondem 429).
 
 ## API administrativa
 
