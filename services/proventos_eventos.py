@@ -206,9 +206,9 @@ def _chave_oficial(item):
                f"{float(item['valor_unitario']):.10f}", item["fonte"])
 
 
-def conciliar_pagamentos_b3(sessao, ticker, http_get=requests.get, oficiais=None, classe="ACAO"):
+def conciliar_pagamentos_b3(sessao, ticker, http_get=requests.get, oficiais=None, classe="ACAO", desde=None):
     """Associa pagamento oficial a um único evento complementar compatível."""
-    resultado = {"consultados": 0, "confirmados": 0, "pendentes": 0, "conflitos": 0, "datas": {}}
+    resultado = {"consultados": 0, "confirmados": 0, "pendentes": 0, "pendentes_fora_janela": 0, "conflitos": 0, "datas": {}}
     classe = str(classe or "ACAO").upper()
     oficiais = extrair_proventos_oficiais_b3(ticker, http_get=http_get, classe=classe) if oficiais is None else oficiais
     for oficial in oficiais:
@@ -251,6 +251,11 @@ def conciliar_pagamentos_b3(sessao, ticker, http_get=requests.get, oficiais=None
             resultado["datas"][identificador] = oficial["data_pagamento"]
         elif status == "CONFLITO":
             resultado["conflitos"] += 1
+        elif desde is not None and oficial.get("data_com") and oficial["data_com"] < desde:
+            # Oficial antigo, fora da janela coletada: o Yahoo desta rodada
+            # nunca o traria, entao nao e pendencia da rodada (senao toda
+            # rodada termina PARCIAL para sempre).
+            resultado["pendentes_fora_janela"] += 1
         else:
             resultado["pendentes"] += 1
     return resultado
@@ -345,9 +350,12 @@ def coletar_proventos_eventos(limite_por_classe=20, janela_dias=75, pausa_segund
                  "prioritarios_no_lote": 0,
                  "falhas": [], "janela_dias": janela_dias,
                  "ordem_persistencia": "NEON_ANTES_PLANILHA",
-                 "pagamentos_oficiais": {"confirmados": 0, "pendentes": 0, "conflitos": 0}}
+                 "pagamentos_oficiais": {"confirmados": 0, "pendentes": 0, "pendentes_fora_janela": 0, "conflitos": 0},
+                 "b3_pulada_apos_falhas": 0}
     proventos_espelho, eventos_espelho, tickers_espelho = [], [], []
     cobertos = _tickers_com_proventos(session_factory)
+    falhas_b3_seguidas = 0
+    b3_indisponivel = False
     for classe, tickers in universo.items():
         prioritarios = None
         if cobertos is not None:
@@ -362,13 +370,25 @@ def coletar_proventos_eventos(limite_por_classe=20, janela_dias=75, pausa_segund
                     ticker, classe, ticker_factory(f"{ticker}.SA"), desde, hoje
                 )
                 pagamentos_b3 = []
-                if classe in {"ACAO", "BDR", "FII"}:
+                # B3 listedCompanies nao cobre fundos: FII nunca concilia
+                # (0 em producao) e so gastava chamada. ETF tambem fora.
+                if classe in {"ACAO", "BDR"} and b3_indisponivel:
+                    resultado["b3_pulada_apos_falhas"] += 1
+                elif classe in {"ACAO", "BDR"}:
                     try:
                         if b3_fetcher is extrair_proventos_oficiais_b3:
                             pagamentos_b3 = b3_fetcher(ticker, classe=classe)
                         else:
                             pagamentos_b3 = b3_fetcher(ticker)
+                        falhas_b3_seguidas = 0
                     except (requests.RequestException, RuntimeError) as exc:
+                        falhas_b3_seguidas += 1
+                        if falhas_b3_seguidas >= 3:
+                            # Fonte fora do ar: nao repetir timeout de 20s em
+                            # cada ticker do lote (14/12: 23 timeouts, rodada
+                            # de 10 min). Yahoo ja foi coletado; a data de
+                            # pagamento oficial entra na proxima rodada.
+                            b3_indisponivel = True
                         resultado["falhas"].append({
                             "ticker": ticker, "classe": classe,
                             "erro": "CONSULTA_B3_PENDENTE", "causa": type(exc).__name__,
@@ -381,8 +401,8 @@ def coletar_proventos_eventos(limite_por_classe=20, janela_dias=75, pausa_segund
                 try:
                     _persistir(sessao, proventos, eventos)
                     if pagamentos_b3:
-                        oficial = conciliar_pagamentos_b3(sessao, ticker, oficiais=pagamentos_b3, classe=classe)
-                        for chave in ("confirmados", "pendentes", "conflitos"):
+                        oficial = conciliar_pagamentos_b3(sessao, ticker, oficiais=pagamentos_b3, classe=classe, desde=desde)
+                        for chave in ("confirmados", "pendentes", "pendentes_fora_janela", "conflitos"):
                             resultado["pagamentos_oficiais"][chave] += oficial[chave]
                         for item in proventos:
                             if item["identificador"] in oficial["datas"]:
