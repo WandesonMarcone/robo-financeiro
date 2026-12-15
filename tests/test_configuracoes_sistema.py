@@ -3,6 +3,7 @@ import unittest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+import pipeline_dados.modelos_catalogo  # registra a tabela empresas no Base
 from pipeline_dados.banco_dados import Base
 from services.configuracoes_sistema import (
     TIPOS_DOCUMENTOS_PADRAO,

@@ -5,6 +5,7 @@ from datetime import date, timedelta
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+import pipeline_dados.modelos_catalogo  # registra a tabela empresas no Base
 from pipeline_dados.banco_dados import Ativo, Base, DocumentosQualitativos, TipoAtivo
 from pipeline_dados.coletor_fnet import ColetorFnet, _encontrar_ativo
 
