@@ -1,6 +1,11 @@
+import logging
 import os
 import json
 import time
+
+from modules.privacidade import redigir_dados_pessoais
+
+logger = logging.getLogger("robo.ia")
 
 
 class IAIndisponivelError(RuntimeError):
@@ -315,11 +320,20 @@ def _trecho_rendimento(texto, janela=500):
 
 
 def montar_resumo_docs_ia(docs):
+    """Trechos de relatório para a IA interativa, com redação básica.
+
+    E-mails/CPFs/telefones formatados são removidos antes do envio ao
+    provedor externo (auditoria 15/12/2026, item e). Não é anonimização
+    total: nomes e outros dados em texto livre podem permanecer — os
+    relatórios são documentos públicos da B3/CVM.
+    """
     partes = []
     for doc in docs or []:
         data = getattr(doc, "data_publicacao", None)
         data_str = data.strftime("%d/%m/%Y") if data else "Sem Data"
-        texto = str(getattr(doc, "texto_extraido", None) or "")
+        texto = redigir_dados_pessoais(
+            str(getattr(doc, "texto_extraido", None) or "")
+        )
         if texto:
             conteudo = texto[:3000] + ("..." if len(texto) > 3000 else "")
             trecho = _trecho_rendimento(texto)
@@ -331,7 +345,9 @@ def montar_resumo_docs_ia(docs):
                     + conteudo
                 )
         else:
-            conteudo = str(getattr(doc, "assunto", None) or "Sem informacoes detalhadas.")
+            conteudo = redigir_dados_pessoais(
+                str(getattr(doc, "assunto", None) or "Sem informacoes detalhadas.")
+            )
         tipo_doc = getattr(doc, "tipo_documento", None) or "Documento"
         partes.append(f"--- {tipo_doc} ({data_str}) ---\n{conteudo}")
     return "\n\n".join(partes) if partes else "Nenhum documento detalhado no banco de dados para este ativo."
@@ -339,7 +355,13 @@ def montar_resumo_docs_ia(docs):
 
 def construir_prompt_interativo(ticker: str, tipo: str, topico: str, resumo_docs: str, fatos=None) -> str:
     especie = "FII" if _eh_tipo_fii(tipo) else "acao"
-    linhas_fatos = [str(item).strip() for item in (fatos or []) if str(item).strip()]
+    # Redação também aqui: quem chama pode montar o resumo por outro caminho.
+    resumo_docs = redigir_dados_pessoais(resumo_docs)
+    linhas_fatos = [
+        redigir_dados_pessoais(str(item).strip())
+        for item in (fatos or [])
+        if str(item).strip()
+    ]
     bloco_fatos = "\n".join(f"- {item}" for item in linhas_fatos) or "- nenhum indicador estruturado"
     tarefas = {
         "resumo": (
@@ -430,11 +452,12 @@ def gerar_resumo_painel(ticker: str, tipo: str, fatos) -> str:
 # --- NOVA FUNÇÃO PARA GERAR O JSON DA IMAGEM ---
 def gerar_resumo_fii_para_imagem(ticker: str, texto_pdf: str):
     """Lê o relatório e devolve um JSON puro pronto para virar imagem."""
-    
+    texto_pdf = redigir_dados_pessoais(texto_pdf)
+
     prompt = f"""
     Analise o Relatório do fundo {ticker}. Extraia os dados e retorne EXCLUSIVAMENTE um JSON.
     NÃO use formatação markdown (como ```json).
-    
+
     TEXTO:
     {texto_pdf}
 
@@ -469,6 +492,13 @@ def gerar_resumo_fii_para_imagem(ticker: str, texto_pdf: str):
         limpo = resposta_bruta.replace("```json", "").replace("```", "").strip()
         dados_json = json.loads(limpo)
         return dados_json
-    except json.JSONDecodeError as e:
-        print(f"❌ Falha ao decodificar JSON: {e}\nRetorno bruto: {resposta_bruta}")
+    except (json.JSONDecodeError, AttributeError) as e:
+        # Nunca imprimir a resposta bruta: ela pode repetir trechos do
+        # relatório (e dados pessoais) nos logs do Render.
+        logger.warning(
+            "IA: falha ao decodificar JSON do resumo de %s (%s, resposta_len=%d)",
+            ticker,
+            type(e).__name__,
+            len(str(resposta_bruta or "")),
+        )
         return None
