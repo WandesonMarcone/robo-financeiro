@@ -7,9 +7,11 @@ sessao para solicitar operacoes ja existentes no robô.
 
 from __future__ import annotations
 
+import hmac
 import os
 import re
 import threading
+import time
 import uuid
 import logging
 from urllib.parse import urlencode
@@ -62,6 +64,32 @@ def _token_configurado():
     return (os.environ.get("ADMIN_DASHBOARD_TOKEN") or "").strip()
 
 
+# Freio de força bruta do token único (auditoria 15/12/2026): no máximo
+# 20 falhas em 10 minutos por IP; acima disso, 429 até a janela passar.
+# Em memória basta: o Render roda uma instância e o objetivo é só tornar
+# chute de token inviável, não um limitador perfeito. Token correto nunca
+# é freado e limpa o contador do IP.
+_FALHAS_TOKEN: dict[str, list[float]] = {}
+_FALHAS_LIMITE = 20
+_FALHAS_JANELA_SEGUNDOS = 600
+_FALHAS_LOCK = threading.Lock()
+
+
+def _ip_cliente() -> str:
+    encaminhado = (request.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+    return encaminhado or request.remote_addr or "desconhecido"
+
+
+def _falhas_recentes(ip: str, agora: float) -> list[float]:
+    recentes = [t for t in _FALHAS_TOKEN.get(ip, [])
+                if agora - t < _FALHAS_JANELA_SEGUNDOS]
+    if recentes:
+        _FALHAS_TOKEN[ip] = recentes
+    else:
+        _FALHAS_TOKEN.pop(ip, None)
+    return recentes
+
+
 def exige_admin(funcao):
     @wraps(funcao)
     def protegida(*args, **kwargs):
@@ -69,8 +97,18 @@ def exige_admin(funcao):
         recebido = (request.headers.get("Authorization") or "").removeprefix("Bearer ").strip()
         if not esperado:
             return jsonify({"message": "ADMIN_DASHBOARD_TOKEN não está configurado no Render."}), 503
-        if not recebido or recebido != esperado:
+        ip = _ip_cliente()
+        agora = time.monotonic()
+        with _FALHAS_LOCK:
+            freado = len(_falhas_recentes(ip, agora)) >= _FALHAS_LIMITE
+        if freado and not hmac.compare_digest(recebido, esperado):
+            return jsonify({"message": "Muitas tentativas. Aguarde alguns minutos."}), 429
+        if not recebido or not hmac.compare_digest(recebido, esperado):
+            with _FALHAS_LOCK:
+                _FALHAS_TOKEN.setdefault(ip, []).append(agora)
             return jsonify({"message": "Acesso administrativo não autorizado."}), 401
+        with _FALHAS_LOCK:
+            _FALHAS_TOKEN.pop(ip, None)
         return funcao(*args, **kwargs)
     return protegida
 
