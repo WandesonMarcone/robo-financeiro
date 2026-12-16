@@ -218,6 +218,112 @@ class GoogleDriveManager:
             return ano_atual, mapa_meses.get(mes_atual_num, mes_atual_num)
 
     # ==========================================
+    # PERTENCIMENTO À PASTA DO ROBÔ (auditoria 15/12/2026, item a)
+    # ==========================================
+    # Os file_ids usados por análise/revisão vêm de ``url_pdf`` gravada no
+    # banco. Sem conferir o ancestral, um ID trocado/adulterado no banco
+    # faria o robô ler, mover ou apagar um arquivo pessoal qualquer da
+    # mesma conta do Drive. Toda operação por ID sobre documento do robô
+    # valida antes que a cadeia de pais chega à pasta raiz configurada
+    # (``DRIVE_ROOT_FOLDER_ID``, a pasta DadosFinanceiros) e falha fechado:
+    # fora da pasta, raiz não configurada ou consulta inconclusiva não
+    # executam a operação.
+    _PROFUNDIDADE_MAX_ANCESTRAL = 12
+
+    @staticmethod
+    def _id_mascarado(file_id):
+        valor = str(file_id or "")
+        return f"***{valor[-4:]}" if len(valor) > 4 else "***"
+
+    def _pertencimento_raiz(self, file_id):
+        """Classifica o arquivo em relação à pasta raiz do robô.
+
+        Retorna ``(estado, meta)`` com estado em ``"dentro"``, ``"fora"``,
+        ``"ausente"`` (404/410: já não existe) ou ``"inconclusivo"``
+        (raiz não configurada, erro de consulta ou cadeia longa demais).
+        ``meta`` é o metadado do próprio arquivo quando obtido.
+        A própria pasta raiz não conta como "dentro": ela nunca deve ser
+        lida/movida/apagada como se fosse um documento.
+        """
+        raiz = str(getattr(self, "root_folder_id", "") or "").strip()
+        alvo = str(file_id or "").strip()
+        if not raiz or not alvo:
+            return "inconclusivo", None
+        if alvo == raiz:
+            return "fora", None
+        try:
+            meta = (
+                self.service.files()
+                .get(
+                    fileId=alvo,
+                    fields="id,parents,trashed",
+                    supportsAllDrives=True,
+                )
+                .execute()
+            )
+        except Exception as erro:
+            if _erro_arquivo_ausente(erro):
+                return "ausente", None
+            logger.warning(
+                "Drive: pertencimento inconclusivo para arquivo %s",
+                self._id_mascarado(alvo),
+                exc_info=True,
+            )
+            return "inconclusivo", None
+        # Sobe a cadeia de pais (um arquivo pode ter mais de um pai).
+        fronteira = list(meta.get("parents") or [])
+        visitados = {alvo}
+        for _nivel in range(self._PROFUNDIDADE_MAX_ANCESTRAL):
+            if raiz in fronteira:
+                return "dentro", meta
+            proximos = []
+            for pai in fronteira:
+                if not pai or pai in visitados:
+                    continue
+                visitados.add(pai)
+                try:
+                    meta_pai = (
+                        self.service.files()
+                        .get(
+                            fileId=pai,
+                            fields="id,parents",
+                            supportsAllDrives=True,
+                        )
+                        .execute()
+                    )
+                except Exception as erro:
+                    if _erro_arquivo_ausente(erro):
+                        continue
+                    logger.warning(
+                        "Drive: ancestral inconclusivo para arquivo %s",
+                        self._id_mascarado(alvo),
+                        exc_info=True,
+                    )
+                    return "inconclusivo", meta
+                proximos.extend(meta_pai.get("parents") or [])
+            if not proximos:
+                return "fora", meta
+            fronteira = proximos
+        logger.warning(
+            "Drive: cadeia de pastas longa demais para arquivo %s; recusando",
+            self._id_mascarado(alvo),
+        )
+        return "inconclusivo", meta
+
+    def _exigir_dentro_da_raiz(self, file_id, operacao):
+        """True só se o arquivo está comprovadamente na pasta do robô."""
+        estado, _meta = self._pertencimento_raiz(file_id)
+        if estado == "dentro":
+            return True
+        logger.warning(
+            "Drive: %s recusada para arquivo %s (pertencimento=%s)",
+            operacao,
+            self._id_mascarado(file_id),
+            estado,
+        )
+        return False
+
+    # ==========================================
     # UPLOADS OFICIAIS COM HIERARQUIA PROFUNDA
     # ==========================================
     def upload_pdf_organizado(self, caminho_arquivo, nome_arquivo, ticker, mes_ref, tipo_ativo="FII"):
@@ -299,6 +405,8 @@ class GoogleDriveManager:
 
     def mover_arquivo(self, file_id, ticker, mes_ref, tipo_ativo="FII"):
         """Arrasta um arquivo do Limbo para a pasta oficial (Blindado com nova hierarquia)"""
+        if not self._exigir_dentro_da_raiz(file_id, "movimentação"):
+            return None
         try:
             ano, mes = self._limpar_e_extrair_ano_mes(mes_ref)
             
@@ -309,7 +417,7 @@ class GoogleDriveManager:
             ano_id = self._obter_ou_criar_pasta(ano, parent_id=ticker_id)
             mes_id = self._obter_ou_criar_pasta(mes, parent_id=ano_id)
 
-            print(f"📦 Movendo arquivo {file_id} para Documentos/{pasta_tipo}/{ticker}/{ano}/{mes}...")
+            print(f"📦 Movendo arquivo {self._id_mascarado(file_id)} para Documentos/{pasta_tipo}/{ticker}/{ano}/{mes}...")
 
             file = self.service.files().get(
                 fileId=file_id, fields='parents', supportsAllDrives=True
@@ -331,6 +439,8 @@ class GoogleDriveManager:
             return None
 
     def mover_arquivo_da_revisao_por_id(self, file_id, ticker, mes_ref, novo_nome, tipo_ativo="FII"):
+        if not self._exigir_dentro_da_raiz(file_id, "movimentação da revisão"):
+            return None
         try:
             ano, mes = self._limpar_e_extrair_ano_mes(mes_ref)
 
@@ -376,38 +486,54 @@ class GoogleDriveManager:
         """
         if not file_id:
             return False
-        try:
-            meta = (
-                self.service.files()
-                .get(
-                    fileId=file_id,
-                    fields="id,trashed",
-                    supportsAllDrives=True,
-                )
-                .execute()
+        estado, meta = self._pertencimento_raiz(file_id)
+        if estado == "ausente":
+            return False
+        if estado != "dentro":
+            # Existe (ou não deu para confirmar), mas não é comprovadamente
+            # um documento da pasta do robô: inconclusivo de propósito, para
+            # a auditoria não apagar o registro no banco com base num
+            # arquivo que não pertence ao robô.
+            logger.warning(
+                "Drive: existência inconclusiva para arquivo %s "
+                "(pertencimento=%s)",
+                self._id_mascarado(file_id),
+                estado,
             )
-            return bool(meta.get("id")) and not meta.get("trashed")
-        except Exception as e:
-            if _erro_arquivo_ausente(e):
-                return False
-            logger.debug("Falha ao checar arquivo no Drive", exc_info=True)
             return None
+        return bool((meta or {}).get("id")) and not (meta or {}).get("trashed")
 
     def deletar_arquivo(self, file_id):
-        """Apaga o arquivo do Google Drive. 404/410 conta como ja apagado."""
+        """Apaga o arquivo do Google Drive. 404/410 conta como ja apagado.
+
+        Só apaga arquivo comprovadamente dentro da pasta do robô; fora
+        dela (ou sem confirmação) retorna ``False`` sem tocar no arquivo,
+        para o chamador manter o registro e tratar como falha.
+        """
         if not file_id:
             return True
+        estado, _meta = self._pertencimento_raiz(file_id)
+        if estado == "ausente":
+            print(f"🗑️ Arquivo {self._id_mascarado(file_id)} ja nao existia no Drive.")
+            return True
+        if estado != "dentro":
+            logger.warning(
+                "Drive: exclusão recusada para arquivo %s (pertencimento=%s)",
+                self._id_mascarado(file_id),
+                estado,
+            )
+            return False
         try:
             self.service.files().delete(
                 fileId=file_id, supportsAllDrives=True
             ).execute()
-            print(f"🗑️ Arquivo {file_id} apagado do Drive.")
+            print(f"🗑️ Arquivo {self._id_mascarado(file_id)} apagado do Drive.")
             return True
         except Exception as e:
             if _erro_arquivo_ausente(e):
-                print(f"🗑️ Arquivo {file_id} ja nao existia no Drive.")
+                print(f"🗑️ Arquivo {self._id_mascarado(file_id)} ja nao existia no Drive.")
                 return True
-            print(f"❌ Erro ao deletar arquivo: {e}")
+            print(f"❌ Erro ao deletar arquivo: {type(e).__name__}")
             return False
 
     def _id_pasta_logos(self):
@@ -656,6 +782,13 @@ class GoogleDriveManager:
         return arquivos
 
     def baixar_arquivo(self, file_id, max_bytes=None):
+        """Baixa um documento do robô; ``None`` se fora da pasta do robô.
+
+        A leitura por ID (análise/RAG/classificação) só acontece para
+        arquivo comprovadamente dentro de ``DRIVE_ROOT_FOLDER_ID``.
+        """
+        if not self._exigir_dentro_da_raiz(file_id, "leitura"):
+            return None
         from googleapiclient.http import MediaIoBaseDownload
 
         pedido = self.service.files().get_media(
