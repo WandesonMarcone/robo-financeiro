@@ -19,11 +19,17 @@ Caminho de cadastro reutilizado (nada de novo aqui):
   pelo CNPJ quando conhecido, pela raiz de 4 letras quando não
   (Plano B, provisório) — assim um ticker novo já herda os dados da
   empresa de um irmão que esteja no sistema.
-* A linha da planilha (BD_Acoes/BD_Fiis) NÃO é criada neste run: o workflow
+* A linha da planilha (BD_Acoes/BD_FIIs) NÃO é criada neste run: o workflow
   do mercado amplo não tem credenciais do Google Sheets. Ela é criada pela
-  noturna seguinte, pelos scrapers existentes, que adicionam sozinhos os
-  tickers que passam em ``eh_oportunidade_acao`` / ``eh_oportunidade_fii``
-  — um ativo aprovado pelo Radar passa por construção.
+  reconciliação do garimpo seguinte (``services/reconciliacao_planilha.py``
+  + scrapers): órfão em ``ativos`` ausente da aba entra na fila de novatas
+  com prioridade sobre a descoberta, INDEPENDENTE do filtro de
+  oportunidade (``eh_oportunidade_*`` é filtro de valor; quem aprovou o
+  ativo foi o Radar), respeitando o teto de linhas novas por rodada e
+  exigindo fechamento recente em ``mercado_cotacoes_eod`` — sem cotação
+  (suspenso, ex.: BSLI3/BSLI4), a linha não é criada até voltar a
+  negociar, e o ticker é listado como ``sem_cotacao`` no log da rodada.
+  Ação órfã também exige identidade FCA confirmada, como a descoberta.
 
 Latências honestas (o ativo entra no universo hoje, os documentos não):
 
@@ -45,8 +51,10 @@ O que este módulo NÃO faz:
   ``ColetorFnet(ticker=...)`` fica como evolução futura).
 * Não escreve na planilha nem grava descritivos (nome, setor, categoria,
   valor de mercado): a tabela ``ativos`` não tem colunas descritivas e
-  esses dados são gravados uma vez pela noturna, quando ela cria a linha
-  da planilha a partir do Fundamentus/Yahoo.
+  esses dados são gravados uma vez pelo garimpo, quando a reconciliação
+  cria a linha da planilha a partir do Fundamentus/Yahoo (identidade FCA
+  para ação; Tipo/Setor do FII pela precedência de classificação
+  existente, sem chute).
 * Não toca em ETF/BDR: na main o Radar só gera eventos ACAO/FII. Eventos
   de outras classes são ignorados defensivamente — a PR #142 (Radar
   unificado) os encaminhará via ``registrar_instrumento``.

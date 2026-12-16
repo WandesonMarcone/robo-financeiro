@@ -77,7 +77,17 @@ def _registrar_novatos_fiis_no_universo(novatos, agora_dt, session_factory=None,
         return {}
 
 
-def rodar_garimpo_fiis(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, pausa_entre_ativos=0, prazo_monotonic=None, clock=time.monotonic, sleep=time.sleep):
+def rodar_garimpo_fiis(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, pausa_entre_ativos=0, prazo_monotonic=None, clock=time.monotonic, sleep=time.sleep, limite_novatos=3, somente_reconciliacao=False):
+    """Garimpo de FIIs + reconciliação planilha×``ativos``.
+
+    ``limite_novatos`` é o teto de linhas novas por rodada, COMPARTILHADO
+    entre reconciliação (órfãos já em ``ativos``, prioridade) e descoberta
+    por oportunidade. O padrão (3) é o da rodada normal; o backfill
+    manual (``scripts/reconciliar_planilha.py``) eleva só naquela
+    execução. ``somente_reconciliacao`` restringe a fila aos órfãos
+    reconciliados (sem populares/oportunidades/descoberta) — é o modo
+    do backfill, para não escrever nada além das linhas que faltam.
+    """
     print("🏢 [1/5] Iniciando varredura com Yahoo Finance e Fundamentus...")
     aba_fiis = planilha.worksheet("BD_FIIs")
 
@@ -151,6 +161,28 @@ def rodar_garimpo_fiis(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, p
     oportunidades_gerais = []
     novatos_garimpados = []
 
+    # Reconciliação planilha×ativos: órfão já aprovado (em `ativos`, fora
+    # da BD_FIIs — ex.: RZTR11) entra na fila de novatos SEM passar pelo
+    # filtro de oportunidade, e mesmo sem Fundamentus (preço via Yahoo;
+    # Tipo/Setor pela precedência de classificação existente — catálogo
+    # verificado > segmento da fonte — e, sem evidência, N/D honesto,
+    # nunca chutado). Como hoje, FII novato não exige identidade oficial.
+    reconciliacao = {"orfaos": [], "sem_cotacao": [], "selecionadas": [],
+                     "sem_identidade": [], "erro": None}
+    cat_reconciliados = []
+    if tickers_lote is None:
+        from services.reconciliacao_planilha import buscar_orfaos
+        consulta = buscar_orfaos("FII", tickers_planilha)
+        reconciliacao["orfaos"] = consulta.get("orfaos") or []
+        reconciliacao["sem_cotacao"] = consulta.get("sem_cotacao") or []
+        reconciliacao["erro"] = consulta.get("erro")
+        cat_reconciliados = reconciliacao["orfaos"][:max(0, limite_novatos)]
+        reconciliacao["selecionadas"] = list(cat_reconciliados)
+        print(f"reconciliacao_fiis=selecionadas:{cat_reconciliados} "
+              f"orfaos:{len(reconciliacao['orfaos'])} "
+              f"sem_cotacao:{reconciliacao['sem_cotacao']} "
+              f"erro:{reconciliacao['erro']}")
+
     if not df.empty:
         oportunidades_gerais = [
             papel for papel, linha in df.iterrows()
@@ -171,11 +203,17 @@ def rodar_garimpo_fiis(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, p
             if o in tickers_planilha and o not in cat_populares
             and precisa_atualizar(o, mapa_atualizacao, agora_dt, sp_tz)
         ][:limite_opp]
-        novatos_garimpados = _selecionar_novos_fiis(
-            oportunidades_gerais,
-            tickers_planilha,
-            limite=3,
-            agora_dt=agora_dt,
+        # Descoberta só preenche as vagas que a reconciliação deixou do
+        # teto compartilhado de novatos/rodada.
+        vagas_descoberta = max(0, limite_novatos - len(cat_reconciliados))
+        novatos_garimpados = (
+            _selecionar_novos_fiis(
+                oportunidades_gerais,
+                tickers_planilha + cat_reconciliados,
+                limite=vagas_descoberta,
+                agora_dt=agora_dt,
+            )
+            if vagas_descoberta > 0 and not somente_reconciliacao else []
         )
     else:
         cat_opps = []
@@ -183,8 +221,14 @@ def rodar_garimpo_fiis(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, p
     if tickers_lote is None:
         # Oportunidades adiciona o FII novo aprovado ao universo na
         # hora (mesmo caminho/teto do Radar) e dispara os informes dele.
+        # Só a DESCOBERTA passa por aqui: reconciliado já está em
+        # `ativos`, não conta no teto diário nem redispara informes.
         _registrar_novatos_fiis_no_universo(novatos_garimpados, agora_dt)
-        fila_total = cat_populares + cat_opps + novatos_garimpados
+        fila_total = (
+            list(cat_reconciliados) if somente_reconciliacao
+            else cat_populares + cat_opps + cat_reconciliados
+            + novatos_garimpados
+        )
     else:
         solicitados = [str(t or "").strip().upper() for t in tickers_lote]
         fila_total = list(dict.fromkeys(t for t in solicitados if t in tickers_planilha))
@@ -202,8 +246,11 @@ def rodar_garimpo_fiis(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, p
             )
             digest = montar_digest(aviso, [], "fii")
             digest["fundamentus_indisponivel"] = True
+            digest["reconciliacao"] = reconciliacao
             return [], digest, aba_fiis
-        return [], montar_digest("", [], "fii"), aba_fiis
+        digest = montar_digest("", [], "fii")
+        digest["reconciliacao"] = reconciliacao
+        return [], digest, aba_fiis
 
     # Consulta automática de segmento somente quando a tabela principal não o fornece.
     # A fonte é carregada uma vez por lote e não por ticker.
@@ -396,7 +443,7 @@ def rodar_garimpo_fiis(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, p
                     "texto": f"📌 *{ticker} — situação atual*\n{texto_ind}",
                 }
             )
-            if ticker in novatos_garimpados:
+            if ticker in novatos_garimpados or ticker in cat_reconciliados:
                 relatorio_opps.append(f"{emoji} *{rotulo}* ({tipo_exib})\n   R$ {preco_exib:.2f}\n   P/VP: {pvp_txt} | DY: {dy_txt}{txt_vacancia}")
             elif ticker in carteira_popular:
                 texto_ativo = f"{emoji} *{rotulo}* ({tipo_exib})\n   R$ {preco_velho:.2f} ➔ R$ {preco_exib:.2f} {icone_variacao}\n   P/VP: {pvp_txt} | DY: {dy_txt}{txt_vacancia}"
@@ -430,10 +477,17 @@ def rodar_garimpo_fiis(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, p
 
     msg_blocos = ["🏢 *FIIs — atualização de mercado*"]
     if fundamentus_indisponivel:
+        detalhe = (
+            "a reconciliação de órfãos entrou mesmo assim, com preço pelo "
+            "Yahoo; P/VP e DY são os da última coleta, e o garimpo de "
+            "oportunidades ficou de fora."
+            if cat_reconciliados else
+            "preço pelo Yahoo; P/VP e DY são os da última coleta, e o "
+            "garimpo de oportunidades ficou de fora."
+        )
         msg_blocos.append(
-            "⚠️ *Fundamentus indisponível nesta rodada* — preço pelo Yahoo; "
-            "P/VP e DY são os da última coleta, e o garimpo de "
-            "oportunidades ficou de fora. A próxima varredura tenta de novo."
+            "⚠️ *Fundamentus indisponível nesta rodada* — " + detalhe
+            + " A próxima varredura tenta de novo."
         )
     if relatorio_fixas_opps: msg_blocos.append("🏆 *ALERTA VIP:*\n" + "\n\n".join(relatorio_fixas_opps))
     if relatorio_fixas: msg_blocos.append("📌 *CARTEIRA POPULAR:*\n" + "\n\n".join(relatorio_fixas))
@@ -445,4 +499,5 @@ def rodar_garimpo_fiis(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, p
     digest["tentados"] = tentados
     digest["falhas"] = falhas
     digest["fundamentus_indisponivel"] = fundamentus_indisponivel
+    digest["reconciliacao"] = reconciliacao
     return batch_updates, digest, aba_fiis

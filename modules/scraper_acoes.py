@@ -117,7 +117,17 @@ def _registrar_novatas_no_universo(novatas, agora_dt, session_factory=None,
         return {}
 
 
-def rodar_garimpo_acoes(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, pausa_entre_ativos=0, prazo_monotonic=None, clock=time.monotonic, sleep=time.sleep):
+def rodar_garimpo_acoes(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, pausa_entre_ativos=0, prazo_monotonic=None, clock=time.monotonic, sleep=time.sleep, limite_novatas=2, somente_reconciliacao=False):
+    """Garimpo de ações + reconciliação planilha×``ativos``.
+
+    ``limite_novatas`` é o teto de linhas novas por rodada, COMPARTILHADO
+    entre reconciliação (órfãs já em ``ativos``, prioridade) e descoberta
+    por oportunidade. O padrão (2) é o da rodada normal; o backfill
+    manual (``scripts/reconciliar_planilha.py``) eleva só naquela
+    execução. ``somente_reconciliacao`` restringe a fila às órfãs
+    reconciliadas (sem populares/oportunidades/descoberta) — é o modo
+    do backfill, para não escrever nada além das linhas que faltam.
+    """
     print("📈 [1/5] Iniciando auditoria completa de Ações...")
     aba_base = planilha.worksheet("BD_Acoes")
 
@@ -202,6 +212,46 @@ def rodar_garimpo_acoes(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, 
     limite_opp = getattr(config, "OPORTUNIDADES_LIMITE", 8)
 
     opps_brutas, cat_novatas = [], []
+    cat_opps = []
+    cat_descoberta = []
+    identidades_novas = {}
+
+    # Reconciliação planilha×ativos: órfã já aprovada (em `ativos`, fora
+    # da BD_Acoes) entra na fila de novatas SEM passar pelo filtro de
+    # valor — quem aprovou foi Radar/Oportunidades/catálogo, a planilha
+    # não re-julga. Roda mesmo sem Fundamentus (preço via Yahoo,
+    # indicadores omitidos quando inválidos), senão a órfã volta a
+    # depender da fonte. Identidade FCA continua exigida, como na
+    # descoberta: sem vínculo oficial confirmado não entra linha, e a
+    # órfã fica logada em sem_identidade para tentar na próxima rodada.
+    reconciliacao = {"orfaos": [], "sem_cotacao": [], "selecionadas": [],
+                     "sem_identidade": [], "erro": None}
+    cat_reconciliadas = []
+    if tickers_lote is None:
+        from services.reconciliacao_planilha import buscar_orfaos
+        consulta = buscar_orfaos("ACAO", todas_originais)
+        reconciliacao["orfaos"] = consulta.get("orfaos") or []
+        reconciliacao["sem_cotacao"] = consulta.get("sem_cotacao") or []
+        reconciliacao["erro"] = consulta.get("erro")
+        if reconciliacao["orfaos"] and limite_novatas > 0:
+            from services.identidade_fundamentos_acoes import IdentidadeFCA
+            resolver = IdentidadeFCA()
+            for candidata in reconciliacao["orfaos"]:
+                if len(cat_reconciliadas) >= limite_novatas:
+                    break
+                identidade = resolver(candidata)
+                if identidade:
+                    identidades_novas[candidata] = identidade
+                    cat_reconciliadas.append(candidata)
+                else:
+                    reconciliacao["sem_identidade"].append(candidata)
+        reconciliacao["selecionadas"] = list(cat_reconciliadas)
+        print(f"reconciliacao_acoes=selecionadas:{cat_reconciliadas} "
+              f"orfaos:{len(reconciliacao['orfaos'])} "
+              f"sem_cotacao:{reconciliacao['sem_cotacao']} "
+              f"sem_identidade:{reconciliacao['sem_identidade']} "
+              f"erro:{reconciliacao['erro']}")
+
     if not df.empty:
         # Auditoria não interfere na descoberta: em caso de indisponibilidade
         # do Neon, a fila de atualização continua normalmente.
@@ -233,11 +283,18 @@ def rodar_garimpo_acoes(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, 
             if o in todas_originais and o not in cat_populares
             and precisa_atualizar(o, mapa_atualizacao, agora_dt, sp_tz)
         ][:limite_opp]
-        # Descoberta continua ativa. A inclusão exige vínculo oficial atual.
-        identidades_novas = {}
+        # Descoberta continua ativa, mas só preenche as vagas que a
+        # reconciliação deixou do teto compartilhado de novatas/rodada.
+        # A inclusão exige vínculo oficial atual, como sempre.
+        vagas_descoberta = max(0, limite_novatas - len(cat_reconciliadas))
         candidatos = (
-            _selecionar_novas_acoes(opps_brutas, todas_originais, limite=8, agora_dt=agora_dt)
-            if tickers_lote is None else []
+            _selecionar_novas_acoes(
+                opps_brutas,
+                todas_originais + cat_reconciliadas
+                + reconciliacao["sem_identidade"],
+                limite=8, agora_dt=agora_dt)
+            if tickers_lote is None and vagas_descoberta > 0
+            and not somente_reconciliacao else []
         )
         if candidatos:
             from services.identidade_fundamentos_acoes import IdentidadeFCA
@@ -246,19 +303,22 @@ def rodar_garimpo_acoes(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, 
                 identidade = resolver(candidato)
                 if identidade:
                     identidades_novas[candidato] = identidade
-                if len(identidades_novas) >= 2:
+                    cat_descoberta.append(candidato)
+                if len(cat_descoberta) >= vagas_descoberta:
                     break
-        cat_novatas = list(identidades_novas)
         # Oportunidades adiciona a ação nova aprovada ao universo na
         # hora (mesmo caminho/teto do Radar) e dispara os fundamentos
-        # dela — sem esperar a madrugada nem o trimestre.
-        _registrar_novatas_no_universo(cat_novatas, agora_dt)
-        todas.extend(cat_novatas)
-    else:
-        cat_opps = []
+        # dela — sem esperar a madrugada nem o trimestre. Só a
+        # DESCOBERTA passa por aqui: reconciliada já está em `ativos`,
+        # não conta no teto diário nem redispara fundamentos.
+        _registrar_novatas_no_universo(cat_descoberta, agora_dt)
+
+    cat_novatas = cat_reconciliadas + cat_descoberta
+    todas.extend(cat_novatas)
 
     if tickers_lote is None:
-        fila = cat_populares + cat_opps + cat_novatas
+        fila = (list(cat_novatas) if somente_reconciliacao
+                else cat_populares + cat_opps + cat_novatas)
     else:
         solicitados = [str(t or "").strip().upper() for t in tickers_lote]
         fila = list(dict.fromkeys(t for t in solicitados if t in todas_originais))
@@ -275,8 +335,11 @@ def rodar_garimpo_acoes(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, 
             )
             digest = montar_digest(aviso, [], "acao")
             digest["fundamentus_indisponivel"] = True
+            digest["reconciliacao"] = reconciliacao
             return [], digest, aba_base
-        return [], montar_digest("", [], "acao"), aba_base
+        digest = montar_digest("", [], "acao")
+        digest["reconciliacao"] = reconciliacao
+        return [], digest, aba_base
 
     print(f"-> Fila de Ações: {fila}")
 
@@ -428,7 +491,9 @@ def rodar_garimpo_acoes(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, 
                 valores["AF"] = valor_mercado
             if fundamentus_ok:
                 valores["AG"] = f"OK {agora_sp}"
-            if ticker not in nomes_planilha:
+            # AH da novata é o nome do emissor da identidade FCA (acima);
+            # o nome do Yahoo/cache só preenche quando não há identidade.
+            if ticker not in nomes_planilha and "AH" not in valores:
                 nome_gravar = nome_novo or nome_empresa(ticker, "acao")
                 if nome_gravar:
                     valores["AH"] = nome_gravar
@@ -514,10 +579,16 @@ def rodar_garimpo_acoes(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, 
 
     msg_blocos = ["🤖 *AÇÕES — atualização de mercado*"]
     if fundamentus_indisponivel:
+        detalhe = (
+            "a reconciliação de órfãs entrou mesmo assim, com preço do "
+            "Yahoo; o garimpo de oportunidades ficou de fora."
+            if cat_reconciliadas else
+            "só a carteira popular com preço do Yahoo; o garimpo de "
+            "oportunidades ficou de fora."
+        )
         msg_blocos.append(
-            "⚠️ *Fundamentus indisponível nesta rodada* — só a carteira "
-            "popular com preço do Yahoo; o garimpo de oportunidades ficou "
-            "de fora. A próxima varredura tenta de novo."
+            "⚠️ *Fundamentus indisponível nesta rodada* — " + detalhe
+            + " A próxima varredura tenta de novo."
         )
     vip = _bloco("🏆 *ALERTA VIP:*", relatorio_fixas_opps, alerta=True)
     if vip:
@@ -539,4 +610,5 @@ def rodar_garimpo_acoes(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, 
     digest["tentados"] = tentados
     digest["falhas"] = falhas
     digest["fundamentus_indisponivel"] = fundamentus_indisponivel
+    digest["reconciliacao"] = reconciliacao
     return batch_updates, digest, aba_base
