@@ -80,21 +80,18 @@ class BotAutorizado(telebot.TeleBot):
         return f"***{valor[-4:]}" if len(valor) > 4 else "***"
 
     def _auditoria_conteudo_ativa(self, chat_id):
-        """Libera texto completo apenas para o chat de auditoria configurado.
+        """Texto completo no log só com opt-in explícito de depuração.
 
-        O registro estrutural continua ativo para todos os chats. O conteúdo
-        completo fica restrito ao chat definido em TELEGRAM_AUDITORIA_CHAT_ID
-        (por padrão, o administrador) ou quando TELEGRAM_AUDITORIA_DETALHADA
-        estiver explicitamente habilitado.
+        Antes, toda resposta ao chat do administrador era registrada na
+        íntegra nos logs do Render — incluindo cartões de cadastro e
+        qualquer dado pessoal neles (auditoria 15/12/2026, item c). Agora o
+        registro é só estrutural (ação, chat mascarado, origem, tamanho);
+        o conteúdo completo exige ``TELEGRAM_AUDITORIA_DETALHADA=1``
+        definido de propósito, e deve ser desligado após a depuração.
         """
-        detalhada = str(
+        return str(
             os.environ.get("TELEGRAM_AUDITORIA_DETALHADA", "")
         ).strip().lower() in {"1", "true", "yes", "on"}
-        chat_auditoria = (
-            os.environ.get("TELEGRAM_AUDITORIA_CHAT_ID")
-            or getattr(config, "TELEGRAM_ADMIN_ID", "")
-        ).strip()
-        return detalhada or (chat_id is not None and str(chat_id) == chat_auditoria)
 
     def _auditoria_saida(self, acao, executor, chat_id=None, texto=None, **dados):
         """Registra início, sucesso e falha de cada resposta enviada."""
@@ -104,6 +101,8 @@ class BotAutorizado(telebot.TeleBot):
         conteudo = ""
         if texto is not None and self._auditoria_conteudo_ativa(chat_id):
             conteudo = f" texto={str(texto)!r}"
+        elif texto is not None:
+            conteudo = f" texto_len={len(str(texto))}"
         inicio = time.perf_counter()
         logger.info(
             "TELEGRAM AUDITORIA - inicio acao=%s chat=%s origem=%s%s dados=%s",
@@ -335,7 +334,7 @@ class BotAutorizado(telebot.TeleBot):
         papel = permissoes.obter_papel(usuario_id)
         logger.warning(
             "TELEGRAM - acesso negado: usuario=%s papel=%s operacao=%s",
-            usuario_id,
+            self._auditoria_chat(usuario_id),
             papel,
             operacao,
         )

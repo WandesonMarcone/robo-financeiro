@@ -1339,7 +1339,10 @@ def callback_geral(call):
 
         else:
             # Callback desconhecido (botão antigo/removido): responder em vez de ficar em silêncio
-            logger.warning("TELEGRAM - callback nao reconhecido: %r", dados)
+            logger.warning(
+                "TELEGRAM - callback nao reconhecido: %r",
+                "".join("#" if c.isdigit() else c for c in str(dados or ""))[:64],
+            )
             responder_callback_desconhecido(bot, call.id, logger=logger)
 
     except Exception as e:
