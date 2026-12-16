@@ -22,6 +22,7 @@ import pipeline_dados.repositorio_snapshots as repo_snapshots
 from modules.eod_snapshots import (
     FONTE_COTACAO_EOD,
     _completar_orfaos,
+    completar_orfaos_eod,
     persistir_catalogo_sheets,
 )
 from pipeline_dados.banco_dados import Ativo, Base, TipoAtivo
@@ -112,6 +113,36 @@ class CompletarOrfaosTest(unittest.TestCase):
                 sessao, payloads_acoes, [], DIA, AGORA)
         self.assertEqual((n_acoes, n_fiis), (0, 0))
         self.assertEqual(len(payloads_acoes), 1)
+
+
+class CompletarOrfaosEodTest(unittest.TestCase):
+    def test_importacao_completa_so_quem_esta_sem_snapshot(self):
+        # Regressão 14–15/12/2026: órfãos dependiam de rodada duplicada
+        # do dia seguinte; a completude agora é da importação das 02:00.
+        engine = _engine_com_auditoria()
+        with engine.begin() as conn:
+            conn.exec_driver_sql(
+                "INSERT INTO mercado_cotacoes_eod"
+                " (data_referencia, classe, ticker, fechamento) VALUES"
+                " ('2026-12-11', 'ACAO', 'VALE3', 71.00)")
+        resultado = completar_orfaos_eod(
+            DIA, session_factory=lambda: Session(engine), agora_dt=AGORA)
+        self.assertEqual(resultado, {"acoes": 1, "fiis": 0})
+        with Session(engine) as sessao:
+            linhas = sessao.execute(
+                select(Ativo.ticker, SnapshotAcao.preco, SnapshotAcao.fonte)
+                .join(SnapshotAcao, SnapshotAcao.ativo_id == Ativo.id)
+                .where(SnapshotAcao.data_referencia == DIA)).all()
+        por_ticker = {t: (float(p), f) for t, p, f in linhas}
+        # VALE3 ganhou snapshot mínimo da cotação importada...
+        self.assertEqual(por_ticker["VALE3"], (71.00, FONTE_COTACAO_EOD))
+        # ...e o snapshot da planilha de PETR3 não foi tocado.
+        self.assertEqual(por_ticker["PETR3"][0], 46.56)
+        self.assertNotEqual(por_ticker["PETR3"][1], FONTE_COTACAO_EOD)
+        # Idempotente: rodar de novo não completa nem duplica nada.
+        de_novo = completar_orfaos_eod(
+            DIA, session_factory=lambda: Session(engine), agora_dt=AGORA)
+        self.assertEqual(de_novo, {"acoes": 0, "fiis": 0})
 
 
 class PlanilhaFake:
@@ -229,6 +260,10 @@ class AuditarCoberturaTest(unittest.TestCase):
         self.assertEqual(cobertura["esperados"], {"acoes": 2, "fiis": 1})
         self.assertEqual(cobertura["gravados"], {"acoes": 1, "fiis": 1})
         self.assertFalse(cobertura["completa"])
+        # VALE3 só tem cotação de 10/12: na data auditada ela está
+        # aguardando a importação das 02:00, não é falha da coleta.
+        self.assertEqual(cobertura["faltantes_sem_cotacao_na_data"],
+                         {"acoes": ["VALE3"], "fiis": []})
 
     def test_completa_quando_so_faltam_os_sem_cotacao(self):
         engine = _engine_com_auditoria()
