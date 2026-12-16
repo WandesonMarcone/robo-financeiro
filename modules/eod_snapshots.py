@@ -279,6 +279,64 @@ def _completar_orfaos(sessao, payloads_acoes, payloads_fiis, data_ref,
         return 0, 0
 
 
+def completar_orfaos_eod(data_ref, session_factory=None, agora_dt=None):
+    """Completa snapshots dos órfãos com a cotação já importada.
+
+    Dono da completude é a importação das 02:00 (mercado amplo): é ela
+    que grava ``mercado_cotacoes_eod`` do pregão. Antes, quem completava
+    era uma rodada duplicada qualquer do dia seguinte relendo a
+    planilha — quando ela rodava intradiário ou os índices não
+    confirmavam, os órfãos ficavam sem snapshot (14–15/12/2026).
+    Só entram tickers de ``ativos`` SEM snapshot na data e COM cotação
+    na data; snapshot existente nunca é tocado. Idempotente e
+    best-effort: falha devolve zeros com o tipo do erro, sem derrubar
+    quem chamou.
+    """
+    try:
+        fabrica = session_factory
+        if fabrica is None:
+            from pipeline_dados.conexao import obter_session_factory
+
+            fabrica = obter_session_factory()
+        sessao = fabrica()
+        try:
+            from sqlalchemy import text
+
+            presentes = {"acoes": [], "fiis": []}
+            for chave, tabela in (("acoes", "snapshots_acoes"),
+                                  ("fiis", "snapshots_fiis")):
+                presentes[chave] = [
+                    {"ticker": str(ticker).strip().upper()}
+                    for (ticker,) in sessao.execute(text(
+                        f"SELECT a.ticker FROM {tabela} s "
+                        "JOIN ativos a ON a.id = s.ativo_id "
+                        "WHERE s.data_referencia = :dia"),
+                        {"dia": data_ref}).all()
+                ]
+            payloads_acoes = list(presentes["acoes"])
+            payloads_fiis = list(presentes["fiis"])
+            _completar_orfaos(sessao, payloads_acoes, payloads_fiis,
+                              data_ref, agora_dt)
+            novos_acoes = payloads_acoes[len(presentes["acoes"]):]
+            novos_fiis = payloads_fiis[len(presentes["fiis"]):]
+        finally:
+            sessao.close()
+        if not novos_acoes and not novos_fiis:
+            return {"acoes": 0, "fiis": 0}
+        from pipeline_dados.repositorio_snapshots import persistir_snapshots
+
+        resumo = persistir_snapshots(
+            novos_acoes, novos_fiis, data_ref,
+            session_factory=session_factory)
+        return {"acoes": resumo.get("acoes_gravadas", 0),
+                "fiis": resumo.get("fiis_gravados", 0)}
+    except Exception as exc:
+        logger.warning(
+            "EOD snapshots: órfãos não completados na importação (%s).",
+            type(exc).__name__)
+        return {"acoes": 0, "fiis": 0, "erro": type(exc).__name__}
+
+
 def persistir_catalogo_sheets(planilha, agora_dt=None, session_factory=None):
     """Le o catalogo completo das abas e tenta gravar no Neon.
 
