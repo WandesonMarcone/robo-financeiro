@@ -68,6 +68,13 @@ def _escolher_modelo(ids, configurado, preferidos):
     return elegiveis[0] if elegiveis else None
 
 
+# Teto por provedor (auditoria 15/12/2026, item f): a cadeia ja tenta o
+# proximo provedor em caso de falha, entao retry interno do SDK so somava
+# espera. Com timeout de 30s e sem retry, o pior caso da cadeia de 3
+# provedores fica limitado (~90s) em vez de travar indefinidamente.
+_TIMEOUT_PROVEDOR_SEGUNDOS = 30.0
+
+
 def _clientes_configurados():
     clientes = {}
     groq_key = os.environ.get("GROQ_API_KEY")
@@ -77,7 +84,11 @@ def _clientes_configurados():
     if groq_key:
         try:
             from groq import Groq
-            clientes["groq"] = Groq(api_key=groq_key)
+            clientes["groq"] = Groq(
+                api_key=groq_key,
+                timeout=_TIMEOUT_PROVEDOR_SEGUNDOS,
+                max_retries=0,
+            )
         except Exception:
             pass
 
@@ -91,12 +102,18 @@ def _clientes_configurados():
             clientes["openrouter"] = OpenAI(
                 api_key=openrouter_key,
                 base_url="https://openrouter.ai/api/v1",
+                timeout=_TIMEOUT_PROVEDOR_SEGUNDOS,
+                max_retries=0,
             )
         except Exception:
             pass
     if OpenAI and openai_key:
         try:
-            clientes["openai"] = OpenAI(api_key=openai_key)
+            clientes["openai"] = OpenAI(
+                api_key=openai_key,
+                timeout=_TIMEOUT_PROVEDOR_SEGUNDOS,
+                max_retries=0,
+            )
         except Exception:
             pass
     return clientes
