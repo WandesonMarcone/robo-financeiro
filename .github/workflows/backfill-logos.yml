@@ -56,8 +56,20 @@ jobs:
           REFRESH_TOKEN: ${{ secrets.REFRESH_TOKEN }}
           DRIVE_ROOT_FOLDER_ID: ${{ secrets.DRIVE_ROOT_FOLDER_ID }}
           LOGO_DEV_TOKEN: ${{ secrets.LOGO_DEV_TOKEN }}
-        run: >-
-          python -m scripts.backfill_logos
-          --classe "${{ inputs.classe }}"
-          --limite "${{ inputs.limite }}"
-          ${{ inputs.dry_run && '--dry-run' || '' }}
+          CLASSE: ${{ inputs.classe }}
+          LIMITE: ${{ inputs.limite }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          case "$CLASSE" in
+            todas|acao|fii|etf|bdr) ;;
+            *) echo "::error::classe invalida: $CLASSE"; exit 1 ;;
+          esac
+          if [[ -n "$LIMITE" && ! "$LIMITE" =~ ^[0-9]+$ ]]; then
+            echo "::error::limite invalido: use somente numeros ou deixe vazio"
+            exit 1
+          fi
+          args=(--classe "$CLASSE" --limite "$LIMITE")
+          if [[ "$DRY_RUN" == "true" ]]; then
+            args+=(--dry-run)
+          fi
+          python -m scripts.backfill_logos "${args[@]}"

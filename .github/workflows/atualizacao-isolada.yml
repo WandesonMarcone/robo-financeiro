@@ -41,13 +41,19 @@ jobs:
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           TICKER_ISOLADO: ${{ inputs.ticker }}
-        run: >-
-          python atualizador_ciclico.py
-          --ticker "${{ inputs.ticker }}"
-          --limite-total 1
-          --orcamento-segundos 540
-          --pausa-segundos 2
-          --arquivo-resultado "$GITHUB_OUTPUT"
+        run: |
+          # Input nunca entra direto no script (injecao de shell): vem por
+          # env e e validado antes de virar argumento.
+          if [[ ! "$TICKER_ISOLADO" =~ ^[A-Za-z0-9]{4,12}$ ]]; then
+            echo "::error::ticker invalido: use so letras e numeros (ex.: PETR4, MXRF11)"
+            exit 1
+          fi
+          python atualizador_ciclico.py \
+            --ticker "$TICKER_ISOLADO" \
+            --limite-total 1 \
+            --orcamento-segundos 540 \
+            --pausa-segundos 2 \
+            --arquivo-resultado "$GITHUB_OUTPUT"
       - name: Avisar conclusão
         if: success() && steps.atualizar.outputs.status == 'SUCESSO_TOTAL'
         continue-on-error: true

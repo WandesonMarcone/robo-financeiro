@@ -47,8 +47,11 @@ jobs:
       - run: pip install -r requirements.txt
       - name: Validar fonte configurada
         id: fonte
+        env:
+          EVENTO: ${{ github.event_name }}
+          MODO: ${{ inputs.modo }}
         run: |
-          if [[ -n "$BRAPI_TOKEN" && ( "$MARKET_BRAPI_ENABLED" == true || ( "${{ github.event_name }}" == workflow_dispatch && "${{ inputs.modo }}" == importar ) ) ]]; then
+          if [[ -n "$BRAPI_TOKEN" && ( "$MARKET_BRAPI_ENABLED" == true || ( "$EVENTO" == workflow_dispatch && "$MODO" == importar ) ) ]]; then
             echo 'pronta=true' >> "$GITHUB_OUTPUT"
           else
             echo 'pronta=false' >> "$GITHUB_OUTPUT"
@@ -59,10 +62,15 @@ jobs:
       - name: Importar fechamento
         id: importar
         if: steps.fonte.outputs.pronta == 'true' && (github.event.schedule == '0 5 * * 2-6' || (github.event_name == 'workflow_dispatch' && inputs.modo == 'importar'))
+        env:
+          DATA_PREGAO: ${{ inputs.data }}
         run: |
-          data="${{ inputs.data }}"
-          if [[ -n "$data" ]]; then
-            python -m scripts.mercado_amplo_eod --modo importar --data "$data"
+          if [[ -n "$DATA_PREGAO" && ! "$DATA_PREGAO" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+            echo "::error::data invalida: use o formato YYYY-MM-DD"
+            exit 1
+          fi
+          if [[ -n "$DATA_PREGAO" ]]; then
+            python -m scripts.mercado_amplo_eod --modo importar --data "$DATA_PREGAO"
           else
             python -m scripts.mercado_amplo_eod --modo importar
           fi
