@@ -393,11 +393,38 @@ def auditar_cobertura_snapshots(data_referencia, session_factory=None):
             classe: sorted(esperados[classe] - gravados[classe])
             for classe in esperados
         }
+        # Faltante sem cotação NA DATA: na rodada das 19:15 a importação
+        # do mercado amplo (02:00 do dia seguinte) ainda não gravou o
+        # pregão, então o órfão fora da planilha não tinha de onde tirar
+        # o fechamento — não é falha da coleta, é espera pela importação.
+        # Faltante COM cotação na data é falha de verdade: a completude
+        # dos órfãos deveria ter gravado o snapshot.
+        sem_cotacao_na_data = {"acoes": [], "fiis": []}
+        try:
+            cotacao_na_data = {
+                str(ticker).strip().upper()
+                for (ticker,) in sessao.execute(
+                    text("SELECT ticker FROM mercado_cotacoes_eod "
+                         "WHERE data_referencia=:dia"),
+                    {"dia": data_referencia},
+                ).all()
+            }
+            for classe in faltantes:
+                sem_cotacao_na_data[classe] = [
+                    ticker for ticker in faltantes[classe]
+                    if ticker not in cotacao_na_data
+                ]
+        except Exception as exc:
+            logger.warning(
+                "cobertura EOD: cotação da data indisponível (%s); "
+                "segue sem tolerância de importação pendente.",
+                type(exc).__name__)
         return {
             "data_referencia": data_referencia,
             "esperados": {classe: len(itens) for classe, itens in esperados.items()},
             "gravados": {classe: len(gravados[classe] & esperados[classe]) for classe in esperados},
             "faltantes": faltantes,
+            "faltantes_sem_cotacao_na_data": sem_cotacao_na_data,
             "sem_cotacao": sem_cotacao,
             "completa": not faltantes["acoes"] and not faltantes["fiis"],
         }

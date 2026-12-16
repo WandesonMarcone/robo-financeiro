@@ -419,6 +419,26 @@ def executar_ranking(sessao, periodo, referencia, *, enviar=None, destino=None):
             "adicionados": adicionados}
 
 
+def _completar_orfaos_importacao(referencia):
+    """Completa snapshots EOD dos órfãos com a cotação recém-importada.
+
+    A noturna das 19:15 grava a planilha (97/34); os órfãos de
+    ``ativos`` fora dela (20 ações + RZTR11 em 15/12/2026) só ganham
+    snapshot quando a cotação do pregão existe — ou seja, aqui, logo
+    após a importação das 02:00. Best-effort: nunca derruba a
+    importação nem o Radar; a próxima importação tenta de novo.
+    """
+    try:
+        from modules.eod_snapshots import completar_orfaos_eod
+
+        resultado = completar_orfaos_eod(referencia)
+        print({"orfaos_eod_completados": resultado,
+               "data": referencia.isoformat()})
+    except Exception as exc:
+        print(f"⚠️ Órfãos EOD não completados ({type(exc).__name__}); "
+              "a próxima importação tenta de novo.")
+
+
 def destino_administrativo():
     """Usa a configuração existente do bot quando o secret do Actions falta."""
     from config import TELEGRAM_ADMIN_ID
@@ -446,6 +466,10 @@ def main():
             if sessao.execute(text("SELECT 1 FROM mercado_cargas_eod WHERE data_referencia=:dia"),
                               {"dia": referencia}).scalar():
                 print({"data": referencia.isoformat(), "status": "já importada; sem chamadas à brapi"})
+                # Mesmo já importada, completa órfãos pendentes: é o
+                # caminho de cura quando uma importação anterior gravou
+                # as cotações mas a completude falhou.
+                _completar_orfaos_importacao(referencia)
                 return
             token = os.environ.get("BRAPI_TOKEN", "").strip()
             if not token:
@@ -466,6 +490,7 @@ def main():
             if any(n < 1 for n in minimos.values()):
                 raise RuntimeError("mínimos por classe precisam ser configurados")
             print(importar(sessao, ativos, cotacoes, referencia, "BRAPI_LIST", minimos))
+            _completar_orfaos_importacao(referencia)
         else:
             if not args.data:
                 referencia = sessao.execute(text("SELECT MAX(data_referencia) FROM mercado_cargas_eod")).scalar()
