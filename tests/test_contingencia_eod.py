@@ -86,6 +86,54 @@ class TesteFechamentoContingencia(unittest.TestCase):
             )
         self.assertEqual(indices, ["IFIX", "Ibovespa"])
 
+    def test_orfaos_sem_cotacao_na_data_aguardam_importacao_sem_falhar(self):
+        # Regressão 15/12/2026: às 19:15 os 20 órfãos fora da planilha
+        # ainda não têm cotação do pregão (importação é às 02:00 do dia
+        # seguinte). Isso não é falha da coleta nem pode gerar aviso.
+        resultado = executar(
+            AGORA,
+            buscar_indices=lambda: [vela("Ibovespa", AGORA.date()),
+                                    vela("IFIX", AGORA.date())],
+            abrir_planilha=lambda: "planilha",
+            validar_planilha=lambda *_: None,
+            salvar_snapshots=lambda *_: {"acoes_gravadas": 97,
+                                         "fiis_gravados": 34},
+            salvar_indices=lambda *_: None,
+            auditar_cobertura=lambda *_: {
+                "completa": False,
+                "esperados": {"acoes": 116, "fiis": 33},
+                "gravados": {"acoes": 96, "fiis": 32},
+                "faltantes": {"acoes": ["ASAI3"], "fiis": ["RZTR11"]},
+                "faltantes_sem_cotacao_na_data": {
+                    "acoes": ["ASAI3"], "fiis": ["RZTR11"]},
+            },
+        )
+        self.assertEqual(resultado["status"],
+                         "gravado_aguardando_importacao")
+
+    def test_faltante_com_cotacao_na_data_continua_falha(self):
+        # Cotação do pregão já importada e snapshot faltando: a
+        # completude deveria ter gravado — falha de verdade.
+        with self.assertRaisesRegex(RuntimeError, "Cobertura EOD divergente"):
+            executar(
+                AGORA,
+                buscar_indices=lambda: [vela("Ibovespa", AGORA.date()),
+                                        vela("IFIX", AGORA.date())],
+                abrir_planilha=lambda: "planilha",
+                validar_planilha=lambda *_: None,
+                salvar_snapshots=lambda *_: {"acoes_gravadas": 97,
+                                             "fiis_gravados": 34},
+                salvar_indices=lambda *_: None,
+                auditar_cobertura=lambda *_: {
+                    "completa": False,
+                    "esperados": {"acoes": 116, "fiis": 33},
+                    "gravados": {"acoes": 96, "fiis": 32},
+                    "faltantes": {"acoes": ["ASAI3"], "fiis": []},
+                    "faltantes_sem_cotacao_na_data": {
+                        "acoes": [], "fiis": []},
+                },
+            )
+
     def test_planilha_antiga_nao_pode_ser_datada_como_pregao_novo(self):
         class Aba:
             def __init__(self, carimbos, coluna):
