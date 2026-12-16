@@ -222,10 +222,12 @@ def _completar_orfaos(sessao, payloads_acoes, payloads_fiis, data_ref,
     snapshot. O órfão ganha um snapshot mínimo com o fechamento do dia,
     lido de ``mercado_cotacoes_eod`` (a importação das 02:00 já grava o
     pregão de todo o mercado). Só o preço entra — os demais indicadores
-    ficam para quando o garimpo criar a linha do ticker na planilha
-    (o rodízio da noturna continua lendo a planilha, porque ele escreve
-    os indicadores nas linhas dela; trocar o universo do rodízio é
-    follow-up). Sem cotação no dia, o ticker continua sem snapshot
+    ficam para quando a reconciliação do garimpo criar a linha do ticker
+    na planilha (``services/reconciliacao_planilha.py``: órfão com
+    cotação recente entra na fila de novatas independente do filtro de
+    oportunidade; o rodízio da noturna continua lendo a planilha, porque
+    ele escreve os indicadores nas linhas dela). Sem cotação no dia, o
+    ticker continua sem snapshot
     (não se inventa preço) e a checagem lista a falta como antes.
     Nunca levanta exceção: em falha, devolve os payloads como estavam
     (a cobertura não piora). Devolve (adicionados_acoes, adicionados_fiis).
