@@ -1,0 +1,66 @@
+name: Reconciliar planilha (backfill manual de órfãos)
+
+# Execução MANUAL única para incluir de uma vez os órfãos de `ativos`
+# fora da BD_Acoes/BD_FIIs (20 ações + RZTR11 em 16/12/2026), pelo mesmo
+# caminho do garimpo (identidade FCA, classificação existente), com
+# backup prévio das abas (valores+fórmulas) subido como artifact.
+# Sem o input `executar`, roda em dry-run e não escreve nada.
+# A reconciliação contínua (2 ações + 3 FIIs/rodada) já acontece nas
+# rodadas normais do garimpo; este workflow é só o fechamento da fila.
+
+on:
+  workflow_dispatch:
+    inputs:
+      executar:
+        description: "Escrever na planilha (desmarcado = só plano/dry-run)"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# Mesma fila das operações de mercado: nunca escrever na planilha ao
+# mesmo tempo que uma rodada do garimpo.
+concurrency:
+  group: mercado-operacoes
+  cancel-in-progress: false
+
+jobs:
+  reconciliar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      GOOGLE_CREDS: ${{ secrets.GOOGLE_CREDENTIALS }}
+      EXECUTAR: ${{ inputs.executar }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Instalar dependências
+        run: pip install -r requirements.txt
+      - name: Criar credencial temporária do Google
+        shell: python
+        run: |
+          import os
+          with open('credenciais.json', 'w', encoding='utf-8') as arquivo:
+              arquivo.write(os.environ['GOOGLE_CREDS'])
+      - name: Reconciliar (dry-run por padrão)
+        shell: bash
+        run: |
+          if [ "$EXECUTAR" = "true" ]; then
+            python -m scripts.reconciliar_planilha --executar \
+              --backup backups/reconciliacao.json
+          else
+            python -m scripts.reconciliar_planilha
+          fi
+      - name: Subir backup+resultado
+        if: ${{ inputs.executar }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: backup-reconciliacao-planilha
+          path: backups/reconciliacao.json
+          retention-days: 30
+          if-no-files-found: error
