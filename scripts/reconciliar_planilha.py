@@ -105,11 +105,19 @@ def plano_reconciliacao(planilha, buscar=None):
 
 
 def _linhas_criadas(batch_updates):
-    """Linhas novas a partir dos updates da coluna A (ticker criado)."""
+    """Linhas novas a partir dos updates da coluna A (ticker criado).
+
+    Aceita o range como o scraper gera (``A98``) e como o gspread o
+    reescreve ao escrever (``'BD_Acoes'!A98``): na execução real de
+    16/12/2026 o relatório saiu com ``criadas: []`` apesar das 19
+    linhas criadas, porque ``batch_update`` mutou os ranges antes da
+    leitura — e o rollback depende desta lista.
+    """
     criadas = []
     for update in batch_updates or []:
         faixa = str(update.get("range") or "")
-        casamento = re.fullmatch(r"A(\d+)", faixa)
+        casamento = re.fullmatch(r"(?:'[^']+'!|[^!]+!)?A(\d+)(?::[A-Z]+\d+)?",
+                                 faixa)
         if casamento:
             valor = (update.get("values") or [[None]])[0][0]
             criadas.append({"ticker": str(valor).strip().upper(),
@@ -143,6 +151,11 @@ def executar_backfill(planilha, caminho_backup, limite=100, agora_dt=None,
     updates_acoes, digest_acoes, aba_acoes = rodar_acoes(
         planilha, agora_dt, agora_sp, FUSO,
         limite_novatas=limite, somente_reconciliacao=True)
+    # Linhas criadas ANTES de escrever: o batch_update do gspread
+    # reescreve os ranges dos updates (prefixo da aba), então ler
+    # depois pode devolver lista vazia — foi o defeito de 16/12/2026.
+    criadas_por_classe = {"ACAO": _linhas_criadas(updates_acoes),
+                          "FII": _linhas_criadas(updates_fiis)}
     if updates_fiis:
         aba_fiis.batch_update(updates_fiis)
     if updates_acoes:
@@ -155,7 +168,7 @@ def executar_backfill(planilha, caminho_backup, limite=100, agora_dt=None,
             ("FII", updates_fiis, digest_fiis)):
         nome_aba = ABAS[classe]
         depois = _tickers_da_aba(planilha.worksheet(nome_aba))
-        criadas = _linhas_criadas(updates)
+        criadas = criadas_por_classe[classe]
         reconciliacao = (digest or {}).get("reconciliacao") or {}
         pendentes = [
             t for t in plano[classe]["orfaos"] if t not in depois

@@ -39,20 +39,25 @@ CLASSES = ("ACAO", "FII")
 
 
 def _resultado_vazio(erro=None):
-    return {"orfaos": [], "sem_cotacao": [], "data_referencia": None,
-            "erro": erro}
+    return {"orfaos": [], "sem_cotacao": [], "cnpjs": {},
+            "data_referencia": None, "erro": erro}
 
 
 def orfaos_da_planilha(sessao, classe, tickers_planilha):
     """Órfãos da classe ausentes da aba, separados por cotação recente.
 
-    Devolve ``{"orfaos": [...], "sem_cotacao": [...],
+    Devolve ``{"orfaos": [...], "sem_cotacao": [...], "cnpjs": {...},
     "data_referencia": <data|None>, "erro": <str|None>}``. ``orfaos``
     são os reconciliáveis (fechamento > 0 na data de referência mais
     recente de ``mercado_cotacoes_eod``), ordenados por ticker —
     determinístico, sem rodízio: reconciliação é dívida, não garimpo.
     ``sem_cotacao`` são os órfãos sem esse fechamento (suspensos ou
-    ainda sem pregão importado), também ordenados. Nunca levanta
+    ainda sem pregão importado), também ordenados. ``cnpjs`` traz o
+    CNPJ já gravado em ``ativos`` de cada órfão que o tem (bruto, sem
+    validar): é a matéria do fallback de identidade do garimpo quando
+    o vínculo FCA por ticker falha (CSNA3/RAIZ55 em 16/12/2026) — a
+    validação e o nome oficial ficam com quem resolve identidade.
+    Nunca levanta
     exceção: em falha devolve listas vazias com o tipo do erro.
     """
     classe = str(classe or "").strip().upper()
@@ -75,6 +80,25 @@ def orfaos_da_planilha(sessao, classe, tickers_planilha):
         orfaos_todos = [t for t in tickers if t not in presentes]
         if not orfaos_todos:
             return _resultado_vazio()
+        # CNPJ gravado em `ativos`, para o fallback de identidade.
+        # Consulta separada e tolerante: sem a coluna (banco de teste
+        # antigo) ou com falha, `cnpjs` fica vazio e o garimpo segue
+        # só com o vínculo FCA por ticker, como antes.
+        cnpjs = {}
+        try:
+            for ticker, cnpj in sessao.execute(
+                text("SELECT ticker, cnpj FROM ativos WHERE tipo=:classe"),
+                {"classe": classe},
+            ).all():
+                ticker = str(ticker or "").strip().upper()
+                if ticker in orfaos_todos and str(cnpj or "").strip():
+                    cnpjs[ticker] = str(cnpj).strip()
+        except Exception:
+            try:
+                sessao.rollback()
+            except Exception:
+                pass
+            cnpjs = {}
         data_ref = sessao.execute(
             text("SELECT MAX(data_referencia) FROM mercado_cotacoes_eod")
         ).scalar()
@@ -82,7 +106,7 @@ def orfaos_da_planilha(sessao, classe, tickers_planilha):
             # Sem nenhum pregão importado não há cotação que autorize a
             # linha: todos ficam declarados sem_cotacao, nenhum entra.
             return {"orfaos": [], "sem_cotacao": orfaos_todos,
-                    "data_referencia": None, "erro": None}
+                    "cnpjs": cnpjs, "data_referencia": None, "erro": None}
         com_cotacao = set()
         for ticker, fechamento in sessao.execute(
             text("SELECT ticker, fechamento FROM mercado_cotacoes_eod"
@@ -98,6 +122,7 @@ def orfaos_da_planilha(sessao, classe, tickers_planilha):
         return {
             "orfaos": [t for t in orfaos_todos if t in com_cotacao],
             "sem_cotacao": [t for t in orfaos_todos if t not in com_cotacao],
+            "cnpjs": cnpjs,
             "data_referencia": data_ref,
             "erro": None,
         }

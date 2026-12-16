@@ -233,6 +233,7 @@ def rodar_garimpo_acoes(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, 
         reconciliacao["orfaos"] = consulta.get("orfaos") or []
         reconciliacao["sem_cotacao"] = consulta.get("sem_cotacao") or []
         reconciliacao["erro"] = consulta.get("erro")
+        cnpjs_orfas = consulta.get("cnpjs") or {}
         if reconciliacao["orfaos"] and limite_novatas > 0:
             from services.identidade_fundamentos_acoes import IdentidadeFCA
             resolver = IdentidadeFCA()
@@ -240,6 +241,16 @@ def rodar_garimpo_acoes(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, 
                 if len(cat_reconciliadas) >= limite_novatas:
                     break
                 identidade = resolver(candidata)
+                if not identidade:
+                    # Fallback: vínculo FCA por ticker falhou
+                    # (CSNA3/RAIZ55), mas `ativos` já tem o CNPJ.
+                    # Só entra com CNPJ válido (dígitos verificadores)
+                    # e nome do emissor confirmado no FCA pelo CNPJ;
+                    # sem isso segue sem_identidade, como hoje.
+                    por_cnpj = getattr(resolver, "por_cnpj", None)
+                    if por_cnpj is not None:
+                        identidade = por_cnpj(
+                            candidata, cnpjs_orfas.get(candidata))
                 if identidade:
                     identidades_novas[candidata] = identidade
                     cat_reconciliadas.append(candidata)

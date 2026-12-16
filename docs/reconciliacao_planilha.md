@@ -30,7 +30,13 @@ preenche só as vagas restantes. Reconciliação roda **mesmo sem
 Fundamentus** (preço via Yahoo, indicadores omitidos quando inválidos).
 Ação órfã exige identidade FCA confirmada, como a descoberta (CNPJ em
 AJ, nome do emissor em AH); sem identidade, não entra e fica logada em
-`sem_identidade`. FII órfão segue a precedência de classificação
+`sem_identidade`. **Fallback por CNPJ** (CSNA3/RAIZ55, pendentes na
+execução de 16/12/2026, que fechou 115/35): se o vínculo FCA por
+ticker falhar, o garimpo usa o CNPJ já gravado em `ativos` — só com
+dígitos verificadores válidos e nome do emissor confirmado no
+cadastro geral do FCA pelo CNPJ (`IdentidadeFCA.por_cnpj`, fonte
+`FCA_CVM_POR_CNPJ`). CNPJ ausente/inválido ou emissor fora do FCA
+segue `sem_identidade`, nunca chute. FII órfão segue a precedência de classificação
 existente (catálogo verificado > segmento da fonte; RZTR11 = Híbrido/
 Misto) e, sem evidência, Tipo/Setor = N/D — classificação pendente é
 estado honesto, nunca chute. Reconciliada **não** passa por
@@ -61,8 +67,10 @@ Para fechar a fila sem esperar as rodadas:
    normal (identidade FCA, classificação, escrita célula a célula só
    com dado válido), sem Telegram e sem tocar linhas existentes.
 4. **Validação** automática no resultado (gravado no arquivo de backup
-   e impresso no log): contagens antes/depois, linhas criadas,
-   pendentes, `sem_cotacao`, `sem_identidade`, falhas. Esperado com a
+   e impresso no log): contagens antes/depois, linhas criadas
+   (ticker + linha — calculadas antes do `batch_update`, que reescreve
+   os ranges com prefixo da aba; foi o defeito do `criadas: []` em
+   16/12/2026), pendentes, `sem_cotacao`, `sem_identidade`, falhas. Esperado com a
    foto de 16/12/2026: BD_Acoes **117** (119 em `ativos` − BSLI3/BSLI4
    sem cotação), BD_FIIs **35**. Conferir nome/setor das 20, Tipo/Setor
    do RZTR11 (Híbrido/Misto) e carimbos; `universo_acoes_autorizadas`

@@ -42,7 +42,8 @@ def _indice_coluna(letras):
 
 
 class _Aba:
-    def __init__(self, linhas, formulas=None):
+    def __init__(self, linhas, formulas=None, nome="BD_Acoes"):
+        self.nome = nome
         self.linhas = [list(linha) for linha in linhas]
         self.formulas = formulas
         self.batch_updates = []
@@ -70,6 +71,9 @@ class _Aba:
             linha = int(casamento.group(2))
             self._garantir(linha, coluna)
             self.linhas[linha - 1][coluna] = update["values"][0][0]
+            # O gspread real reescreve o range com o prefixo da aba ao
+            # escrever; foi isso que zerou `criadas` em 16/12/2026.
+            update["range"] = f"'{self.nome}'!{update['range']}"
         return True
 
     def batch_clear(self, faixas):
@@ -93,10 +97,10 @@ class _Planilha:
     def __init__(self, acoes, fiis, formulas_acoes=None, formulas_fiis=None):
         self.abas = {
             "BD_Acoes": _Aba([["Ticker"]] + [[t] for t in acoes],
-                             formulas=formulas_acoes),
+                             formulas=formulas_acoes, nome="BD_Acoes"),
             "BD_FIIs": _Aba([["Ticker"]] + [[t] for t in fiis],
-                            formulas=formulas_fiis),
-            "BD_Logs": _Aba([["quando", "onde", "erro"]]),
+                            formulas=formulas_fiis, nome="BD_FIIs"),
+            "BD_Logs": _Aba([["quando", "onde", "erro"]], nome="BD_Logs"),
         }
 
     def worksheet(self, nome):
@@ -136,8 +140,9 @@ def _resposta(html):
     return type("Resposta", (), {"text": html})()
 
 
-def _consulta(orfaos, sem_cotacao=(), erro=None):
+def _consulta(orfaos, sem_cotacao=(), erro=None, cnpjs=None):
     return {"orfaos": list(orfaos), "sem_cotacao": list(sem_cotacao),
+            "cnpjs": dict(cnpjs or {}),
             "data_referencia": None, "erro": erro}
 
 
@@ -161,10 +166,12 @@ class ServicoReconciliacaoTest(unittest.TestCase):
                 "CREATE TABLE mercado_cotacoes_eod (data_referencia DATE,"
                 " classe TEXT, ticker TEXT, fechamento NUMERIC)")
             conn.exec_driver_sql(
-                "INSERT INTO ativos (ticker, tipo) VALUES"
-                " ('PETR4','ACAO'), ('ASAI3','ACAO'), ('MGLU3','ACAO'),"
-                " ('BSLI3','ACAO'), ('BSLI4','ACAO'), ('VELH3','ACAO'),"
-                " ('MXRF11','FII'), ('RZTR11','FII')")
+                "INSERT INTO ativos (ticker, tipo, cnpj) VALUES"
+                " ('PETR4','ACAO',NULL), ('ASAI3','ACAO','06057223000171'),"
+                " ('MGLU3','ACAO',NULL),"
+                " ('BSLI3','ACAO',NULL), ('BSLI4','ACAO',NULL),"
+                " ('VELH3','ACAO',NULL),"
+                " ('MXRF11','FII',NULL), ('RZTR11','FII',NULL)")
             conn.exec_driver_sql(
                 "INSERT INTO mercado_cotacoes_eod VALUES"
                 " ('2026-12-15','ACAO','ASAI3',5.55),"
@@ -182,6 +189,9 @@ class ServicoReconciliacaoTest(unittest.TestCase):
         self.assertEqual(resultado["sem_cotacao"],
                          ["BSLI3", "BSLI4", "MGLU3", "VELH3"])
         self.assertIsNone(resultado["erro"])
+        # CNPJ de `ativos` acompanha a órfã para o fallback de
+        # identidade; quem não tem CNPJ gravado não aparece no mapa.
+        self.assertEqual(resultado["cnpjs"], {"ASAI3": "06057223000171"})
 
     def test_classe_separada_e_presente_na_aba_fora(self):
         with Session(self._engine()) as sessao:
@@ -212,6 +222,28 @@ class ServicoReconciliacaoTest(unittest.TestCase):
 
 class _BaseGarimpo(unittest.TestCase):
     identidades = {}
+    # CNPJ -> nome do emissor no FCA (fallback por CNPJ).
+    identidades_por_cnpj = {}
+
+    def _resolver_fake(self):
+        identidades = self.identidades
+        por_cnpj_mapa = self.identidades_por_cnpj
+
+        class _Resolver:
+            def __call__(self, ticker):
+                return identidades.get(ticker)
+
+            def por_cnpj(self, ticker, cnpj):
+                from services.cadastro_cnpj_oficial import cnpj_valido
+                cnpj = cnpj_valido(cnpj)
+                if not cnpj or cnpj not in por_cnpj_mapa:
+                    return None
+                return {"ticker": ticker, "cnpj": cnpj,
+                        "nome_emissor": por_cnpj_mapa[cnpj],
+                        "classe": "ACAO",
+                        "fonte_cadastro": "FCA_CVM_POR_CNPJ"}
+
+        return lambda http_get=None: _Resolver()
 
     def _patches_acoes(self, html=None, erro_fundamentus=False):
         patches = [
@@ -223,8 +255,7 @@ class _BaseGarimpo(unittest.TestCase):
                   "registrar_acoes_dataframe"),
             patch("services.capital_yahoo.observar", return_value=None),
             patch("services.identidade_fundamentos_acoes.IdentidadeFCA",
-                  lambda http_get=None: (
-                      lambda ticker: self.identidades.get(ticker))),
+                  self._resolver_fake()),
         ]
         if erro_fundamentus:
             patches.append(patch(
@@ -347,6 +378,57 @@ class GarimpoAcoesReconciliacaoTest(_BaseGarimpo):
         self.assertEqual(digest["reconciliacao"]["sem_identidade"],
                          ["ASAI3"])
         self.assertIn("sem_identidade:['ASAI3']", log)
+
+    def test_fallback_cnpj_csna3_raiz55_entram_com_nome_oficial(self):
+        # Vínculo FCA por ticker falhou (não estão em identidades),
+        # mas `ativos` tem CNPJ válido e o FCA confirma o emissor
+        # pelo CNPJ: entram com CNPJ em AJ e nome oficial em AH.
+        self.identidades = {}
+        self.identidades_por_cnpj = {
+            "11222333000181": "Companhia Siderurgica Exemplo",
+            "12345678000195": "Raizen Exemplo Energia",
+        }
+        planilha = _Planilha(["PETR4"], [])
+        html = _html_acoes([("PETR4", *RUIM_ACAO), ("CSNA3", *RUIM_ACAO),
+                            ("RAIZ55", *RUIM_ACAO)])
+        updates, digest, _aba, _registrar, _log = self._rodar_acoes(
+            planilha,
+            _consulta(["CSNA3", "RAIZ55"],
+                      cnpjs={"CSNA3": "11.222.333/0001-81",
+                             "RAIZ55": "12345678000195"}),
+            html, limite_novatas=100, somente_reconciliacao=True)
+        criadas = _criadas(updates)
+        self.assertEqual(set(criadas), {"CSNA3", "RAIZ55"})
+        celulas = _celulas(updates)
+        linha_csna = criadas["CSNA3"][1:]
+        linha_raiz = criadas["RAIZ55"][1:]
+        self.assertEqual(celulas[f"AJ{linha_csna}"], "11222333000181")
+        self.assertEqual(celulas[f"AH{linha_csna}"],
+                         "Companhia Siderurgica Exemplo")
+        self.assertEqual(celulas[f"AJ{linha_raiz}"], "12345678000195")
+        self.assertEqual(celulas[f"AH{linha_raiz}"],
+                         "Raizen Exemplo Energia")
+        self.assertEqual(digest["reconciliacao"]["sem_identidade"], [])
+
+    def test_fallback_sem_cnpj_ou_invalido_segue_sem_identidade(self):
+        self.identidades = {}
+        self.identidades_por_cnpj = {
+            "11222333000181": "Companhia Siderurgica Exemplo",
+        }
+        planilha = _Planilha(["PETR4"], [])
+        html = _html_acoes([("PETR4", *RUIM_ACAO), ("AAAA3", *RUIM_ACAO),
+                            ("BBBB3", *RUIM_ACAO), ("CCCC3", *RUIM_ACAO)])
+        updates, digest, _aba, _registrar, _log = self._rodar_acoes(
+            planilha,
+            _consulta(["AAAA3", "BBBB3", "CCCC3"],
+                      cnpjs={"AAAA3": "11111111000111",
+                             "CCCC3": "PENDENTE-CCCC3"}),
+            html, limite_novatas=100, somente_reconciliacao=True)
+        # AAAA3: dígitos verificadores inválidos. BBBB3: sem CNPJ em
+        # ativos. CCCC3: marcador pendente. Nenhuma entra chutada.
+        self.assertEqual(_criadas(updates), {})
+        self.assertEqual(digest["reconciliacao"]["sem_identidade"],
+                         ["AAAA3", "BBBB3", "CCCC3"])
 
     def test_reconcilia_mesmo_sem_fundamentus(self):
         planilha = _Planilha(["PETR4"], [])
@@ -476,6 +558,22 @@ class GarimpoFiisReconciliacaoTest(_BaseGarimpo):
 class BackfillManualTest(_BaseGarimpo):
     identidades = GarimpoAcoesReconciliacaoTest.identidades
 
+    def test_linhas_criadas_aceita_range_reescrito_pelo_gspread(self):
+        from scripts.reconciliar_planilha import _linhas_criadas
+
+        updates = [
+            {"range": "A98", "values": [["CSNA3"]]},
+            {"range": "'BD_Acoes'!A99", "values": [["RAIZ55"]]},
+            {"range": "BD_FIIs!A36", "values": [["RZTR11"]]},
+            {"range": "'BD_Acoes'!B98", "values": [["Setor"]]},
+            {"range": "'BD_Acoes'!AJ98", "values": [["11222333000181"]]},
+        ]
+        self.assertEqual(_linhas_criadas(updates), [
+            {"ticker": "CSNA3", "linha": 98},
+            {"ticker": "RAIZ55", "linha": 99},
+            {"ticker": "RZTR11", "linha": 36},
+        ])
+
     def _planilha_e_buscar(self):
         planilha = _Planilha(
             ["PETR4"], ["MXRF11"],
@@ -517,8 +615,7 @@ class BackfillManualTest(_BaseGarimpo):
             patch("services.taxonomia_fiis_automatica."
                   "_tickers_manualmente_bloqueados", return_value=set()),
             patch("services.identidade_fundamentos_acoes.IdentidadeFCA",
-                  lambda http_get=None: (
-                      lambda ticker: self.identidades.get(ticker))),
+                  self._resolver_fake()),
         ]
 
     def test_backfill_com_backup_validacao_e_idempotencia(self):
