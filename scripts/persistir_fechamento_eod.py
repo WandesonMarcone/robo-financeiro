@@ -138,6 +138,30 @@ def executar(agora=None, buscar_indices=None, abrir_planilha=None,
     cobertura = auditar_cobertura(referencia)
     if not cobertura.get("completa"):
         faltantes = cobertura.get("faltantes", {})
+        aguardando = cobertura.get("faltantes_sem_cotacao_na_data", {})
+        reais = {
+            classe: [t for t in faltantes.get(classe, [])
+                     if t not in aguardando.get(classe, [])]
+            for classe in ("acoes", "fiis")
+        }
+        if not reais["acoes"] and not reais["fiis"]:
+            # Só faltam órfãos fora da planilha cuja cotação do pregão
+            # ainda não foi importada (importação das 02:00 do dia
+            # seguinte completa os snapshots). Avisar "falha" toda
+            # noite por isso era ruído: o fechamento da planilha está
+            # gravado e a completude tem dono e horário.
+            print(
+                f"EOD {referencia}: ações={resumo.get('acoes_gravadas', 0)}, "
+                f"FIIs={resumo.get('fiis_gravados', 0)}, índices=2; "
+                "aguardando importação das 02:00 para completar órfãos: "
+                f"ações={aguardando.get('acoes', [])}; "
+                f"FIIs={aguardando.get('fiis', [])}."
+            )
+            return {"status": "gravado_aguardando_importacao",
+                    "resumo": resumo, "indices": 2,
+                    "cobertura": cobertura,
+                    "data_referencia": referencia.isoformat()}
+        faltantes = cobertura.get("faltantes", {})
         raise RuntimeError(
             "Cobertura EOD divergente: "
             f"ações={cobertura.get('gravados', {}).get('acoes', 0)}/"
@@ -155,5 +179,13 @@ def executar(agora=None, buscar_indices=None, abrir_planilha=None,
 
 if __name__ == "__main__":
     resultado = executar()
-    if resultado["status"] != "gravado":
-        raise SystemExit("Fechamento ainda não confirmado; snapshots não gravados")
+    if resultado["status"] in ("gravado", "gravado_aguardando_importacao"):
+        raise SystemExit(0)
+    # Rodada duplicada de manhã (backup do GitHub) antes da abertura:
+    # não há pregão novo para confirmar e avisar "falha" é ruído. À
+    # noite, sem pregão confirmado continua sendo falha de verdade.
+    agora = datetime.now(ZoneInfo("America/Sao_Paulo"))
+    if resultado["status"] == "sem_pregao_confirmado" and agora.hour < 10:
+        print("Pré-abertura: sem pregão novo para confirmar; nada a gravar.")
+        raise SystemExit(0)
+    raise SystemExit("Fechamento ainda não confirmado; snapshots não gravados")
