@@ -203,7 +203,26 @@ def sincronizar(session_factory=None, planilha=None, coletor=None, hoje=None,
     mapa, referencias, ambiguos = combinar_mapas_oficiais(mapas_por_ano)
     selecionados = sorted(universo & set(mapa))
     if not selecionados:
-        raise ValueError("FCA_sem_correspondencias_no_universo")
+        # Fonte saudável (há vínculos válidos no FCA), mas nenhum dos
+        # pendentes está no mapa por ticker (ex.: CSNA3/RAIZ55, cuja
+        # identidade já foi resolvida por CNPJ em `ativos`). Isso não é
+        # falha da fonte: devolve os pendentes em `nao_localizados`
+        # (o script chamador emite ::warning::) sem escrever nada, em
+        # vez de derrubar a rodada toda noite com exceção. Falha real
+        # de fonte continua levantando FCA_sem_vinculos_validos acima,
+        # e correspondência parcial segue pelo caminho normal abaixo.
+        print(f"FCA sem correspondências para os pendentes "
+              f"{sorted(universo)}: nada a gravar nesta rodada.")
+        return {"universo":len(autorizados),
+                "confirmados":len(autorizados-universo),
+                "fundamentos_novos": fundamentos_novos,
+                "novos":0, "alterados":[],
+                "nao_localizados":sorted(universo),
+                "ambiguos":sorted(universo & set(ambiguos)),
+                "fontes_consultadas": [item[3] for item in mapas_por_ano],
+                "falhas_fontes": erros_fontes,
+                "catalogo":{"catalogo_afetado": 0},
+                "cnpj_ativos_atualizados": []}
     with session_factory() as s:
         s.execute(text(DDL))
         anteriores = {r["ticker"]: r["cnpj"] for r in s.execute(text("SELECT ticker,cnpj FROM cadastro_cnpj_acoes")).mappings()}
