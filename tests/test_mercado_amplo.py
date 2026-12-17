@@ -128,9 +128,9 @@ class MercadoAmploTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'duas chamadas autenticadas'):
                 reservar_consulta(sessao, self.ref, self.ref)
 
-    def test_lote_com_429_persistente_para_no_teto_diario(self):
-        # Integracao contador + lote: MXRF11 sempre 429 -> duas chamadas
-        # autenticadas chegam ao provedor e a terceira e barrada antes.
+    def test_lote_nao_usa_chamada_autenticada_nem_contador(self):
+        # Cota autenticada zerada (2026-12-17): o lote do Radar só faz
+        # chamadas públicas e não toca o contador/tetos da brapi.
         import io
         import json as json_mod
         from services.brapi_mercado_amplo import buscar_lote
@@ -138,28 +138,36 @@ class MercadoAmploTest(unittest.TestCase):
         class Resposta(io.BytesIO):
             status = 200
 
-        autenticadas = []
+        requisicoes = []
 
         def abrir(requisicao, timeout):
-            if 'Authorization' in requisicao.headers:
-                autenticadas.append(requisicao)
-                raise urllib.error.HTTPError(
-                    requisicao.full_url, 429, 'limite', None, None)
-            dados = {'results': [{'symbol': 'PETR4',
-                                  'regularMarketTime': '2026-12-04T20:00:00Z',
-                                  'regularMarketPrice': 30,
-                                  'regularMarketChangePercent': -5}]}
+            requisicoes.append(requisicao)
+            if '/quote/list' in requisicao.full_url:
+                from urllib.parse import parse_qs, urlparse
+                subtipo = parse_qs(urlparse(requisicao.full_url).query)['subType'][0]
+                itens = {'stock': [('PETR4', 30, -5)], 'unit': [('SANB11', 20, 3)],
+                         'fii': [('MXRF11', 10, 4)], 'etf': [('IVVB11', 100, -6)],
+                         'bdr': [('AAPL34', 50, 5)]}[subtipo]
+                dados = {'totalCount': len(itens), 'hasNextPage': False,
+                         'requestedAt': '2026-12-05T02:00:00Z',
+                         'stocks': [{'stock': t, 'close': preco, 'change': mudanca,
+                                     'volume': 10000, 'subType': subtipo}
+                                    for t, preco, mudanca in itens]}
+            else:
+                dados = {'results': [{'symbol': 'PETR4',
+                                      'regularMarketTime': '2026-12-04T20:00:00Z',
+                                      'regularMarketPrice': 30,
+                                      'regularMarketChangePercent': -5}]}
             return Resposta(json_mod.dumps(dados).encode())
 
         with self._sessao_contador() as sessao:
-            with self.assertRaisesRegex(RuntimeError, 'duas chamadas autenticadas'):
-                buscar_lote(self.ref, token='token-teste', abrir=abrir,
-                            dormir=lambda _s: None,
-                            antes_chamada_autenticada=lambda: reservar_consulta(
-                                sessao, self.ref, self.ref))
-            self.assertEqual(len(autenticadas), 2)
+            ativos, cotacoes = buscar_lote(self.ref, abrir=abrir)
+            self.assertEqual(len(cotacoes), 5)
+            self.assertIn(('FII', 'MXRF11'), ativos)
+            self.assertFalse(any('Authorization' in r.headers for r in requisicoes))
             self.assertEqual(sessao.execute(text(
-                'SELECT tentativas FROM mercado_consultas_brapi')).scalar(), 2)
+                'SELECT COALESCE(SUM(tentativas),0) '
+                'FROM mercado_consultas_brapi')).scalar(), 0)
 
     def test_teto_mensal_barra_sem_contar(self):
         with self._sessao_contador() as sessao:
