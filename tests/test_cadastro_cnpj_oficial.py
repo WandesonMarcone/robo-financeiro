@@ -1,10 +1,13 @@
 import unittest
+from datetime import date
+from unittest.mock import patch
+
 import pandas as pd
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 from services.cadastro_cnpj_oficial import (
     cnpj_valido, extrair_cadastro, combinar_mapas_oficiais,
-    preencher_cnpj_ativos,
+    preencher_cnpj_ativos, sincronizar,
 )
 
 class TestCadastroCNPJ(unittest.TestCase):
@@ -153,3 +156,108 @@ class TestPreencherCnpjAtivos(unittest.TestCase):
                 text("SELECT cnpj FROM ativos WHERE ticker='TEST3'")).scalar()
         self.assertEqual(atualizados, [])
         self.assertIsNone(cnpj)
+
+
+class _ResultadoFake:
+    def __init__(self, linhas):
+        self._linhas = linhas
+
+    def mappings(self):
+        return self._linhas
+
+
+class _SessaoFake:
+    """Sessão mínima: devolve o cadastro anterior e registra commits."""
+
+    def __init__(self, anteriores):
+        self._anteriores = anteriores
+        self.commits = 0
+        self.executados = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, comando, parametros=None):
+        self.executados.append(str(comando))
+        if "FROM cadastro_cnpj_acoes" in str(comando):
+            return _ResultadoFake(self._anteriores)
+        return _ResultadoFake([])
+
+    def commit(self):
+        self.commits += 1
+
+
+class _ColetorFake:
+    """FCA saudável: traz PETR4 (já confirmado), nunca os pendentes."""
+
+    def __init__(self, com_vinculos=True):
+        self.com_vinculos = com_vinculos
+        self.anos = []
+
+    def baixar_dataframes(self, ano):
+        self.anos.append(ano)
+        geral = pd.DataFrame([{
+            "CNPJ_Companhia": "33.000.167/0001-01",
+            "Nome_Empresarial": "Petrobras",
+        }]) if self.com_vinculos else pd.DataFrame(
+            columns=["CNPJ_Companhia", "Nome_Empresarial"])
+        valores = pd.DataFrame([{
+            "CNPJ_Companhia": "33.000.167/0001-01",
+            "Codigo_Negociacao": "PETR4",
+            "Valor_Mobiliario": "Ações Preferenciais",
+            "Mercado": "Bolsa", "Data_Fim_Negociacao": "",
+        }]) if self.com_vinculos else pd.DataFrame(columns=[
+            "CNPJ_Companhia", "Codigo_Negociacao", "Valor_Mobiliario",
+            "Mercado", "Data_Fim_Negociacao"])
+        return geral, valores, f"fca-{ano}"
+
+
+class TestSincronizarSemCorrespondencias(unittest.TestCase):
+    """Regressão de 16/12/2026: pendentes CSNA3/RAIZ55 fora do mapa FCA
+    por ticker faziam sincronizar() levantar
+    FCA_sem_correspondencias_no_universo toda noite (2 tentativas da
+    fonte). Fonte saudável sem correspondência não é falha: retorna
+    nao_localizados sem escrever. Falha real de fonte (nenhum vínculo
+    válido) continua exceção."""
+
+    def _sincronizar(self, coletor):
+        anteriores = [{"ticker": "PETR4", "cnpj": "33000167000101",
+                       "nome_emissor": "Petrobras"}]
+        sessoes = []
+
+        def fabrica():
+            sessao = _SessaoFake(anteriores)
+            sessoes.append(sessao)
+            return sessao
+
+        with patch("services.universo_acoes.ler_planilha",
+                   return_value={"PETR4", "CSNA3", "RAIZ55"}), \
+                patch("services.universo_acoes.sincronizar_universo",
+                      return_value=[]):
+            resultado = sincronizar(
+                session_factory=fabrica, planilha=object(),
+                coletor=coletor, hoje=date(2026, 12, 16))
+        return resultado, sessoes
+
+    def test_sem_correspondencias_retorna_nao_localizados_sem_levantar(self):
+        resultado, sessoes = self._sincronizar(_ColetorFake())
+        self.assertEqual(resultado["nao_localizados"], ["CSNA3", "RAIZ55"])
+        self.assertEqual(resultado["novos"], 0)
+        self.assertEqual(resultado["universo"], 3)
+        self.assertEqual(resultado["confirmados"], 1)
+        self.assertEqual(resultado["alterados"], [])
+        self.assertEqual(resultado["ambiguos"], [])
+        self.assertEqual(resultado["falhas_fontes"], [])
+        self.assertEqual(resultado["cnpj_ativos_atualizados"], [])
+        self.assertEqual(resultado["catalogo"], {"catalogo_afetado": 0})
+        self.assertTrue(resultado["fontes_consultadas"])
+        # Sem escrita: só a sessão inicial (universo + leitura do
+        # cadastro); nenhuma segunda sessão de gravação foi aberta.
+        self.assertEqual(len(sessoes), 1)
+
+    def test_fonte_sem_vinculos_validos_continua_excecao(self):
+        with self.assertRaisesRegex(ValueError, "FCA_sem_vinculos_validos"):
+            self._sincronizar(_ColetorFake(com_vinculos=False))
