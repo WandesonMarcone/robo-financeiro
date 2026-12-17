@@ -66,54 +66,94 @@ jobs:
             exit 1
           fi
           python -m scripts.planejar_ciclo_noturno --limite-total "$LIMITE_TOTAL" --github-output "$GITHUB_OUTPUT"
+      # Um lote lento/FALHOU não aborta os demais nem o resto da noturna
+      # (rodada de 17/12/2026: lote 6 estourou 540s na preparação e o
+      # bash -e pulou ciclos 7-8, auditoria, taxonomia, EOD e ETFs/BDRs).
+      # O executor registra cada ciclo, continua para o próximo e devolve
+      # status=ok|parcial|falhou; a cor final do job é decidida no fim.
       - name: Atualizar ações e FIIs
         id: atualizacao
         shell: bash
         env:
           LIMITE_TOTAL: ${{ inputs.limite_total || '20' }}
+          CICLOS: ${{ steps.planejar.outputs.ciclos }}
         run: |
           if [[ ! "$LIMITE_TOTAL" =~ ^[0-9]+$ ]]; then
             echo "::error::limite_total invalido: use somente numeros"
             exit 1
           fi
-          ciclos="${{ steps.planejar.outputs.ciclos }}"
-          resultados="$(mktemp)"
-          for ciclo in $(seq 1 "${ciclos}"); do
-            python atualizador_ciclico.py --limite-total "$LIMITE_TOTAL" --orcamento-segundos 540 --pausa-segundos 2 --arquivo-resultado "$resultados"
-          done
-          python -m scripts.auditar_cobertura_noturna --max-atraso-dias 1
-          python -m scripts.corrigir_taxonomia_fiis --usar-contingencia
-          if grep -qx 'status=PARCIAL' "$resultados"; then
-            echo "status=parcial" >> "$GITHUB_OUTPUT"
-            echo "falhas=há lotes com cobertura parcial" >> "$GITHUB_OUTPUT"
-          else
-            echo "status=ok" >> "$GITHUB_OUTPUT"
+          if [[ ! "$CICLOS" =~ ^[0-9]+$ ]]; then
+            echo "::error::ciclos invalido: planejamento nao devolveu numero"
+            exit 1
+          fi
+          python -m scripts.executar_ciclos_noturna --ciclos "$CICLOS" --limite-total "$LIMITE_TOTAL" --github-output "$GITHUB_OUTPUT"
+      # Auditoria + taxonomia em step próprio, fora do step dos lotes:
+      # rodam mesmo com lote parcial/falho (always), desde que o
+      # planejamento tenha funcionado — se nem ele rodou (setup/deps/
+      # credencial), o job já está vermelho e repetir a falha aqui só
+      # faria ruído. Os dois comandos rodam sempre: cobertura incompleta
+      # (auditoria vermelha, esperado quando um lote falhou) não pode
+      # segurar a correção de taxonomia. Falha de qualquer um dos dois
+      # continua vermelha no job, mas EOD/ETFs abaixo têm always().
+      - name: Auditar cobertura e corrigir taxonomia dos FIIs
+        id: auditoria_taxonomia
+        if: always() && !cancelled() && steps.planejar.outcome == 'success'
+        shell: bash
+        run: |
+          auditoria=ok
+          taxonomia=ok
+          python -m scripts.auditar_cobertura_noturna --max-atraso-dias 1 || auditoria=falhou
+          python -m scripts.corrigir_taxonomia_fiis --usar-contingencia || taxonomia=falhou
+          echo "auditoria=$auditoria" >> "$GITHUB_OUTPUT"
+          echo "taxonomia=$taxonomia" >> "$GITHUB_OUTPUT"
+          if [[ "$auditoria" != "ok" || "$taxonomia" != "ok" ]]; then
+            echo "::error::auditoria=$auditoria taxonomia=$taxonomia (ambas foram tentadas; EOD e ETFs/BDRs seguem nos proximos steps)"
+            exit 1
           fi
       # O fechamento EOD roda em step próprio: quando não há pregão a
       # persistir (ex.: run atrasada para o fim de semana), ele não pode
       # invalidar o ciclo — que já gravou os tickers — nem bloquear
-      # ETFs/BDRs. A falha continua sendo avisada ao admin.
+      # ETFs/BDRs. A falha continua sendo avisada ao admin. O always()
+      # garante a tentativa mesmo com lote/auditoria falhos.
       - name: Persistir fechamento EOD
         id: persistir_eod
+        if: always() && !cancelled() && steps.planejar.outcome == 'success'
         continue-on-error: true
         run: python -m scripts.persistir_fechamento_eod
       - name: Notificar EOD não persistido
-        if: steps.persistir_eod.outcome == 'failure'
+        if: always() && !cancelled() && steps.persistir_eod.outcome == 'failure'
         continue-on-error: true
         env:
           FALHA_PARCIAL: 'true'
           ETAPA_FALHA: 'persistir_fechamento_eod: fechamento sem pregão confirmado ou snapshot não gravado'
         run: python -m scripts.notificar_falha_workflow
+      # ETFs e BDRs também não são reféns de lote/auditoria falhos, e a
+      # falha de um tipo não pula o outro; falha de qualquer um segue
+      # vermelha no job.
       - name: Atualizar ETFs e BDRs
+        if: always() && !cancelled() && steps.planejar.outcome == 'success'
+        shell: bash
         run: |
-          python -m scripts.coletar_etfs_bdrs --tipo ETF --limite 60 --sem-notificacoes
-          python -m scripts.coletar_etfs_bdrs --tipo BDR --limite 60 --sem-notificacoes
+          etfs=ok
+          bdrs=ok
+          python -m scripts.coletar_etfs_bdrs --tipo ETF --limite 60 --sem-notificacoes || etfs=falhou
+          python -m scripts.coletar_etfs_bdrs --tipo BDR --limite 60 --sem-notificacoes || bdrs=falhou
+          if [[ "$etfs" != "ok" || "$bdrs" != "ok" ]]; then
+            echo "::error::coleta ETFs=$etfs BDRs=$bdrs (ambas foram tentadas)"
+            exit 1
+          fi
       # Sem step de alertas aqui: o Radar de Movimentos é um sistema só
       # e vive no ranking diário do Radar de Movimentos (02:15), que agora cobre
       # as 4 classes (ações, FIIs, ETFs e BDRs). A coleta de ETFs/BDRs
       # acima continua alimentando o catálogo que resolve os nomes.
+      # Desenho do aviso, sem mascarar: lote PARCIAL ou FALHOU com os
+      # demais ciclos avançando = rodada PARCIAL (warning no log/resumo +
+      # Telegram de falha parcial, como já era para lote PARCIAL; a
+      # auditoria acima ainda pode deixar o job vermelho se a cobertura
+      # ficar incompleta). Nenhum lote avançando = falha integral no
+      # step final abaixo.
       - name: Notificar conclusão parcial
-        if: success() && steps.atualizacao.outputs.status == 'parcial'
+        if: always() && !cancelled() && steps.atualizacao.outputs.status == 'parcial'
         continue-on-error: true
         env:
           FALHA_PARCIAL: 'true'
@@ -141,6 +181,15 @@ jobs:
           else
             echo "| ⚠️ | nenhuma fonte registrada | FALHA | — | executor não foi acionado |" >> "$GITHUB_STEP_SUMMARY"
           fi
+      # Só aqui, depois de auditoria/taxonomia/EOD/ETFs terem rodado, a
+      # rodada sem nenhum lote avançando vira failure visível do job.
+      - name: Falhar se nenhum lote avançou
+        if: always() && !cancelled() && steps.atualizacao.outputs.status == 'falhou'
+        env:
+          FALHAS_LOTES: ${{ steps.atualizacao.outputs.falhas }}
+        run: |
+          echo "::error::nenhum lote da noturna avancou: $FALHAS_LOTES"
+          exit 1
       - name: Notificar falha integral
         if: failure() && !cancelled()
         continue-on-error: true
