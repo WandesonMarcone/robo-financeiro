@@ -223,5 +223,80 @@ class FundamentusIndisponivelTests(unittest.TestCase):
         self.assertIn("Fundamentus indisponível", digest["texto"])
 
 
+def _html_fundamentus_acoes(linhas):
+    """linhas: (ticker, cotacao) em texto BR; demais colunas fixas."""
+    corpo = "".join(
+        f"<tr><td>{ticker}</td><td>{cotacao}</td><td>6,0</td><td>1,00</td>"
+        "<td>8,0</td><td>15,0</td><td>10.000.000</td></tr>"
+        for ticker, cotacao in linhas)
+    return ("<table><tr><th>Papel</th><th>Cotação</th><th>P/L</th>"
+            "<th>P/VP</th><th>Div.Yield</th><th>ROE</th>"
+            f"<th>Liq.2meses</th></tr>{corpo}</table>")
+
+
+class CarimboColetaAcoesTests(unittest.TestCase):
+    """Regressão de 16/12/2026: RAIZ55 entrou na BD_Acoes mas não está
+    no Fundamentus; o carimbo AG só saía com fundamentus_ok, então a
+    auditoria da noturna a acusava ausente toda noite. AG é *última
+    coleta de mercado* (preço válido de qualquer fonte), como a coluna
+    R dos FIIs — e ausência de preço nunca carimba."""
+
+    def _rodar_lote(self, ticker, html, info_yahoo):
+        planilha = _Planilha([ticker], [])
+        resposta = type("Resposta", (), {"text": html})()
+        with (
+            patch("modules.scraper_acoes.get_request_with_retry",
+                  return_value=resposta),
+            patch("modules.scraper_acoes.obter_carteira_popular",
+                  return_value=[]),
+            patch("modules.scraper_acoes.yf.Ticker") as ticker_yf,
+            patch("modules.scraper_acoes.precisa_buscar_nome",
+                  return_value=False),
+            patch("modules.scraper_acoes.nome_empresa", return_value=None),
+            patch("services.oportunidades_auditaveis."
+                  "registrar_acoes_dataframe"),
+            patch("services.capital_yahoo.observar", return_value=None),
+        ):
+            ticker_yf.return_value.info = info_yahoo
+            atualizacoes, digest, _aba = rodar_garimpo_acoes(
+                planilha, AGORA, "08/12 19:15", FUSO,
+                tickers_lote=[ticker], sleep=lambda s: None,
+            )
+        celulas = {u["range"]: u["values"][0][0] for u in atualizacoes}
+        self.assertEqual(digest["falhas"], [])
+        return celulas
+
+    def test_preco_yahoo_sem_fundamentus_carimba_ag(self):
+        # Fundamentus responde, mas RAIZ55 não está na tabela dele;
+        # o preço vem do Yahoo e a coleta é sucesso: AG carimbado.
+        celulas = self._rodar_lote(
+            "RAIZ55",
+            _html_fundamentus_acoes([("PETR4", "38,50")]),
+            {"currentPrice": 3.21},
+        )
+        self.assertEqual(celulas["C2"], 3.21)
+        self.assertEqual(celulas["AG2"], "OK 08/12 19:15")
+
+    def test_sem_preco_nao_carimba_mesmo_com_fundamentus_ok(self):
+        # Ticker está no Fundamentus (fundamentus_ok) mas sem cotação
+        # válida e Yahoo também sem preço: nada de carimbo de sucesso.
+        celulas = self._rodar_lote(
+            "PETR4",
+            _html_fundamentus_acoes([("PETR4", "0,00")]),
+            {},
+        )
+        self.assertNotIn("C2", celulas)
+        self.assertNotIn("AG2", celulas)
+
+    def test_preco_fundamentus_sem_yahoo_carimba_ag(self):
+        celulas = self._rodar_lote(
+            "PETR4",
+            _html_fundamentus_acoes([("PETR4", "38,50")]),
+            {},
+        )
+        self.assertEqual(celulas["C2"], 38.50)
+        self.assertEqual(celulas["AG2"], "OK 08/12 19:15")
+
+
 if __name__ == "__main__":
     unittest.main()
