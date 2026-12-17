@@ -500,7 +500,14 @@ def rodar_garimpo_acoes(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, 
                 valores["AE"] = peg_ratio
             if eh_valido(valor_mercado):
                 valores["AF"] = valor_mercado
-            if fundamentus_ok:
+            # A coluna AG significa *última coleta de mercado*, não
+            # "última resposta do Fundamentus" (mesma regra da coluna R
+            # dos FIIs). Ação fora do Fundamentus (ex.: RAIZ55) com preço
+            # válido do Yahoo atualizava o preço mas nunca carimbava, e a
+            # auditoria da noturna a acusava ausente toda noite. Não
+            # carimbamos ausência: sem preço válido de nenhuma das duas
+            # fontes não há sucesso de coleta — mesmo com fundamentus_ok.
+            if eh_valido(preco):
                 valores["AG"] = f"OK {agora_sp}"
             # AH da novata é o nome do emissor da identidade FCA (acima);
             # o nome do Yahoo/cache só preenche quando não há identidade.
