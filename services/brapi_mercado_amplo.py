@@ -1,8 +1,12 @@
 """Amostra de fechamento de ações, FIIs, ETFs e BDRs via lista pública da brapi.
 
-O token gratuito é usado só para conferir uma cotação de FII por pregão.
-As listas de ações, units, FIIs, ETFs e BDRs são públicas; não há consulta
-por ticker. Todo ETF/BDR novo na lista entra no universo do Radar no dia.
+Nenhuma chamada autenticada: a cota mensal do token acabou em 2026-12-17
+(75 bloqueadas) e derrubou o Radar três vezes no dia. A data do pregão é
+conferida pela cotação pública da PETR4 (sentinela) e pelo ``requestedAt``
+obrigatório de cada lista pública; a MXRF11 precisa constar da lista de
+FIIs com preço/variação/volume válidos. As listas de ações, units, FIIs,
+ETFs e BDRs são públicas; não há consulta por ticker. Todo ETF/BDR novo
+na lista entra no universo do Radar no dia.
 """
 from __future__ import annotations
 
@@ -20,6 +24,9 @@ SUBTIPOS = {"stock": "ACAO", "unit": "ACAO", "fii": "FII", "etf": "ETF", "bdr": 
 # A Brapi oscila (429/5xx e timeouts curtos). Retentar erros transitórios
 # evita derrubar o importar inteiro por uma falha de segundos; erros
 # definitivos (4xx fora 429, resposta inválida) não são retentados.
+# Exceção: 429/403 em chamada AUTENTICADA é cota esgotada, não oscilação —
+# retentar só queima slot do contador e do provedor, então falha rápido
+# com erro nomeado. Chamada pública não consome cota e segue retentando.
 TENTATIVAS_BRAPI = 3
 ESPERAS_BRAPI_SEGUNDOS = (1, 3, 9)
 
@@ -32,9 +39,14 @@ def _decimal(valor):
         return None
 
 
-def _erro_brapi_tentavel(exc):
-    """Só erros transitórios da fonte são retentados: 429/5xx e rede/timeout."""
+def _erro_brapi_tentavel(exc, *, autenticada=False):
+    """Só erros transitórios da fonte são retentados: 429/5xx e rede/timeout.
+
+    Em chamada autenticada, 429/403 é cota esgotada: não retenta.
+    """
     if isinstance(exc, urllib.error.HTTPError):
+        if autenticada and exc.code in (403, 429):
+            return False
         return exc.code == 429 or exc.code >= 500
     return isinstance(exc, (urllib.error.URLError, TimeoutError))
 
@@ -65,7 +77,11 @@ def _json_get(url, *, token=None, abrir=urllib.request.urlopen, dormir=None,
                 raise ValueError("resposta brapi inválida")
             return dados
         except Exception as exc:
-            if not _erro_brapi_tentavel(exc) or tentativa == TENTATIVAS_BRAPI - 1:
+            if token and isinstance(exc, urllib.error.HTTPError) and exc.code in (403, 429):
+                raise RuntimeError(
+                    f"brapi cota autenticada esgotada (HTTP {exc.code}); "
+                    "sem retentativa para não queimar cota") from exc
+            if not _erro_brapi_tentavel(exc, autenticada=bool(token)) or tentativa == TENTATIVAS_BRAPI - 1:
                 raise
             ultimo_erro = exc
             dormir(ESPERAS_BRAPI_SEGUNDOS[tentativa])
@@ -86,25 +102,16 @@ def _conferir_pregao(ticker, referencia, *, token=None, abrir=urllib.request.url
     return cotacao
 
 
-def buscar_lote(referencia: date, *, token: str, abrir=urllib.request.urlopen,
-                  dormir=None, antes_chamada_autenticada=None):
-    """Até dez chamadas públicas e uma autenticada, sem consulta por ativo.
+def buscar_lote(referencia: date, *, abrir=urllib.request.urlopen, dormir=None):
+    """Seis chamadas públicas, nenhuma autenticada, sem consulta por ativo.
 
-    A chamada autenticada (MXRF11) só sai com contador: sem
-    ``antes_chamada_autenticada`` o lote falha antes de qualquer requisição,
-    para nenhuma chamada com token ficar fora da contagem. O contador é
-    chamado antes de cada tentativa autenticada, retentativas incluídas;
-    as chamadas públicas (PETR4 e listas) não passam por ele.
+    A PETR4 (cotação pública) é a sentinela da data do pregão e é cruzada
+    com a lista de ações; cada lista precisa trazer ``requestedAt`` da
+    referência em diante e a MXRF11 precisa constar da lista de FIIs.
+    Sem token, a cota autenticada zerada não derruba mais o Radar.
     """
-    if not token:
-        raise RuntimeError("BRAPI_TOKEN ausente para conferir a data dos FIIs")
-    if antes_chamada_autenticada is None:
-        raise RuntimeError("contador brapi ausente para a chamada autenticada")
     sentinelas = {
         "PETR4": _conferir_pregao("PETR4", referencia, abrir=abrir, dormir=dormir),
-        "MXRF11": _conferir_pregao("MXRF11", referencia, token=token, abrir=abrir,
-                                   dormir=dormir,
-                                   antes_chamada_autenticada=antes_chamada_autenticada),
     }
     ativos, cotacoes, vistos = set(), [], set()
     for subtipo, classe in SUBTIPOS.items():
@@ -118,10 +125,11 @@ def buscar_lote(referencia: date, *, token: str, abrir=urllib.request.urlopen,
                 raise ValueError(f"lista de {subtipo} sem cobertura verificável")
             total = int(dados["totalCount"])
             instante_lista = dados.get("requestedAt")
-            if instante_lista:
-                instante = datetime.fromisoformat(instante_lista.replace("Z", "+00:00"))
-                if instante.astimezone(ZoneInfo("America/Sao_Paulo")).date() < referencia:
-                    raise ValueError(f"lista de {subtipo} desatualizada")
+            if not instante_lista:
+                raise ValueError(f"lista de {subtipo} sem requestedAt: data não verificável")
+            instante = datetime.fromisoformat(instante_lista.replace("Z", "+00:00"))
+            if instante.astimezone(ZoneInfo("America/Sao_Paulo")).date() < referencia:
+                raise ValueError(f"lista de {subtipo} desatualizada")
             if total_esperado is None:
                 total_esperado = total
             if total != total_esperado or (dados.get("hasNextPage") and not itens):

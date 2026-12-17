@@ -471,20 +471,12 @@ def main():
                 # as cotações mas a completude falhou.
                 _completar_orfaos_importacao(referencia)
                 return
-            token = os.environ.get("BRAPI_TOKEN", "").strip()
-            if not token:
-                raise RuntimeError("BRAPI_TOKEN ausente")
-            # Janela conferida antes de qualquer chamada; a reserva em si
-            # acontece dentro do lote, antes de cada tentativa autenticada
-            # (retentativas incluídas) e nunca é devolvida: 429/5xx/rede
-            # podem já ter contado no provedor. Falha antes da chamada
-            # autenticada (ex.: PETR4 pública) não consome cota; falha
-            # depois (listas) mantém a chamada já contada.
+            # Sem chamada autenticada (cota mensal esgotada em 2026-12-17):
+            # o lote usa só a lista pública + sentinela PETR4. O contador
+            # reservar_consulta segue existindo para chamadas autenticadas
+            # fora do Radar, com os tetos 2/dia e 60/mês.
             validar_janela_consulta(hoje, referencia)
-            ativos, cotacoes = buscar_lote(
-                referencia, token=token,
-                antes_chamada_autenticada=lambda: reservar_consulta(
-                    sessao, hoje, referencia))
+            ativos, cotacoes = buscar_lote(referencia)
             minimos = {c: int(os.environ.get(f"MARKET_MIN_{c}") or n)
                        for c, n in (("ACAO", 300), ("FII", 250), ("ETF", 150), ("BDR", 500))}
             if any(n < 1 for n in minimos.values()):

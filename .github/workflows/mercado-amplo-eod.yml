@@ -31,7 +31,6 @@ jobs:
     env:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
       GITHUB_TOKEN: ${{ github.token }}
-      BRAPI_TOKEN: ${{ secrets.BRAPI_TOKEN }}
       MARKET_BRAPI_ENABLED: ${{ vars.MARKET_BRAPI_ENABLED }}
       MARKET_MIN_ACAO: ${{ vars.MARKET_MIN_ACAO }}
       MARKET_MIN_FII: ${{ vars.MARKET_MIN_FII }}
@@ -51,11 +50,11 @@ jobs:
           EVENTO: ${{ github.event_name }}
           MODO: ${{ inputs.modo }}
         run: |
-          if [[ -n "$BRAPI_TOKEN" && ( "$MARKET_BRAPI_ENABLED" == true || ( "$EVENTO" == workflow_dispatch && "$MODO" == importar ) ) ]]; then
+          if [[ "$MARKET_BRAPI_ENABLED" == true || ( "$EVENTO" == workflow_dispatch && "$MODO" == importar ) ]]; then
             echo 'pronta=true' >> "$GITHUB_OUTPUT"
           else
             echo 'pronta=false' >> "$GITHUB_OUTPUT"
-            echo '⚠️ Mercado amplo inativo ou BRAPI_TOKEN ausente.' >> "$GITHUB_STEP_SUMMARY"
+            echo '⚠️ Mercado amplo inativo (MARKET_BRAPI_ENABLED desligado).' >> "$GITHUB_STEP_SUMMARY"
           fi
       # Importar e ranking diário são steps separados: na run 47527976170
       # (05/12) os dois dividiam um step e o erro sumiu sem logs públicos.

@@ -5,7 +5,7 @@ import urllib.error
 from datetime import date
 from urllib.parse import parse_qs, urlparse
 
-from services.brapi_mercado_amplo import buscar_lote
+from services.brapi_mercado_amplo import _json_get, buscar_lote
 
 
 class Resposta(io.BytesIO):
@@ -45,21 +45,22 @@ class BrapiMercadoAmploTest(unittest.TestCase):
                                 for ticker, preco, mudanca in itens]}
         return Resposta(json.dumps(dados).encode())
 
-    def test_sete_chamadas_sem_consulta_por_ativo(self):
-        """Radar unificado: a lista traz as 4 classes (5 subtipos)."""
-        ativos, cotacoes = buscar_lote(self.pregao, token='token-teste', abrir=self.abrir, antes_chamada_autenticada=lambda: None)
+    def test_seis_chamadas_publicas_sem_consulta_por_ativo(self):
+        """Radar unificado: a lista traz as 4 classes (5 subtipos) e
+        nenhuma chamada é autenticada (cota zerada não derruba o Radar)."""
+        ativos, cotacoes = buscar_lote(self.pregao, abrir=self.abrir)
         self.assertEqual(ativos, {('ACAO', 'PETR4'), ('ACAO', 'SANB11'), ('FII', 'MXRF11'),
                                   ('ETF', 'IVVB11'), ('BDR', 'AAPL34')})
         self.assertEqual(len(cotacoes), 5)
         self.assertNotIn(('ACAO', 'PETR4F'), ativos)
-        self.assertEqual(len(self.chamadas), 7)
-        self.assertEqual(sum('Authorization' in req.headers for req in self.chamadas), 1)
+        self.assertEqual(len(self.chamadas), 6)
+        self.assertEqual(sum('Authorization' in req.headers for req in self.chamadas), 0)
         self.assertEqual(cotacoes[0]['volume'], 300000)
 
     def test_lista_traz_descritivos_para_a_primeira_captura(self):
         """Escrever uma vez: a lista já traz nome/setor/categoria/valor
         de mercado; o importar grava isso no catálogo só para ativo novo."""
-        _ativos, cotacoes = buscar_lote(self.pregao, token='<redacted>', abrir=self.abrir, antes_chamada_autenticada=lambda: None)
+        _ativos, cotacoes = buscar_lote(self.pregao, abrir=self.abrir)
         por_ticker = {c['ticker']: c for c in cotacoes}
         bdr = por_ticker['AAPL34']
         self.assertEqual(bdr['nome'], 'Apple Inc.')
@@ -75,14 +76,20 @@ class BrapiMercadoAmploTest(unittest.TestCase):
 
     def test_pregao_antigo_bloqueia_envio(self):
         with self.assertRaisesRegex(ValueError, 'não é'):
-            buscar_lote(date(2026, 12, 5), token='token-teste', abrir=self.abrir, antes_chamada_autenticada=lambda: None)
+            buscar_lote(date(2026, 12, 5), abrir=self.abrir)
         self.assertEqual(len(self.chamadas), 1)
 
-    def test_sem_token_nao_faz_requisicao(self):
-        with self.assertRaisesRegex(RuntimeError, 'BRAPI_TOKEN'):
-            buscar_lote(self.pregao, token='', abrir=self.abrir,
-                        antes_chamada_autenticada=lambda: None)
-        self.assertFalse(self.chamadas)
+    def test_lista_sem_requested_at_recusa(self):
+        base = self.abrir
+
+        def abrir(requisicao, timeout):
+            resposta = base(requisicao, timeout)
+            dados = json.loads(resposta.getvalue())
+            dados.pop('requestedAt', None)
+            return Resposta(json.dumps(dados).encode())
+
+        with self.assertRaisesRegex(ValueError, 'requestedAt'):
+            buscar_lote(self.pregao, abrir=abrir)
 
 
 class BrapiRetryTest(unittest.TestCase):
@@ -111,104 +118,79 @@ class BrapiRetryTest(unittest.TestCase):
 
     def test_http_500_na_primeira_chamada_e_retentado(self):
         ativos, cotacoes = buscar_lote(
-            self.pregao, token='token-teste',
-            abrir=self.abrir_com_falhas(1), dormir=self.esperas.append,
-            antes_chamada_autenticada=lambda: None)
+            self.pregao, abrir=self.abrir_com_falhas(1),
+            dormir=self.esperas.append)
         self.assertEqual(ativos, {('ACAO', 'PETR4'), ('ACAO', 'SANB11'), ('FII', 'MXRF11'),
                                   ('ETF', 'IVVB11'), ('BDR', 'AAPL34')})
         self.assertEqual(len(cotacoes), 5)
-        self.assertEqual(self.tentativas, 8)  # 7 chamadas + 1 retentativa
+        self.assertEqual(self.tentativas, 7)  # 6 chamadas + 1 retentativa
         self.assertEqual(self.esperas, [1])
 
     def test_http_404_nao_e_retentado(self):
         with self.assertRaises(urllib.error.HTTPError):
-            buscar_lote(self.pregao, token='token-teste',
-                        abrir=self.abrir_com_falhas(99, codigo=404),
-                        dormir=self.esperas.append,
-                        antes_chamada_autenticada=lambda: None)
+            buscar_lote(self.pregao, abrir=self.abrir_com_falhas(99, codigo=404),
+                        dormir=self.esperas.append)
         self.assertEqual(self.tentativas, 1)
         self.assertEqual(self.esperas, [])
 
     def test_http_500_persistente_para_apos_tres_tentativas(self):
         with self.assertRaises(urllib.error.HTTPError):
-            buscar_lote(self.pregao, token='token-teste',
-                        abrir=self.abrir_com_falhas(99), dormir=self.esperas.append,
-                        antes_chamada_autenticada=lambda: None)
+            buscar_lote(self.pregao, abrir=self.abrir_com_falhas(99),
+                        dormir=self.esperas.append)
         self.assertEqual(self.tentativas, 3)
         self.assertEqual(self.esperas, [1, 3])
 
 
-class BrapiContagemAutenticadaTest(unittest.TestCase):
-    """O contador registra cada chamada autenticada, não o lote: a
-    retentativa após 429 conta de novo antes de sair, e o teto barra a
-    tentativa seguinte sem ela chegar ao provedor."""
+class BrapiCotaAutenticadaTest(unittest.TestCase):
+    """429/403 em chamada autenticada é cota esgotada: falha rápido, sem
+    retentativa queimando slot. O Radar nem chama autenticado mais; isto
+    protege os usos fora dele (ex.: nomes_internacionais)."""
 
-    def setUp(self):
-        self.pregao = date(2026, 12, 4)
-        self.base = BrapiMercadoAmploTest()
-        self.base.setUp()
-        self.contadas = 0
-        self.autenticadas = 0
-
-    def contador(self):
-        self.contadas += 1
-
-    def abrir_falhando_autenticada(self, falhas, codigo=429):
-        estado = {"restam": falhas}
+    def abrir_com_erro(self, codigo):
+        self.tentativas = 0
 
         def abrir(requisicao, timeout):
-            if "Authorization" in requisicao.headers:
-                self.autenticadas += 1
-                if estado["restam"] > 0:
-                    estado["restam"] -= 1
-                    raise urllib.error.HTTPError(
-                        requisicao.full_url, codigo, "limite", None, None)
-            return self.base.abrir(requisicao, timeout)
+            self.tentativas += 1
+            raise urllib.error.HTTPError(
+                requisicao.full_url, codigo, "limite", None, None)
 
         return abrir
 
-    def test_sucesso_conta_so_a_autenticada(self):
-        buscar_lote(self.pregao, token="token-teste", abrir=self.base.abrir,
-                    antes_chamada_autenticada=self.contador)
-        # 7 chamadas no lote, só 1 autenticada (MXRF11) passa no contador.
-        self.assertEqual(len(self.base.chamadas), 7)
-        self.assertEqual(self.contadas, 1)
+    def test_429_autenticado_nao_retenta(self):
+        with self.assertRaisesRegex(RuntimeError, "cota autenticada esgotada"):
+            _json_get("https://brapi.dev/api/quote/MXRF11", token="token-teste",
+                      abrir=self.abrir_com_erro(429), dormir=lambda _s: None)
+        self.assertEqual(self.tentativas, 1)
 
-    def test_retentativa_apos_429_conta_cada_tentativa(self):
-        buscar_lote(self.pregao, token="token-teste",
-                    abrir=self.abrir_falhando_autenticada(1),
-                    dormir=lambda _s: None,
-                    antes_chamada_autenticada=self.contador)
-        self.assertEqual(self.autenticadas, 2)
-        self.assertEqual(self.contadas, 2)
+    def test_403_autenticado_nao_retenta(self):
+        with self.assertRaisesRegex(RuntimeError, "cota autenticada esgotada"):
+            _json_get("https://brapi.dev/api/quote/MXRF11", token="token-teste",
+                      abrir=self.abrir_com_erro(403), dormir=lambda _s: None)
+        self.assertEqual(self.tentativas, 1)
 
-    def test_teto_barra_antes_de_chamar_o_provedor(self):
-        def contador_com_teto():
-            self.contadas += 1
-            if self.contadas > 2:
-                raise RuntimeError("teto de duas chamadas autenticadas")
+    def test_429_publico_segue_retentando(self):
+        base = BrapiMercadoAmploTest()
+        base.setUp()
+        estado = {"restam": 1}
 
-        with self.assertRaisesRegex(RuntimeError, "teto de duas"):
-            buscar_lote(self.pregao, token="token-teste",
-                        abrir=self.abrir_falhando_autenticada(99),
-                        dormir=lambda _s: None,
-                        antes_chamada_autenticada=contador_com_teto)
-        # A terceira tentativa foi barrada no contador: só 2 chegaram.
-        self.assertEqual(self.autenticadas, 2)
-        self.assertEqual(self.contadas, 3)
+        def abrir(requisicao, timeout):
+            if estado["restam"] > 0:
+                estado["restam"] -= 1
+                raise urllib.error.HTTPError(
+                    requisicao.full_url, 429, "oscilação", None, None)
+            return base.abrir(requisicao, timeout)
 
-    def test_sem_contador_nao_faz_requisicao(self):
-        with self.assertRaisesRegex(RuntimeError, "contador brapi ausente"):
-            buscar_lote(self.pregao, token="token-teste", abrir=self.base.abrir)
-        self.assertFalse(self.base.chamadas)
+        ativos, _cotacoes = buscar_lote(date(2026, 12, 4), abrir=abrir,
+                                        dormir=lambda _s: None)
+        self.assertIn(("FII", "MXRF11"), ativos)
 
-    def test_falha_publica_antes_da_autenticada_nao_conta(self):
-        # PETR4 (pública) com pregão antigo falha antes da MXRF11: nada contado.
-        with self.assertRaisesRegex(ValueError, "não é"):
-            buscar_lote(date(2026, 12, 5), token="token-teste",
-                        abrir=self.base.abrir,
-                        antes_chamada_autenticada=self.contador)
-        self.assertEqual(self.contadas, 0)
+    def test_contador_chamado_antes_e_sem_reembolso(self):
+        contadas = []
+        with self.assertRaisesRegex(RuntimeError, "cota autenticada esgotada"):
+            _json_get("https://brapi.dev/api/quote/MXRF11", token="token-teste",
+                      abrir=self.abrir_com_erro(429), dormir=lambda _s: None,
+                      antes_chamada_autenticada=lambda: contadas.append(1))
+        self.assertEqual(len(contadas), 1)
 
 
 class BrapiDescritivosTest(unittest.TestCase):
@@ -252,7 +234,7 @@ class BrapiDescritivosTest(unittest.TestCase):
         return Resposta(json.dumps(dados).encode())
 
     def test_buscar_lote_carrega_descritivos_da_lista(self):
-        _, cotacoes = buscar_lote(self.pregao, token='token-teste', abrir=self.abrir, antes_chamada_autenticada=lambda: None)
+        _, cotacoes = buscar_lote(self.pregao, abrir=self.abrir)
         por_ticker = {c['ticker']: c for c in cotacoes}
         self.assertEqual(por_ticker['PETR4']['nome'], 'Petroleo Brasileiro SA')
         self.assertEqual(por_ticker['PETR4']['setor'], 'Energia')
