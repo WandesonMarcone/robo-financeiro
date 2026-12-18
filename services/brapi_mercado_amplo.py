@@ -2,8 +2,9 @@
 
 Nenhuma chamada autenticada: a cota mensal do token acabou em 2026-12-17
 (75 bloqueadas) e derrubou o Radar três vezes no dia. A data do pregão é
-conferida pela cotação pública da PETR4 (sentinela) e pelo ``requestedAt``
-obrigatório de cada lista pública; a MXRF11 precisa constar da lista de
+conferida pela cotação pública da PETR4 (sentinela: ``regularMarketTime``
+do pregão, cruzada com preço/variação da lista de ações); a MXRF11 precisa
+constar da lista de
 FIIs com preço/variação/volume válidos. As listas de ações, units, FIIs,
 ETFs e BDRs são públicas; não há consulta por ticker. Todo ETF/BDR novo
 na lista entra no universo do Radar no dia.
@@ -106,9 +107,19 @@ def buscar_lote(referencia: date, *, abrir=urllib.request.urlopen, dormir=None):
     """Seis chamadas públicas, nenhuma autenticada, sem consulta por ativo.
 
     A PETR4 (cotação pública) é a sentinela da data do pregão e é cruzada
-    com a lista de ações; cada lista precisa trazer ``requestedAt`` da
-    referência em diante e a MXRF11 precisa constar da lista de FIIs.
+    com a lista de ações; a MXRF11 precisa constar da lista de FIIs.
     Sem token, a cota autenticada zerada não derruba mais o Radar.
+
+    A lista pública (``/quote/list``) NÃO traz ``requestedAt`` — conferido
+    ao vivo em 2026-12-18 nas 5 classes; só ``/quote/{ticker}`` traz. A
+    PR #226 exigia o campo na lista e o importar de 18/12 02:00 recusou
+    o pregão de 17/12 (``lista de stock sem requestedAt``), derrubando
+    também o diário das 02:15. Se um dia a lista passar a trazer
+    ``requestedAt``, ele é validado; ausente, a âncora da data é a
+    sentinela PETR4 (``regularMarketTime`` + cruzamento com a lista).
+    Limite conhecido: as listas de unit/fii/etf/bdr não têm carimbo
+    público próprio (cotação por ticker dessas classes é autenticada),
+    então um atraso isolado de uma delas não é detectável aqui.
     """
     sentinelas = {
         "PETR4": _conferir_pregao("PETR4", referencia, abrir=abrir, dormir=dormir),
@@ -124,12 +135,13 @@ def buscar_lote(referencia: date, *, abrir=urllib.request.urlopen, dormir=None):
             if not isinstance(itens, list) or dados.get("totalCount") is None:
                 raise ValueError(f"lista de {subtipo} sem cobertura verificável")
             total = int(dados["totalCount"])
+            # requestedAt não existe na lista pública hoje (ver docstring);
+            # quando vier, precisa ser da referência em diante.
             instante_lista = dados.get("requestedAt")
-            if not instante_lista:
-                raise ValueError(f"lista de {subtipo} sem requestedAt: data não verificável")
-            instante = datetime.fromisoformat(instante_lista.replace("Z", "+00:00"))
-            if instante.astimezone(ZoneInfo("America/Sao_Paulo")).date() < referencia:
-                raise ValueError(f"lista de {subtipo} desatualizada")
+            if instante_lista:
+                instante = datetime.fromisoformat(instante_lista.replace("Z", "+00:00"))
+                if instante.astimezone(ZoneInfo("America/Sao_Paulo")).date() < referencia:
+                    raise ValueError(f"lista de {subtipo} desatualizada")
             if total_esperado is None:
                 total_esperado = total
             if total != total_esperado or (dados.get("hasNextPage") and not itens):
