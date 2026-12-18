@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import text
 
 from services.configuracoes_alertas import obter_configuracao_alertas
+from services.cotahist_b3 import ler_cotahist
 from services.entrega_movimentos import entregar_movimentos_amplos, registrar_eventos
 from services.brapi_mercado_amplo import buscar_lote
 from services.mercado_amplo import calcular_ranking, verificar_cobertura
@@ -32,13 +33,15 @@ from services.limites_qualidade_mercado import (
 # continua com o mercado inteiro e ação/FII não passam por ele.
 
 
-def importar(sessao, ativos, cotacoes, referencia, fonte, minimos):
-    anterior = sessao.execute(text("""
+def _universo_anterior(sessao, referencia):
+    return sessao.execute(text("""
         SELECT classe,ticker FROM mercado_universo_eod WHERE classe IN ('ACAO','FII','ETF','BDR') AND data_referencia=(
             SELECT MAX(data_referencia) FROM mercado_cargas_eod WHERE data_referencia<:dia)
     """), {"dia": referencia}).all()
-    contagens = verificar_cobertura(ativos, set(anterior), minimos)
-    # Uma carga validada substitui apenas o próprio dia, em uma transação.
+
+
+def _gravar_carga(sessao, ativos, cotacoes, referencia, fonte, contagens):
+    """Substitui apenas o próprio dia, em uma transação."""
     try:
         sessao.execute(text("DELETE FROM mercado_cotacoes_eod WHERE data_referencia=:dia"), {"dia": referencia})
         sessao.execute(text("DELETE FROM mercado_universo_eod WHERE data_referencia=:dia"), {"dia": referencia})
@@ -60,6 +63,14 @@ def importar(sessao, ativos, cotacoes, referencia, fonte, minimos):
     except Exception:
         sessao.rollback()
         raise
+    return {"data": referencia.isoformat(), "fonte": fonte,
+            "instrumentos": contagens, "cotacoes": len(cotacoes)}
+
+
+def importar(sessao, ativos, cotacoes, referencia, fonte, minimos):
+    contagens = verificar_cobertura(
+        ativos, set(_universo_anterior(sessao, referencia)), minimos)
+    resultado = _gravar_carga(sessao, ativos, cotacoes, referencia, fonte, contagens)
     # Descritivos de ativos novos vão para os catálogos em transações
     # próprias, uma por catálogo: se um catálogo falhar (ex.: migration
     # 0034 ou 0035 ainda não aplicada), o fechamento já validado não
@@ -75,6 +86,72 @@ def importar(sessao, ativos, cotacoes, referencia, fonte, minimos):
               f"descritivos ficam para a próxima captura.")
     return {"data": referencia.isoformat(), "instrumentos": contagens,
             "cotacoes": len(cotacoes)}
+
+
+FONTE_COTAHIST = "COTAHIST"
+
+
+def _cadastro_universo(sessao, referencia):
+    """Ticker -> classe da carga anterior: o cadastro que classifica o COTAHIST."""
+    return {ticker: classe
+            for classe, ticker in _universo_anterior(sessao, referencia)}
+
+
+def _precos_anteriores(sessao, referencia):
+    """Fechamento da carga anterior por (classe, ticker), para a variação."""
+    linhas = sessao.execute(text("""
+        SELECT classe,ticker,fechamento FROM mercado_cotacoes_eod
+        WHERE data_referencia=(
+            SELECT MAX(data_referencia) FROM mercado_cargas_eod
+            WHERE data_referencia<:dia)
+    """), {"dia": referencia}).all()
+    return {(classe, ticker): Decimal(str(preco))
+            for classe, ticker, preco in linhas}
+
+
+def preparar_cotahist(sessao, conteudo, referencia):
+    """Parse + variação do dia contra a carga anterior, sem gravar nada.
+
+    O COTAHIST não traz variação: ela é calculada do fechamento
+    anterior gravado (mesma escala por unidade). Papel sem fechamento
+    anterior entra com variação 0 — o ranking não inventa movimento
+    para quem não tem base de comparação.
+    """
+    ativos, cotacoes, ignorados = ler_cotahist(
+        conteudo, referencia, _cadastro_universo(sessao, referencia))
+    anteriores = _precos_anteriores(sessao, referencia)
+    for item in cotacoes:
+        anterior = anteriores.get((item["classe"], item["ticker"]))
+        item["variacao_dia"] = (
+            (item["preco"] / anterior - 1) * 100
+            if anterior and anterior > 0 else Decimal("0"))
+        item["fonte"] = FONTE_COTAHIST
+    return ativos, cotacoes, ignorados
+
+
+def importar_cotahist(sessao, conteudo, referencia, minimos, *, substituir=False):
+    """Importa o COTAHIST como carga EOD rotulada, sem pisar outra fonte.
+
+    Idempotente na mesma fonte: reimportar o mesmo pregão substitui só
+    a carga COTAHIST dele. Carga existente de outra fonte (ex.:
+    BRAPI_LIST) nunca é sobrescrita sem ``substituir=True`` explícito.
+    Descritivos NÃO são registrados: o nome resumido de 12 letras do
+    COTAHIST não pode virar o nome write-once do catálogo.
+    """
+    existente = sessao.execute(text(
+        "SELECT fonte FROM mercado_cargas_eod WHERE data_referencia=:dia"),
+        {"dia": referencia}).scalar()
+    if existente and existente != FONTE_COTAHIST and not substituir:
+        raise RuntimeError(
+            f"já existe carga de {referencia} da fonte {existente}; "
+            "COTAHIST não sobrescreve sem --substituir explícito")
+    ativos, cotacoes, ignorados = preparar_cotahist(sessao, conteudo, referencia)
+    contagens = verificar_cobertura(
+        ativos, set(_universo_anterior(sessao, referencia)), minimos)
+    resultado = _gravar_carga(
+        sessao, ativos, cotacoes, referencia, FONTE_COTAHIST, contagens)
+    resultado["ignorados"] = ignorados
+    return resultado
 
 
 def validar_janela_consulta(hoje, referencia):
@@ -195,7 +272,7 @@ def referencia_importar(hoje, data_explicita=None, buscar_indices=None, agora=No
 def carregar_cotacoes(sessao, referencia):
     linhas = sessao.execute(text("""
         SELECT classe,ticker,data_referencia AS data,fechamento AS preco,
-               variacao_dia,volume_financeiro_estimado AS volume
+               variacao_dia,volume_financeiro_estimado AS volume,fonte
         FROM mercado_cotacoes_eod
         WHERE classe IN ('ACAO','FII','ETF','BDR') AND data_referencia BETWEEN :inicio AND :fim
     """), {"inicio": referencia - timedelta(days=12), "fim": referencia}).mappings().all()
@@ -445,10 +522,49 @@ def destino_administrativo():
     return os.environ.get("TELEGRAM_ADMIN_ID", "").strip() or TELEGRAM_ADMIN_ID
 
 
+def _minimos():
+    minimos = {c: int(os.environ.get(f"MARKET_MIN_{c}") or n)
+               for c, n in (("ACAO", 300), ("FII", 250), ("ETF", 150), ("BDR", 500))}
+    if any(n < 1 for n in minimos.values()):
+        raise RuntimeError("mínimos por classe precisam ser configurados")
+    return minimos
+
+
+def simular_ranking_cotahist(sessao, conteudo, referencia, minimos=None):
+    """Dry-run da recuperação: parse + ranking diário, sem gravar/enviar."""
+    ativos, cotacoes, ignorados = preparar_cotahist(sessao, conteudo, referencia)
+    contagens = verificar_cobertura(
+        ativos, set(_universo_anterior(sessao, referencia)),
+        minimos or _minimos())
+    _, historico = carregar_cotacoes(sessao, referencia)
+    config = obter_configuracao_alertas(sessao)
+    eventos = calcular_ranking(
+        cotacoes, historico, config, "diario", referencia,
+        volume_minimo=Decimal(str(config["global"]["min_volume"])),
+        negocios_minimos=0,  # mesmo critério do ranking gravado hoje
+        preco_minimo=Decimal(str(config["global"]["min_price"])),
+        top_n=None)
+    return {"data": referencia.isoformat(), "fonte": FONTE_COTAHIST,
+            "instrumentos": contagens, "cotacoes": len(cotacoes),
+            "ignorados": ignorados, "eventos": len(eventos),
+            "ranking": [{"classe": e["classe"], "ticker": e["ticker"],
+                         "variacao": str(e["variacao"]),
+                         "preco_anterior": str(e["preco_anterior"]),
+                         "preco_atual": str(e["preco_atual"])}
+                        for e in eventos]}
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--modo", choices=("importar", "diario", "semanal"), required=True)
+    parser.add_argument("--modo",
+                        choices=("importar", "importar-cotahist", "diario", "semanal"),
+                        required=True)
     parser.add_argument("--data", type=date.fromisoformat)
+    parser.add_argument("--arquivo", help="COTAHIST .ZIP ou .TXT baixado manualmente")
+    parser.add_argument("--substituir", action="store_true",
+                        help="COTAHIST pode substituir carga de outra fonte do dia")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="COTAHIST: só simula importação e ranking, sem gravar/enviar")
     args = parser.parse_args()
     hoje = datetime.now(ZoneInfo("America/Sao_Paulo")).date()
     if args.modo == "importar":
@@ -477,17 +593,32 @@ def main():
             # fora do Radar, com os tetos 2/dia e 60/mês.
             validar_janela_consulta(hoje, referencia)
             ativos, cotacoes = buscar_lote(referencia)
-            minimos = {c: int(os.environ.get(f"MARKET_MIN_{c}") or n)
-                       for c, n in (("ACAO", 300), ("FII", 250), ("ETF", 150), ("BDR", 500))}
-            if any(n < 1 for n in minimos.values()):
-                raise RuntimeError("mínimos por classe precisam ser configurados")
-            print(importar(sessao, ativos, cotacoes, referencia, "BRAPI_LIST", minimos))
+            print(importar(sessao, ativos, cotacoes, referencia, "BRAPI_LIST", _minimos()))
             _completar_orfaos_importacao(referencia)
+        elif args.modo == "importar-cotahist":
+            # Recuperação manual (PR 1): arquivo baixado uma vez pelo
+            # operador, sem download automatizado e sem janela recente —
+            # recuperar pregão antigo é exatamente o caso de uso. A data
+            # dentro do arquivo é conferida no parser.
+            if not args.data or not args.arquivo:
+                raise RuntimeError("importar-cotahist exige --data e --arquivo")
+            with open(args.arquivo, "rb") as arquivo:
+                conteudo = arquivo.read()
+            if args.dry_run:
+                print(simular_ranking_cotahist(sessao, conteudo, referencia))
+            else:
+                print(importar_cotahist(sessao, conteudo, referencia, _minimos(),
+                                        substituir=args.substituir))
+                _completar_orfaos_importacao(referencia)
         else:
             if not args.data:
                 referencia = sessao.execute(text("SELECT MAX(data_referencia) FROM mercado_cargas_eod")).scalar()
-            if not referencia or (hoje - referencia).days > (2 if args.modo == "semanal" else 1):
-                raise RuntimeError("fechamento indisponível ou desatualizado")
+                if not referencia or (hoje - referencia).days > (2 if args.modo == "semanal" else 1):
+                    raise RuntimeError("fechamento indisponível ou desatualizado")
+            # --data explícita é reprocesso/recuperação intencional do
+            # operador (ex.: Radar de 16/12 recuperado via COTAHIST):
+            # a trava de frescor só vale para a rodada automática. A
+            # entrega continua deduplicada pelo ledger de entregas.
             from services.entrega_movimentos import enviar_telegram
             print(executar_ranking(sessao, args.modo, referencia, enviar=enviar_telegram,
                                   destino=destino_administrativo()))
