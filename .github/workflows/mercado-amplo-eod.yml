@@ -8,12 +8,22 @@ on:
     inputs:
       modo:
         type: choice
-        options: [importar, diario, semanal]
+        options: [importar, importar-cotahist, diario, semanal]
         required: true
         default: importar
       data:
-        description: Data do pregão YYYY-MM-DD (opcional)
+        description: Data do pregão YYYY-MM-DD (opcional; obrigatória no COTAHIST)
         required: false
+      cotahist_dry_run:
+        description: COTAHIST só simula, sem gravar (desmarque para importar de verdade)
+        type: boolean
+        required: false
+        default: true
+      cotahist_substituir:
+        description: COTAHIST pode substituir carga de outra fonte do dia
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -50,7 +60,7 @@ jobs:
           EVENTO: ${{ github.event_name }}
           MODO: ${{ inputs.modo }}
         run: |
-          if [[ "$MARKET_BRAPI_ENABLED" == true || ( "$EVENTO" == workflow_dispatch && "$MODO" == importar ) ]]; then
+          if [[ "$MARKET_BRAPI_ENABLED" == true || ( "$EVENTO" == workflow_dispatch && ( "$MODO" == importar || "$MODO" == importar-cotahist ) ) ]]; then
             echo 'pronta=true' >> "$GITHUB_OUTPUT"
           else
             echo 'pronta=false' >> "$GITHUB_OUTPUT"
@@ -73,6 +83,30 @@ jobs:
           else
             python -m scripts.mercado_amplo_eod --modo importar
           fi
+      # Recuperação manual via COTAHIST oficial da B3 (PR 1): só por
+      # workflow_dispatch, dry-run por padrão, um download pontual do
+      # pregão perdido. Não é coleta automatizada recorrente — isso é
+      # a PR 2, decisão separada pelos termos da B3.
+      - name: Importar COTAHIST (recuperação manual)
+        id: importar_cotahist
+        if: steps.fonte.outputs.pronta == 'true' && github.event_name == 'workflow_dispatch' && inputs.modo == 'importar-cotahist'
+        env:
+          DATA_PREGAO: ${{ inputs.data }}
+          DRY_RUN: ${{ inputs.cotahist_dry_run }}
+          SUBSTITUIR: ${{ inputs.cotahist_substituir }}
+        run: |
+          if [[ ! "$DATA_PREGAO" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+            echo "::error::data invalida: use o formato YYYY-MM-DD"
+            exit 1
+          fi
+          ARQUIVO="COTAHIST_D${DATA_PREGAO:8:2}${DATA_PREGAO:5:2}${DATA_PREGAO:0:4}.ZIP"
+          curl -fsSL -A "Mozilla/5.0" -o "$ARQUIVO" \
+            "https://bvmf.bmfbovespa.com.br/InstDados/SerHist/$ARQUIVO"
+          EXTRA=()
+          [[ "$DRY_RUN" == "true" ]] && EXTRA+=(--dry-run)
+          [[ "$SUBSTITUIR" == "true" ]] && EXTRA+=(--substituir)
+          python -m scripts.mercado_amplo_eod --modo importar-cotahist \
+            --data "$DATA_PREGAO" --arquivo "$ARQUIVO" "${EXTRA[@]}"
       - name: Gerar ranking diário
         id: diario
         if: steps.fonte.outputs.pronta == 'true' && github.event.schedule == '0 5 * * 2-6'
@@ -84,7 +118,18 @@ jobs:
       - name: Reprocessar ranking diário
         id: reprocessar_diario
         if: steps.fonte.outputs.pronta == 'true' && github.event_name == 'workflow_dispatch' && inputs.modo == 'diario'
-        run: python -m scripts.mercado_amplo_eod --modo diario
+        env:
+          DATA_PREGAO: ${{ inputs.data }}
+        run: |
+          if [[ -n "$DATA_PREGAO" && ! "$DATA_PREGAO" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+            echo "::error::data invalida: use o formato YYYY-MM-DD"
+            exit 1
+          fi
+          if [[ -n "$DATA_PREGAO" ]]; then
+            python -m scripts.mercado_amplo_eod --modo diario --data "$DATA_PREGAO"
+          else
+            python -m scripts.mercado_amplo_eod --modo diario
+          fi
       - name: Registrar motivo da falha
         if: failure()
         run: |
