@@ -24,6 +24,7 @@ from modules.relatorio_mercado import (
     tickers_do_digest,
 )
 from config import MAPA_SETORES_B3
+from modules.resiliencia_planilha import executar_com_retentativa
 from pipeline_dados.identidade_visual import raiz_ticker
 from pipeline_dados.taxonomia_catalogo import classificar_textos_b3
 
@@ -129,7 +130,14 @@ def rodar_garimpo_acoes(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, 
     do backfill, para não escrever nada além das linhas que faltam.
     """
     print("📈 [1/5] Iniciando auditoria completa de Ações...")
-    aba_base = planilha.worksheet("BD_Acoes")
+    # Leitura crítica da noturna com retentativa: na rodada de
+    # 17/12/2026 22:29 o ciclo 2/8 caiu inteiro num
+    # ConnectionError/RemoteDisconnected do gspread sem nova tentativa.
+    aba_base = executar_com_retentativa(
+        lambda: planilha.worksheet("BD_Acoes"),
+        "Abertura da aba BD_Acoes",
+        sleep=sleep, prazo_monotonic=prazo_monotonic, clock=clock,
+    )
 
     # Falha rápida: com o prazo já estourado, não vale gastar minutos com o
     # Fundamentus e a auditoria no Neon antes de desistir — esse tempo
@@ -171,7 +179,11 @@ def rodar_garimpo_acoes(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, 
         fundamentus_indisponivel = True
         df = pd.DataFrame()
 
-    dados_planilha = aba_base.get_all_values()
+    dados_planilha = executar_com_retentativa(
+        aba_base.get_all_values,
+        "Leitura da aba BD_Acoes",
+        sleep=sleep, prazo_monotonic=prazo_monotonic, clock=clock,
+    )
     # Linha duplicada no original removida (dados_planilha = aba_base.get_all_values())
     todas_originais, mapa_atualizacao, precos_antigos = [], {}, {}
     indicadores_antigos = {}

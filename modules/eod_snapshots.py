@@ -6,11 +6,13 @@ Neon e opcional, isolada e desligada por padrao (``EOD_SNAPSHOTS``).
 
 import logging
 import os
+import time
 from datetime import date, datetime, timedelta
 
 import pytz
 
 import config
+from modules.resiliencia_planilha import executar_com_retentativa
 from modules.utils import converter_numero, eh_valido
 
 logger = logging.getLogger("robo.eod")
@@ -206,9 +208,14 @@ def montar_payloads_fiis(linhas, agora_dt=None):
     return payloads
 
 
-def _ler_aba(planilha, nome):
-    aba = planilha.worksheet(nome)
-    return aba.get_all_values()
+def _ler_aba(planilha, nome, sleep=time.sleep):
+    aba = executar_com_retentativa(
+        lambda: planilha.worksheet(nome),
+        f"Abertura da aba {nome}", sleep=sleep,
+    )
+    return executar_com_retentativa(
+        aba.get_all_values, f"Leitura da aba {nome}", sleep=sleep,
+    )
 
 
 def _completar_orfaos(sessao, payloads_acoes, payloads_fiis, data_ref,

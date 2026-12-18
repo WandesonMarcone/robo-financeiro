@@ -12,8 +12,21 @@ def _temporario(erro):
     return isinstance(erro, OSError) or _status_http(erro) in {429, 500, 502, 503, 504}
 
 
-def executar_com_retentativa(operacao, descricao, sleep=time.sleep, tentativas=4):
-    """Repete leituras/gravações do Sheets somente em erros transitórios."""
+def executar_com_retentativa(operacao, descricao, sleep=time.sleep, tentativas=4,
+                             prazo_monotonic=None, clock=time.monotonic):
+    """Repete leituras/gravações do Sheets somente em erros transitórios.
+
+    Transitório = erro de transporte (``OSError``; inclui
+    ``requests.ConnectionError``/``RemoteDisconnected`` do gspread) ou
+    HTTP 429/5xx, com backoff curto de 2s/4s/8s entre as 4 tentativas.
+    Erro permanente (ex.: 403 de permissão, 404 de aba/planilha) sobe na
+    primeira tentativa, sem espera — retentar não conserta permissão nem
+    faz a aba existir, e mascararia a causa real.
+
+    ``prazo_monotonic`` é o orçamento do lote (``time.monotonic``): se a
+    espera da próxima tentativa cruzaria o prazo, o erro original sobe em
+    vez de dormir além do orçamento e roubar tempo do próximo ciclo.
+    """
     for tentativa in range(1, tentativas + 1):
         try:
             return operacao()
@@ -21,6 +34,13 @@ def executar_com_retentativa(operacao, descricao, sleep=time.sleep, tentativas=4
             if not _temporario(erro) or tentativa == tentativas:
                 raise
             espera = min(60, 2 ** tentativa)
+            if prazo_monotonic is not None and clock() + espera >= prazo_monotonic:
+                print(
+                    f"{descricao}: erro temporário na tentativa "
+                    f"{tentativa}/{tentativas}, mas a espera de {espera}s "
+                    "cruzaria o prazo do lote; desistindo sem retentar."
+                )
+                raise
             print(
                 f"{descricao}: HTTP {_status_http(erro) or 'rede'} temporário "
                 f"(tentativa {tentativa}/{tentativas}); nova tentativa em {espera}s."
