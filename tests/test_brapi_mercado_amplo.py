@@ -38,7 +38,6 @@ class BrapiMercadoAmploTest(unittest.TestCase):
                            'IVVB11': {'name': 'IVVB11', 'sector': None,
                                       'subsector': None, 'market_cap': None}}
             dados = {'totalCount': len(itens), 'hasNextPage': False,
-                     'requestedAt': '2026-12-05T02:00:00Z',
                      'stocks': [{'stock': ticker, 'close': preco, 'change': mudanca,
                                  'volume': 10000, 'subType': subtipo,
                                  **descritivos.get(ticker, {})}
@@ -79,16 +78,40 @@ class BrapiMercadoAmploTest(unittest.TestCase):
             buscar_lote(date(2026, 12, 5), abrir=self.abrir)
         self.assertEqual(len(self.chamadas), 1)
 
-    def test_lista_sem_requested_at_recusa(self):
+    def test_lista_sem_requested_at_aceita(self):
+        # Regressão 18/12/2026: /quote/list não traz requestedAt em
+        # nenhuma classe (só /quote/{ticker} traz); exigir o campo
+        # recusou o pregão de 17/12 e derrubou importar + diário.
+        # A âncora da data é a sentinela PETR4.
+        ativos, cotacoes = buscar_lote(self.pregao, abrir=self.abrir)
+        self.assertIn(('FII', 'MXRF11'), ativos)
+        self.assertEqual(len(cotacoes), 5)
+
+    def test_requested_at_antigo_quando_presente_recusa(self):
         base = self.abrir
 
         def abrir(requisicao, timeout):
             resposta = base(requisicao, timeout)
             dados = json.loads(resposta.getvalue())
-            dados.pop('requestedAt', None)
+            if 'stocks' in dados:
+                dados['requestedAt'] = '2026-12-03T02:00:00Z'
             return Resposta(json.dumps(dados).encode())
 
-        with self.assertRaisesRegex(ValueError, 'requestedAt'):
+        with self.assertRaisesRegex(ValueError, 'desatualizada'):
+            buscar_lote(self.pregao, abrir=abrir)
+
+    def test_lista_divergente_da_sentinela_recusa(self):
+        base = self.abrir
+
+        def abrir(requisicao, timeout):
+            resposta = base(requisicao, timeout)
+            dados = json.loads(resposta.getvalue())
+            for item in dados.get('stocks', []):
+                if item['stock'] == 'PETR4':
+                    item['close'] = 31  # lista de outro pregão
+            return Resposta(json.dumps(dados).encode())
+
+        with self.assertRaisesRegex(ValueError, 'diverge'):
             buscar_lote(self.pregao, abrir=abrir)
 
 
@@ -224,7 +247,6 @@ class BrapiDescritivosTest(unittest.TestCase):
                      'bdr': [('AAPL34', 50, 5, 'Apple Inc', 'Technology',
                               'Consumer Electronics', 200000000000)]}[subtipo]
             dados = {'totalCount': len(itens), 'hasNextPage': False,
-                     'requestedAt': '2026-12-05T02:00:00Z',
                      'stocks': [{'stock': ticker, 'close': preco, 'change': mudanca,
                                  'volume': 10000, 'subType': subtipo, 'name': nome,
                                  'sector': setor, 'subsector': subsetor,
