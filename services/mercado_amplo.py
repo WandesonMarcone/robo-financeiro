@@ -149,7 +149,11 @@ def calcular_ranking(cotacoes, historico, configuracao, periodo, referencia, *,
         if movimento:
             evento = {**movimento, "ticker": atual["ticker"], "referencia": referencia,
                       "data_anterior": data_anterior, "preco_anterior": preco_anterior,
-                      "preco_atual": atual["preco"], "fonte": "BRAPI_LIST" if "variacao_dia" in atual else "MARKET_WIDE_EOD",
+                      "preco_atual": atual["preco"],
+                      # Fonte rotulada da carga (BRAPI_LIST, COTAHIST...):
+                      # evento de recuperação não se disfarça de brapi.
+                      "fonte": atual.get("fonte") or (
+                          "BRAPI_LIST" if "variacao_dia" in atual else "MARKET_WIDE_EOD"),
                       "chave": chave_evento(atual["ticker"], atual["classe"], periodo,
                                             referencia, movimento["direcao"]),
                       # Descritivos da lista Brapi, com as mesmas chaves de
