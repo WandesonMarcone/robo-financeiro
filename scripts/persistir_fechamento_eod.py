@@ -3,10 +3,12 @@ from __future__ import annotations
 
 from datetime import date, datetime, time
 import re
+import time as _time
 from zoneinfo import ZoneInfo
 
 import config
 from modules.eod_snapshots import tentar_persistir_eod
+from modules.resiliencia_planilha import executar_com_retentativa
 from modules.utils import buscar_indices_b3_ohlc, conectar_gspread
 from pipeline_dados.repositorio_indices import persistir_indices_diarios
 from pipeline_dados.repositorio_snapshots import auditar_cobertura_snapshots
@@ -27,7 +29,7 @@ def _data_carimbo(match, ano):
         return None
 
 
-def validar_frescor_planilha(planilha, dia, dia_limite=None):
+def validar_frescor_planilha(planilha, dia, dia_limite=None, sleep=_time.sleep):
     """Exige maioria de ativos com coleta para o pregão de referência.
 
     Aceita carimbos com data entre o dia do pregão (``dia``) e o dia da
@@ -37,7 +39,13 @@ def validar_frescor_planilha(planilha, dia, dia_limite=None):
     """
     dia_limite = dia_limite or dia
     for aba_nome, coluna in (("BD_Acoes", 32), ("BD_FIIs", 17)):
-        linhas = planilha.worksheet(aba_nome).get_all_values()[1:]
+        aba = executar_com_retentativa(
+            lambda nome=aba_nome: planilha.worksheet(nome),
+            f"Abertura da aba {aba_nome}", sleep=sleep,
+        )
+        linhas = executar_com_retentativa(
+            aba.get_all_values, f"Leitura da aba {aba_nome}", sleep=sleep,
+        )[1:]
         ativos = [linha for linha in linhas if linha and
                   re.fullmatch(r"[A-Z0-9]{4,10}", str(linha[0]).strip().upper())]
         if not ativos:

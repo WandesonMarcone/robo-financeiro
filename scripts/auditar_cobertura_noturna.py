@@ -10,9 +10,12 @@ from __future__ import annotations
 
 import argparse
 import re
+import time
 from datetime import date, datetime, timedelta
 
 import pytz
+
+from modules.resiliencia_planilha import executar_com_retentativa
 
 
 TICKER = re.compile(r"^[A-Z0-9]{4,10}$")
@@ -62,7 +65,7 @@ def avaliar_linhas(linhas: list[list[str]], *, coluna_carimbo: int,
 
 
 def executar(*, atraso_maximo_dias: int = 1, referencia: date | None = None,
-             planilha=None) -> dict:
+             planilha=None, sleep=time.sleep) -> dict:
     if atraso_maximo_dias < 0 or atraso_maximo_dias > 10:
         raise ValueError("atraso_maximo_dias_invalido")
     if referencia is None:
@@ -71,10 +74,29 @@ def executar(*, atraso_maximo_dias: int = 1, referencia: date | None = None,
         import config
         from modules.utils import conectar_gspread
         planilha = conectar_gspread().open_by_url(config.SPREADSHEET_URL)
-    acoes = avaliar_linhas(planilha.worksheet("BD_Acoes").get_all_values(), coluna_carimbo=32,
-                           referencia=referencia, atraso_maximo_dias=atraso_maximo_dias)
-    fiis = avaliar_linhas(planilha.worksheet("BD_FIIs").get_all_values(), coluna_carimbo=17,
-                          referencia=referencia, atraso_maximo_dias=atraso_maximo_dias)
+    # A auditoria é a prova de cobertura da noturna: um erro
+    # transitório de conexão aqui não pode virar "cobertura
+    # incompleta" nem derrubar o step depois da coleta ter rodado.
+    aba_acoes = executar_com_retentativa(
+        lambda: planilha.worksheet("BD_Acoes"),
+        "Abertura da aba BD_Acoes", sleep=sleep,
+    )
+    aba_fiis = executar_com_retentativa(
+        lambda: planilha.worksheet("BD_FIIs"),
+        "Abertura da aba BD_FIIs", sleep=sleep,
+    )
+    acoes = avaliar_linhas(
+        executar_com_retentativa(
+            aba_acoes.get_all_values, "Leitura da aba BD_Acoes", sleep=sleep,
+        ),
+        coluna_carimbo=32,
+        referencia=referencia, atraso_maximo_dias=atraso_maximo_dias)
+    fiis = avaliar_linhas(
+        executar_com_retentativa(
+            aba_fiis.get_all_values, "Leitura da aba BD_FIIs", sleep=sleep,
+        ),
+        coluna_carimbo=17,
+        referencia=referencia, atraso_maximo_dias=atraso_maximo_dias)
     pendentes = {
         "acoes": acoes["ausentes"] + acoes["atrasados"],
         "fiis": fiis["ausentes"] + fiis["atrasados"],

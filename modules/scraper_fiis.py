@@ -19,6 +19,7 @@ from modules.relatorio_mercado import (
     rotulo_ticker,
     tickers_do_digest,
 )
+from modules.resiliencia_planilha import executar_com_retentativa
 from modules.taxonomia_fiis import EMOJI_MACRO_FII, MACROS_FII, classificar_fii, dados_linha_fii
 
 
@@ -89,7 +90,13 @@ def rodar_garimpo_fiis(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, p
     do backfill, para não escrever nada além das linhas que faltam.
     """
     print("🏢 [1/5] Iniciando varredura com Yahoo Finance e Fundamentus...")
-    aba_fiis = planilha.worksheet("BD_FIIs")
+    # Mesmo caminho das ações: abertura/leitura da BD_FIIs com
+    # retentativa curta em erro transitório de conexão (17/12/2026).
+    aba_fiis = executar_com_retentativa(
+        lambda: planilha.worksheet("BD_FIIs"),
+        "Abertura da aba BD_FIIs",
+        sleep=sleep, prazo_monotonic=prazo_monotonic, clock=clock,
+    )
 
     # Falha rápida: com o prazo já estourado, não vale gastar minutos buscando
     # o Fundamentus antes de desistir — esse tempo pertence à próxima fase.
@@ -123,7 +130,11 @@ def rodar_garimpo_fiis(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, p
         fundamentus_indisponivel = True
         df = pd.DataFrame()
 
-    dados_planilha = aba_fiis.get_all_values()
+    dados_planilha = executar_com_retentativa(
+        aba_fiis.get_all_values,
+        "Leitura da aba BD_FIIs",
+        sleep=sleep, prazo_monotonic=prazo_monotonic, clock=clock,
+    )
     tickers_planilha = []
     mapa_atualizacao = {}
     precos_antigos = {}

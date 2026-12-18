@@ -18,7 +18,10 @@ from modules.lotes_atualizacao import (
     normalizar_tickers,
     selecionar_com_retentativas,
 )
-from modules.resiliencia_planilha import executar_gravacao_com_retentativa
+from modules.resiliencia_planilha import (
+    executar_com_retentativa,
+    executar_gravacao_com_retentativa,
+)
 from modules.scraper_acoes import rodar_garimpo_acoes
 from modules.scraper_fiis import rodar_garimpo_fiis
 from modules.utils import conectar_gspread
@@ -40,14 +43,29 @@ def _tickers(linhas):
     return [str(linha[0]).strip().upper() for linha in linhas[1:] if linha and str(linha[0]).strip()]
 
 
-def _controle(planilha):
+def _controle(planilha, sleep=time.sleep, prazo_monotonic=None,
+              clock=time.monotonic):
     try:
-        aba = planilha.worksheet(ABA_CONTROLE)
-    except Exception:
+        aba = executar_com_retentativa(
+            lambda: planilha.worksheet(ABA_CONTROLE),
+            f"Abertura da aba {ABA_CONTROLE}",
+            sleep=sleep, prazo_monotonic=prazo_monotonic, clock=clock,
+        )
+    except Exception as exc:
+        # Só cria a aba quando ela realmente não existe: um
+        # RemoteDisconnected transitório (já retentado acima) ou um
+        # erro de permissão não podem virar tentativa de criar uma
+        # Controle_Robo duplicada nem mascarar a causa.
+        if exc.__class__.__name__ != "WorksheetNotFound":
+            raise
         aba = planilha.add_worksheet(title=ABA_CONTROLE, rows=10, cols=6)
         aba.append_row(CABECALHO_CONTROLE)
 
-    valores = aba.get_all_values()
+    valores = executar_com_retentativa(
+        aba.get_all_values,
+        f"Leitura da aba {ABA_CONTROLE}",
+        sleep=sleep, prazo_monotonic=prazo_monotonic, clock=clock,
+    )
     if not valores:
         aba.append_row(CABECALHO_CONTROLE)
         valores = [CABECALHO_CONTROLE]
@@ -118,11 +136,31 @@ def executar(limite_total=30, orcamento_segundos=540, pausa_segundos=2.0, planil
         gc = conectar_gspread()
         planilha = gc.open_by_url(config.SPREADSHEET_URL)
 
-    aba_acoes = planilha.worksheet("BD_Acoes")
-    aba_fiis = planilha.worksheet("BD_FIIs")
-    acoes = _tickers(aba_acoes.get_all_values())
-    fiis = _tickers(aba_fiis.get_all_values())
-    controle, linha_estado, estado = _controle(planilha)
+    # Leituras que abrem cada ciclo da noturna: sem retentativa, um
+    # RemoteDisconnected aqui derrubava o ciclo inteiro (17/12/2026,
+    # ciclo 2/8) mesmo com a planilha saudável segundos depois. O
+    # prazo do lote limita as esperas (2s/4s/8s no máximo).
+    aba_acoes = executar_com_retentativa(
+        lambda: planilha.worksheet("BD_Acoes"),
+        "Abertura da aba BD_Acoes",
+        sleep=sleep, prazo_monotonic=prazo, clock=clock,
+    )
+    aba_fiis = executar_com_retentativa(
+        lambda: planilha.worksheet("BD_FIIs"),
+        "Abertura da aba BD_FIIs",
+        sleep=sleep, prazo_monotonic=prazo, clock=clock,
+    )
+    acoes = _tickers(executar_com_retentativa(
+        aba_acoes.get_all_values, "Leitura da aba BD_Acoes",
+        sleep=sleep, prazo_monotonic=prazo, clock=clock,
+    ))
+    fiis = _tickers(executar_com_retentativa(
+        aba_fiis.get_all_values, "Leitura da aba BD_FIIs",
+        sleep=sleep, prazo_monotonic=prazo, clock=clock,
+    ))
+    controle, linha_estado, estado = _controle(
+        planilha, sleep=sleep, prazo_monotonic=prazo, clock=clock,
+    )
 
     cursor_acoes = _inteiro(estado[1])
     cursor_fiis = _inteiro(estado[2])

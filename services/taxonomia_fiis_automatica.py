@@ -8,8 +8,10 @@ marcados para investigação; nunca são preenchidos com um palpite.
 from __future__ import annotations
 
 import io
+import time
 from datetime import datetime
 
+from modules.resiliencia_planilha import executar_com_retentativa
 from modules.taxonomia_fiis import MACROS_FII, classificar_fii, segmento_fii_canonico
 from services.taxonomia_controlada import melhor_evidencia_fii
 
@@ -366,7 +368,8 @@ def corrigir_taxonomia_fiis(planilha=None, segmentos=None, usar_contingencia=Fal
                             composicoes_cvm=None,
                             perguntar_sem_classificacao=False,
                             enviador_pergunta=None,
-                            sincronizador_perguntas=None) -> dict:
+                            sincronizador_perguntas=None,
+                            sleep=time.sleep) -> dict:
     """Corrige Tipo/Segmento com precedência auditável.
 
     bloqueio manual > documento oficial > catálogo verificado >
@@ -405,8 +408,13 @@ def corrigir_taxonomia_fiis(planilha=None, segmentos=None, usar_contingencia=Fal
         except Exception:
             segmentos = {}
     segmentos = segmentos or {}
-    aba = planilha.worksheet("BD_FIIs")
-    linhas = aba.get_all_values()
+    aba = executar_com_retentativa(
+        lambda: planilha.worksheet("BD_FIIs"),
+        "Abertura da aba BD_FIIs", sleep=sleep,
+    )
+    linhas = executar_com_retentativa(
+        aba.get_all_values, "Leitura da aba BD_FIIs", sleep=sleep,
+    )
     tickers_planilha = {
         str(linha[0] if linha else "").strip().upper()
         for linha in linhas[1:]
