@@ -28,12 +28,6 @@ class Ativo(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     ticker: Mapped[str] = mapped_column(String(10), unique=True, nullable=False)
-    # 0042. data_publicacao é o campo legado. Nunca inferir divulgação a partir dele.
-    data_referencia: Mapped[Optional[date]] = mapped_column(Date)
-    data_entrega: Mapped[Optional[date]] = mapped_column(Date)
-    entregue_em: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
-    descoberto_em: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
-    drive_criado_em: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     # Modelo por empresa (migração 0039): o CNPJ é único por EMPRESA
     # (em `empresas.cnpj`), não por ticker — ON e PN da mesma emissora
     # guardam o MESMO CNPJ em `ativos`, e ele pode ser NULL até o sync
@@ -194,6 +188,12 @@ class DocumentosQualitativos(Base):
     # continua sendo o ticker representante. NULL em documentos antigos
     # até o backfill da 0039 (ou quando o ativo ainda não tem empresa).
     empresa_id: Mapped[Optional[int]] = mapped_column(ForeignKey('empresas.id'), nullable=True, index=True)
+    # 0042. data_publicacao é o campo legado. Nunca inferir divulgação a partir dele.
+    data_referencia: Mapped[Optional[date]] = mapped_column(Date)
+    data_entrega: Mapped[Optional[date]] = mapped_column(Date)
+    entregue_em: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    descoberto_em: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    drive_criado_em: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     data_publicacao: Mapped[date] = mapped_column(Date, nullable=False, index=True)          # 👈 Índice adicionado para ordenação rápida
     tipo_documento: Mapped[str] = mapped_column(String(255), nullable=False)
 

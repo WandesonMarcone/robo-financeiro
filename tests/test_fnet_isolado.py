@@ -11,6 +11,12 @@ from pipeline_dados.coletor_fnet import ColetorFnet, _encontrar_ativo
 
 
 class TesteFnetIsolado(unittest.TestCase):
+    def test_rastreio_pertence_ao_documento(self):
+        campos = {"data_entrega", "data_referencia", "entregue_em",
+                  "descoberto_em", "drive_criado_em"}
+        self.assertTrue(campos.issubset(DocumentosQualitativos.__table__.columns.keys()))
+        self.assertTrue(campos.isdisjoint(Ativo.__table__.columns.keys()))
+
     def test_rotina_normal_considera_entrega_recente_e_preserva_competencia(self):
         engine = create_engine("sqlite:///:memory:")
         Base.metadata.create_all(engine)
