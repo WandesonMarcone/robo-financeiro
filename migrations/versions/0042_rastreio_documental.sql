@@ -8,7 +8,7 @@ ALTER TABLE documentos_qualitativos
 
 -- O coletor antigo guardava a competência da FNET, não a publicação.
 UPDATE documentos_qualitativos SET data_referencia = data_publicacao
-WHERE id_b3 IS NOT NULL AND data_referencia IS NULL;
+WHERE id_b3 IS NOT NULL AND data_referencia IS NULL AND descoberto_em IS NULL;
 
 CREATE INDEX IF NOT EXISTS ix_documentos_fila_descoberta
     ON documentos_qualitativos (status_processamento, descoberto_em);
