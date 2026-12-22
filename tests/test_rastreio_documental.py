@@ -8,6 +8,7 @@ from services.datas_documentais import data_fonte, coluna_data
 from services.fila_documental import drenar
 from services.rad_cvm import ler_rad, chave_ipe
 from scripts.pauta_muse import candidato
+from scripts.atraso_drive import medir
 from fnet_scraper import FnetDownloader
 
 
@@ -19,6 +20,23 @@ def lote(fila, **extras):
 
 
 class TestRastreio(unittest.TestCase):
+    def test_atraso_separa_dia_civil_e_duracao(self):
+        dia, hora = data_fonte("21/12/2026 23:45")
+        doc = SimpleNamespace(data_entrega=dia, entregue_em=hora,
+                              drive_criado_em=data_fonte("2026-12-22T03:15:00Z")[1])
+        self.assertEqual(medir(doc)["faixa"], "dia_seguinte")
+        self.assertEqual(medir(doc)["horas"], 0.5)
+        doc.entregue_em = None
+        self.assertIsNone(medir(doc)["horas"])
+        doc.data_entrega = None
+        self.assertEqual(medir(doc)["faixa"], "sem_dados")
+
+    def test_criacao_anterior_nao_conta_como_mesmo_dia(self):
+        dia, hora = data_fonte("21/12/2026 19:45")
+        doc = SimpleNamespace(data_entrega=dia, entregue_em=hora,
+                              drive_criado_em=data_fonte("21/12/2026 19:00")[1])
+        self.assertEqual(medir(doc)["faixa"], "verificar_reuso_ou_datas")
+
     def test_datas_independentes_da_ordem(self):
         campos = ["Data_Referencia", "Data_Entrega", "Data_Protocolo"]
         for nomes in (campos, campos[::-1]):

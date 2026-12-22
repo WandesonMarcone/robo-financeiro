@@ -72,6 +72,11 @@ Não execute scripts de exclusão ou reenvio de arquivos antigos.
   O nome histórico data_publicacao não comprova a divulgação. Os campos novos
   separam data_referencia, data_entrega, entregue_em, descoberto_em e
   drive_criado_em. Não estimar horas se a fonte informa só uma data.
+- Execute `python -m scripts.atraso_drive` para consultar documentos salvos
+  com entrega nos últimos 30 dias. O JSON separa mesmo dia, dia seguinte e
+  dois dias ou mais em Brasília. Faltas de dados e datas invertidas ficam
+  à parte. A criação de um arquivo reaproveitado pode preceder a coleta.
+  O protocolo pode divergir da primeira publicação no RI.
 - Cada classe pode consumir até cinco lotes de 20. A execução interrompe novos
   itens ao atingir o orçamento de 25 minutos, com tempo adicional para finalizar
   o item e registrar os resultados. Adiamentos ou falhas suspendem novos lotes

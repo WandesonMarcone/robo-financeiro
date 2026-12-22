@@ -39,6 +39,22 @@ class TesteFnetIsolado(unittest.TestCase):
             sessao.close()
             engine.dispose()
 
+    def test_entrega_sem_competencia_mantem_referencia_nula(self):
+        engine = create_engine("sqlite:///:memory:")
+        self.addCleanup(engine.dispose)
+        Base.metadata.create_all(engine)
+        with sessionmaker(bind=engine)() as sessao:
+            sessao.add(Ativo(ticker="GARE11", cnpj="00.000.000/0001-01", tipo=TipoAtivo.FII))
+            sessao.commit()
+            entrega = date.today() - timedelta(days=3)
+            doc = {"id": "1397612", "nome_fundo": "GUARDIAN REAL ESTATE",
+                   "tipo_doc": "Relatório gerencial", "data_entrega": entrega.isoformat()}
+            ColetorFnet(session=sessao, capturar_tudo=lambda _: [doc]).coletar(dias=30)
+            salvo = sessao.query(DocumentosQualitativos).one()
+            self.assertEqual(salvo.data_entrega, entrega)
+            self.assertIsNone(salvo.data_referencia)
+            self.assertIsNone(salvo.entregue_em)
+
     def test_backfill_considera_entrega_recente_e_preserva_competencia(self):
         engine = create_engine("sqlite:///:memory:")
         Base.metadata.create_all(engine)

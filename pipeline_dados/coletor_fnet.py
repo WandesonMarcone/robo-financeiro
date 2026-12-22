@@ -282,12 +282,12 @@ class ColetorFnet:
                     continue
                 data_referencia = _data_referencia_documento(doc)
 
-                if not id_doc or data_referencia is None:
+                entrega, instante = data_fonte(doc.get("data_entrega"))
+                if not id_doc or not (data_referencia or entrega):
                     resultado.ignorados_validacao += 1
                     continue
                 # A entrega controla a janela. Para legado sem protocolo, usar
                 # competência só para filtrar, sem inventar uma data de entrega.
-                entrega, instante = data_fonte(doc.get("data_entrega"))
                 data_janela = entrega or data_referencia
                 if not _data_na_janela(data_janela, dias, data_minima=False if permitir_backfill else None):
                     resultado.ignorados_validacao += 1
@@ -318,7 +318,7 @@ class ColetorFnet:
                         .first()
                     )
                     if existe:
-                        if entrega and not existe.data_entrega:
+                        if entrega and (not existe.data_entrega or (instante and not existe.entregue_em)):
                             existe.data_entrega = entrega
                             existe.entregue_em = instante
                             session.commit()
@@ -328,18 +328,16 @@ class ColetorFnet:
                         DocumentosQualitativos(
                             ativo_id=ativo.id,
                             id_b3=id_doc,
-                            # O modelo legado chama o campo de
-                            # ``data_publicacao``, mas para FNET ele guarda
-                            # a dataReferencia oficial da B3. Ela é a base
-                            # correta para o agrupamento mensal.
-                            data_publicacao=data_referencia,
+                            # Sem competência, usar a entrega só no campo
+                            # obrigatório e como alternativa para a pasta.
+                            data_publicacao=data_referencia or entrega,
                             data_referencia=data_referencia,
                             data_entrega=entrega,
                             entregue_em=instante,
                             descoberto_em=agora(),
                             tipo_documento=tipo_doc,
                             assunto=(
-                                f"{data_referencia.isoformat()} "
+                                f"{data_referencia.isoformat() if data_referencia else 'SEM_REFERENCIA'} "
                                 f"BACKFILL_GERENCIAL_ENTREGA:{data_janela.isoformat()}"
                                 if permitir_backfill else str(
                                     doc.get("data_referencia")

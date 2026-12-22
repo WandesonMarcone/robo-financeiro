@@ -124,12 +124,12 @@ class FnetDownloader:
             if not data:
                 break
             for item in data:
-                descricao_fundo = item.get('descricaoFundo', '').upper()
+                descricao_fundo = (item.get('descricaoFundo') or '').upper()
                 id_doc = item.get('id')
-                data_ref = item.get('dataReferencia', '').replace('/', '-')
+                data_ref = (item.get('dataReferencia') or '').replace('/', '-')
                 data_entrega = item.get('dataEntrega', '')
                 # A ETIQUETA PERFEITA CONTINUA AQUI
-                tipo_doc = item.get('tipoDocumento', 'Documento Sem Tipo').strip().title()
+                tipo_doc = (item.get('tipoDocumento') or 'Documento Sem Tipo').strip().title()
                 if id_doc:
                     documentos_gerais.append({
                         'id': str(id_doc),
