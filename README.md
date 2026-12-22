@@ -15,7 +15,7 @@ Bot do Telegram: **@MinhaCarteiraAutomatizada_bot** · Serviço no Render:
 
 ## 1. O que o sistema faz
 
-- **Coleta documental:** varredura diária da FNET (FIIs) e da CVM (ITR de ações),
+- **Coleta documental:** varredura diária da FNET (FIIs) e da CVM (IPE de ações),
   com os PDFs organizados no Drive em `Documentos / Tipo / Ticker / Ano / Mês`.
 - **Classificação com IA (Groq):** duas checagens independentes, catálogo fixo de
   tipos de documento. Só há gravação automática quando as duas checagens
@@ -44,28 +44,50 @@ Dois processos independentes:
 
 | Entrada | Onde roda | Papel |
 |---|---|---|
-| `main.py` | Render (Flask + Gunicorn) | Webhook do Telegram, API admin (`services/admin_api.py`), API de carteira (`services/portfolio_api.py`) e crons documentais (APScheduler, `America/Sao_Paulo`) |
+| `main.py` | Render (Flask + Gunicorn) | Webhook do Telegram, API admin (`services/admin_api.py`), API de carteira (`services/portfolio_api.py`) |
 | `app.py` | — (órfão hoje) | Garimpo de oportunidades (FIIs/ações) e alertas. **Nenhum workflow do GitHub Actions o chama atualmente** — o garimpo de oportunidades hoje roda por `scripts/` nos workflows (ver § 3). Registrar isso aqui é intencional: ou `app.py` volta a ser usado, ou é removido. |
 
-### Crons do servidor (`main.py`, APScheduler)
+### Agendamento e implantação da coleta documental
 
-| Job | Quando (BRT) |
-|---|---|
-| `varredura_diaria` (FNET + CVM ITR) | seg–sex, 08:00 |
-| `coleta_informes_fiis` (informes mensais de FIIs) | dia 12, 09:00 |
-| `coleta_docs_acoes` | terça, 09:30 |
-| `processar_ia_acoes` | terça, 10:00 |
-| `alimentar_ia` | seg–sex, 10:00 |
-| `auditar_drive` | sábado, 09:00 |
-| `snapshot_eod` | seg–sex, 19:00 |
+O Render atende HTTP. Não há cron interno no main.py. GitHub Actions executa
+as rotinas. Confira no cron-job.org os disparos externos via workflow_dispatch
+antes de mudar a agenda. Horários no YAML são UTC. Em Brasília, a busca
+documental agendada ocorre às 08h30 e o processamento às 12h30 e 20h30,
+de segunda a sexta. Não há garantia de horário exato.
+
+**Implantação** — antes de atualizar os serviços e as rotinas, aplicar a
+migração aditiva `migrations/versions/0042_rastreio_documental.sql` em ambiente
+de teste e depois em produção pelo procedimento de migrations do projeto.
+Se a versão anterior precisar ser restaurada, manter as colunas novas.
+Não execute scripts de exclusão ou reenvio de arquivos antigos.
+
+- O ZIP anual IPE é reconciliado com os registros do banco. A atualização da
+  base pode ser semanal. Para testar a fonte complementar, configure a variável
+  de repositório `CVM_RAD_ATIVO=1` primeiro em homologação e execute a descoberta
+  de ações. O RAD cobre até quatro datas, usa o código CVM do cadastro e exige
+  protocolo, versão e remetente identificados. Compare protocolos e datas com
+  o RI e confira o campo rad do evento antes de habilitar em produção.
+  Desative com 0. Falha de RAD mantém o IPE e sinaliza cobertura parcial.
+- A competência orienta a pasta. A entrega, quando informada, governa a janela.
+  O nome histórico data_publicacao não comprova a divulgação. Os campos novos
+  separam data_referencia, data_entrega, entregue_em, descoberto_em e
+  drive_criado_em. Não estimar horas se a fonte informa só uma data.
+- Cada classe pode consumir até cinco lotes de 20. A execução interrompe novos
+  itens ao atingir o orçamento de 25 minutos, com tempo adicional para finalizar
+  o item e registrar os resultados. Adiamentos ou falhas suspendem novos lotes
+  da classe. O Telegram exibe saldo e pendências descobertas há mais de 24h.
+  Itens legados sem data de descoberta têm contagem própria.
+- Aprovação editorial exige checagem na fonte pública. Uma cópia no Drive
+  não confirma atualidade. Use `python -m scripts.pauta_muse` para selecionar
+  candidatos documentais sem expor PDFs privados, textos ou dados pessoais.
+  Saída para revisão humana, sem enviar mensagens ou publicar automaticamente.
 
 - A rota raiz (`/`) responde `Bot Institucional Ativo e Operante!`.
 - O webhook do Telegram usa um caminho opaco (`/telegram/<sha256>` do segredo
   ou do token) e, quando `TELEGRAM_WEBHOOK_SECRET` está definido, a origem é
   verificada pelo cabeçalho `X-Telegram-Bot-Api-Secret-Token`.
 - `create_all` só roda com `CRIAR_TABELAS=1`. Importar `main` em testes não
-  agenda jobs nem registra webhook. Preferir 1 worker no Gunicorn para não
-  duplicar os crons.
+  agenda jobs nem registra webhook.
 
 ### Dados
 
@@ -83,7 +105,7 @@ Dois processos independentes:
 
 | Workflow | O que faz | Agendamento (BRT) |
 |---|---|---|
-| `varredura-fnet-diaria.yml` — Documentos: descoberta e processamento | Descobre documentos novos (FNET/CVM) e processa os pendentes | seg–sex, 08:30 e 20:30 |
+| `varredura-fnet-diaria.yml` — Documentos: descoberta e processamento | Descobre documentos novos (FNET/CVM) e processa os pendentes | seg–sex, 08:30, 12:30 e 20:30 |
 | `atualizacao-noturna.yml` — Mercado: atualização noturna | Atualiza ações e FIIs (cotações/indicadores) em lotes | seg–sex, 19:15 |
 | `mercado-amplo-eod.yml` — Mercado amplo: fechamento e movimentos | Importa o fechamento (Brapi) e gera o ranking diário; ranking semanal aos sábados | importar seg–sex ~02:00; semanal sáb 09:00 |
 | `mercado-oportunidades.yml` — Mercado: oportunidades | Varredura de oportunidades de ações e FIIs | dias úteis, 10h/12h/14h/16h/18h; sáb 09:00 |
@@ -251,6 +273,6 @@ caso pendente (0007) e a 0011 removida do repo em 08/12/2026. Detalhes do schema
 
 ## 12. Tecnologias
 
-Python 3.x; Flask, Gunicorn, APScheduler; pyTelegramBotAPI; pandas, requests,
+Python 3.12; Flask, Gunicorn; pyTelegramBotAPI; pandas, requests,
 yfinance, BeautifulSoup4; gspread e google-api-python-client; Groq; PyPDF2 /
 PyMuPDF / pdfplumber; SQLAlchemy + PostgreSQL (Neon); Render + GitHub Actions.

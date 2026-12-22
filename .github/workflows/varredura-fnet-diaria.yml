@@ -4,7 +4,8 @@ on:
   schedule:
     # 08h30 de Brasília: descobre publicações novas.
     - cron: '30 11 * * 1-5'
-    # 20h30 de Brasília: trata os documentos pendentes.
+    # 12h30 e 20h30 de Brasília: processa pendências com orçamento limitado.
+    - cron: '30 15 * * 1-5'
     - cron: '30 23 * * 1-5'
   workflow_dispatch:
     inputs:
@@ -43,9 +44,11 @@ jobs:
         with:
           python-version: '3.12'
       - name: Instalar dependências
+        id: deps
         run: pip install -r requirements.txt
 
       - name: Instalar Tesseract OCR
+        if: github.event.schedule != '30 11 * * 1-5' && inputs.modo != 'descobrir'
         # OCR das páginas de imagem dos gerenciais (item 75): sem o binário
         # + pacote `por`, a extração degrada para a camada de texto.
         run: sudo apt-get update -qq && sudo apt-get install -y -qq tesseract-ocr tesseract-ocr-por
@@ -59,13 +62,14 @@ jobs:
 
       - name: Descobrir documentos atuais de ações
         id: descobrir_acoes
-        if: github.event.schedule == '30 11 * * 1-5' || (github.event_name == 'workflow_dispatch' && inputs.modo == 'descobrir' && (inputs.classes == 'ambos' || inputs.classes == 'acoes'))
+        if: always() && !cancelled() && steps.deps.outcome == 'success' && (github.event.schedule == '30 11 * * 1-5' || (github.event_name == 'workflow_dispatch' && inputs.modo == 'descobrir' && (inputs.classes == 'ambos' || inputs.classes == 'acoes')))
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          CVM_RAD_ATIVO: ${{ vars.CVM_RAD_ATIVO }}
         run: python -m scripts.varredura_docs_acoes_trimestral
 
       - name: Criar credenciais Google
-        if: github.event.schedule == '30 23 * * 1-5' || (github.event_name == 'workflow_dispatch' && inputs.modo == 'processar')
+        if: contains(fromJSON('["30 15 * * 1-5","30 23 * * 1-5"]'), github.event.schedule) || (github.event_name == 'workflow_dispatch' && inputs.modo == 'processar')
         shell: python
         env:
           GOOGLE_CREDS: ${{ secrets.GOOGLE_CREDENTIALS }}
@@ -75,7 +79,7 @@ jobs:
               arquivo.write(os.environ['GOOGLE_CREDS'])
       - name: Processar documentos pendentes
         id: processar
-        if: github.event.schedule == '30 23 * * 1-5' || (github.event_name == 'workflow_dispatch' && inputs.modo == 'processar')
+        if: contains(fromJSON('["30 15 * * 1-5","30 23 * * 1-5"]'), github.event.schedule) || (github.event_name == 'workflow_dispatch' && inputs.modo == 'processar')
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}

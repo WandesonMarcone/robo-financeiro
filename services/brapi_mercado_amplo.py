@@ -151,6 +151,14 @@ def buscar_lote(referencia: date, *, abrir=urllib.request.urlopen, dormir=None):
                 if item.get("subType") != subtipo:
                     raise ValueError(f"subtipo inesperado na lista: {subtipo}")
                 ticker = str(item.get("stock") or "").upper()
+                horario = item.get("regularMarketTime")
+                if horario is not None:
+                    instante_ativo = (datetime.fromtimestamp(horario, ZoneInfo("UTC"))
+                                      if isinstance(horario, (int, float))
+                                      else datetime.fromisoformat(str(horario).replace("Z", "+00:00")))
+                    if (instante_ativo.tzinfo is None or
+                            instante_ativo.astimezone(ZoneInfo("America/Sao_Paulo")).date() != referencia):
+                        raise ValueError(f"pregão divergente para {ticker}")
                 preco, variacao, volume = (_decimal(item.get(c)) for c in ("close", "change", "volume"))
                 if (not ticker.isalnum() or not 4 <= len(ticker) <= 10 or
                         preco is None or preco <= 0 or variacao is None or

@@ -7,6 +7,7 @@ auditoria esteja temporariamente indisponível.
 from __future__ import annotations
 
 import json
+import os
 import logging
 from datetime import datetime
 
@@ -20,6 +21,10 @@ def iniciar_evento(tipo: str, *, origem: str = "SISTEMA", ticker: str | None = N
         from pipeline_dados.banco_dados import EventoOperacional
         session = SessionDB()
         try:
+            if origem == "GITHUB_ACTIONS" and os.getenv("GITHUB_RUN_ID"):
+                detalhes = dict(detalhes or {}, run_id=os.getenv("GITHUB_RUN_ID"),
+                                disparo=os.getenv("GITHUB_EVENT_NAME"),
+                                tentativa=os.getenv("GITHUB_RUN_ATTEMPT"))
             evento = EventoOperacional(
                 tipo=tipo, origem=origem, ticker=ticker, status="EM_ANDAMENTO",
                 mensagem=mensagem,
@@ -31,7 +36,7 @@ def iniciar_evento(tipo: str, *, origem: str = "SISTEMA", ticker: str | None = N
         finally:
             session.close()
     except Exception:
-        logger.debug("Não foi possível iniciar evento de auditoria.", exc_info=True)
+        logger.warning("Não foi possível iniciar evento de auditoria.", exc_info=True)
         return None
 
 
@@ -65,7 +70,7 @@ def concluir_evento(evento_id: int | None, *, sucesso: bool, mensagem: str | Non
         finally:
             session.close()
     except Exception:
-        logger.debug("Não foi possível concluir evento de auditoria.", exc_info=True)
+        logger.warning("Não foi possível concluir evento de auditoria.", exc_info=True)
 
 
 def registrar_progresso(evento_id: int | None, mensagem: str) -> None:
@@ -91,7 +96,7 @@ def registrar_progresso(evento_id: int | None, mensagem: str) -> None:
         finally:
             session.close()
     except Exception:
-        logger.debug("Não foi possível registrar progresso.", exc_info=True)
+        logger.warning("Não foi possível registrar progresso.", exc_info=True)
 
 
 def registrar_resultado(evento_id: int | None, resultado: dict) -> None:
@@ -115,7 +120,7 @@ def registrar_resultado(evento_id: int | None, resultado: dict) -> None:
         finally:
             session.close()
     except Exception:
-        logger.debug("Não foi possível registrar resultado estruturado.", exc_info=True)
+        logger.warning("Não foi possível registrar resultado estruturado.", exc_info=True)
 
 
 def registrar_notificacao(tipo: str, *, ticker: str | None = None,
@@ -139,4 +144,4 @@ def registrar_notificacao(tipo: str, *, ticker: str | None = None,
         finally:
             session.close()
     except Exception:
-        logger.debug("Não foi possível registrar notificação.", exc_info=True)
+        logger.warning("Não foi possível registrar notificação.", exc_info=True)

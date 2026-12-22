@@ -8,7 +8,7 @@ def executar(coletor=None):
     evento = iniciar_evento(
         "VARREDURA_DOCUMENTOS_ACOES",
         origem="GITHUB_ACTIONS",
-        mensagem="Descoberta trimestral de documentos de ações iniciada.",
+        mensagem="Descoberta de IPE de documentos de ações iniciada.",
     )
     concluido = False
     try:
@@ -20,8 +20,12 @@ def executar(coletor=None):
         falhou = resultado.status in {
             "erro", "arquivo_indisponivel", "arquivo_invalido"
         } or resultado.falhas_persistencia > 0
+        parcial = str(detalhes.get("rad", "")).startswith("indisponivel:")
+        if parcial:
+            mensagem += " Consulta RAD indisponível. Apenas reconciliação IPE."
         concluir_evento(
             evento,
+            status="PARCIAL" if parcial and not falhou else None,
             sucesso=not falhou,
             mensagem=mensagem,
             erro=resultado.erro or (
@@ -30,6 +34,8 @@ def executar(coletor=None):
         )
         concluido = True
         print(mensagem)
+        if parcial:
+            print("::warning::RAD indisponível. Confira a fonte antes de publicar.")
         if falhou:
             raise RuntimeError(resultado.erro or "CVM_IPE_FALHA_DESCOBERTA")
         return detalhes
@@ -39,7 +45,7 @@ def executar(coletor=None):
                 evento,
                 sucesso=False,
                 erro=type(erro).__name__,
-                mensagem="Falha na descoberta trimestral de documentos de ações.",
+                mensagem="Falha na descoberta de IPE de documentos de ações.",
             )
         raise
 

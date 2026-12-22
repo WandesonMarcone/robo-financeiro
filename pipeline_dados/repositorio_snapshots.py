@@ -76,7 +76,16 @@ def _tem_indicador(payload, indicadores):
     return any(payload.get(nome) is not None for nome in indicadores)
 
 
+def _marcar_observacoes(registro, payload):
+    if isinstance(registro, SnapshotFii):
+        if payload.get("walt") is not None:
+            registro.walt_observado_em = registro.data_referencia
+        if payload.get("alavancagem") is not None:
+            registro.alavancagem_observada_em = registro.data_referencia
+
+
 def _aplicar_update(registro, payload, indicadores):
+    _marcar_observacoes(registro, payload)
     for nome in CAMPOS_META_UPDATE:
         valor = payload.get(nome)
         if valor is not None:
@@ -133,8 +142,9 @@ def _buscar_ultimo_valor_conhecido(sessao, modelo, ativo_id, data_referencia, ca
     alavancagem podem ter vindo de dias diferentes.
     """
     coluna = getattr(modelo, campo)
+    origem = modelo.walt_observado_em if campo == "walt" else modelo.alavancagem_observada_em
     return sessao.execute(
-        select(coluna)
+        select(coluna, origem)
         .where(
             modelo.ativo_id == ativo_id,
             modelo.data_referencia < data_referencia,
@@ -142,7 +152,7 @@ def _buscar_ultimo_valor_conhecido(sessao, modelo, ativo_id, data_referencia, ca
         )
         .order_by(modelo.data_referencia.desc())
         .limit(1)
-    ).scalar_one_or_none()
+    ).one_or_none() or (None, None)
 
 
 def _carregar_walt_alavancagem(novo, walt_anterior, alavancagem_anterior, tipo_fii=None):
@@ -209,16 +219,21 @@ def _upsert_lote(sessao, modelo, payloads, indicadores, data_referencia):
                 # dado some no dia seguinte. Carrega o ultimo valor
                 # conhecido do mesmo ativo (nunca inventa valor novo),
                 # buscando por campo e ignorando dias vazios no meio.
-                walt_anterior = _buscar_ultimo_valor_conhecido(
+                walt_anterior, data_walt = _buscar_ultimo_valor_conhecido(
                     sessao, modelo, ativo_id, data_referencia, "walt"
                 )
-                alavancagem_anterior = _buscar_ultimo_valor_conhecido(
+                alavancagem_anterior, data_alav = _buscar_ultimo_valor_conhecido(
                     sessao, modelo, ativo_id, data_referencia, "alavancagem"
                 )
+                _marcar_observacoes(novo, payload)
                 _carregar_walt_alavancagem(
                     novo, walt_anterior, alavancagem_anterior,
                     tipo_fii=payload.get("tipo_fii"),
                 )
+                if novo.walt is not None and payload.get("walt") is None:
+                    novo.walt_observado_em = data_walt
+                if novo.alavancagem is not None and payload.get("alavancagem") is None:
+                    novo.alavancagem_observada_em = data_alav
             try:
                 with sessao.begin_nested():
                     sessao.add(novo)
@@ -306,8 +321,10 @@ def persistir_extracao_gerencial_fii(
             return {"ticker": ticker, "atualizado": False, "motivo": "nenhum valor para persistir"}
         if walt is not None:
             registro.walt = walt
+            registro.walt_observado_em = datetime.now().date()
         if alavancagem is not None:
             registro.alavancagem = alavancagem
+            registro.alavancagem_observada_em = datetime.now().date()
         if fonte:
             registro.fonte = fonte
         if url_origem:

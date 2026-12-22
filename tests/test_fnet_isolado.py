@@ -11,6 +11,28 @@ from pipeline_dados.coletor_fnet import ColetorFnet, _encontrar_ativo
 
 
 class TesteFnetIsolado(unittest.TestCase):
+    def test_rotina_normal_considera_entrega_recente_e_preserva_competencia(self):
+        engine = create_engine("sqlite:///:memory:")
+        Base.metadata.create_all(engine)
+        sessao = sessionmaker(bind=engine)()
+        try:
+            sessao.add(Ativo(ticker="GARE11", cnpj="00.000.000/0001-01", tipo=TipoAtivo.FII))
+            sessao.commit()
+            competencia = date.today() - timedelta(days=34)
+            entrega = date.today() - timedelta(days=3)
+            doc = {"id": "1397612", "nome_fundo": "GUARDIAN REAL ESTATE",
+                   "tipo_doc": "Relatório gerencial",
+                   "data_referencia": competencia.strftime("%d-%m-%Y"),
+                   "data_entrega": entrega.strftime("%d/%m/%Y") + " 18:40"}
+            resultado = ColetorFnet(session=sessao, capturar_tudo=lambda _: [doc]).coletar(
+                dias=30, permitir_backfill=False)
+            self.assertEqual(resultado.gravados, 1)
+            self.assertEqual(sessao.query(DocumentosQualitativos).one().data_entrega, entrega)
+            self.assertEqual(sessao.query(DocumentosQualitativos).one().data_publicacao, competencia)
+        finally:
+            sessao.close()
+            engine.dispose()
+
     def test_backfill_considera_entrega_recente_e_preserva_competencia(self):
         engine = create_engine("sqlite:///:memory:")
         Base.metadata.create_all(engine)

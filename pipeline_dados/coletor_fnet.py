@@ -5,6 +5,7 @@ nome), nunca cria ``PENDENTE-*`` nem consulta Google Sheets. A FNET nao
 entrega CNPJ; o ticker nao substitui CNPJ em outras coletas.
 """
 
+from services.datas_documentais import agora, data_fonte, hoje as hoje_brasil
 import unicodedata
 import re
 from datetime import datetime, timedelta
@@ -24,7 +25,7 @@ DIAS_PADRAO = 30
 
 
 def _data_na_janela(data_documento, dias=DIAS_PADRAO, hoje=None, data_minima=None):
-    hoje = hoje or datetime.now().date()
+    hoje = hoje or hoje_brasil()
     if data_minima is None:
         from services.configuracoes_sistema import DATA_MINIMA_DOCUMENTAL
         data_minima = DATA_MINIMA_DOCUMENTAL
@@ -250,7 +251,7 @@ class ColetorFnet:
         resultado = ResultadoVarreduraFnet(dias)
 
         from services.configuracoes_sistema import DATA_MINIMA_DOCUMENTAL
-        inicio_busca = datetime.now().date() - timedelta(days=dias)
+        inicio_busca = hoje_brasil() - timedelta(days=dias)
         data_busca = (inicio_busca if permitir_backfill else max(inicio_busca, DATA_MINIMA_DOCUMENTAL)).strftime("%d/%m/%Y")
         try:
             if self.capturar_tudo is not None:
@@ -284,13 +285,10 @@ class ColetorFnet:
                 if not id_doc or data_referencia is None:
                     resultado.ignorados_validacao += 1
                     continue
-                # No backfill, o relatório mensal pode ser entregue agora com
-                # competência do mês anterior. A janela mede a entrega; a
-                # competência continua preservada em data_publicacao.
-                data_janela = (
-                    _parse_data_ref(doc.get("data_entrega")) or data_referencia
-                    if permitir_backfill else data_referencia
-                )
+                # A entrega controla a janela. Para legado sem protocolo, usar
+                # competência só para filtrar, sem inventar uma data de entrega.
+                entrega, instante = data_fonte(doc.get("data_entrega"))
+                data_janela = entrega or data_referencia
                 if not _data_na_janela(data_janela, dias, data_minima=False if permitir_backfill else None):
                     resultado.ignorados_validacao += 1
                     continue
@@ -320,6 +318,10 @@ class ColetorFnet:
                         .first()
                     )
                     if existe:
+                        if entrega and not existe.data_entrega:
+                            existe.data_entrega = entrega
+                            existe.entregue_em = instante
+                            session.commit()
                         resultado.ja_existentes += 1
                         continue
                     session.add(
@@ -331,6 +333,10 @@ class ColetorFnet:
                             # a dataReferencia oficial da B3. Ela é a base
                             # correta para o agrupamento mensal.
                             data_publicacao=data_referencia,
+                            data_referencia=data_referencia,
+                            data_entrega=entrega,
+                            entregue_em=instante,
+                            descoberto_em=agora(),
                             tipo_documento=tipo_doc,
                             assunto=(
                                 f"{data_referencia.isoformat()} "

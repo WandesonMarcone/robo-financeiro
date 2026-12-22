@@ -1,5 +1,6 @@
 import os
 import io
+import hashlib
 import logging
 import re
 from datetime import datetime
@@ -326,7 +327,51 @@ class GoogleDriveManager:
     # ==========================================
     # UPLOADS OFICIAIS COM HIERARQUIA PROFUNDA
     # ==========================================
-    def upload_pdf_organizado(self, caminho_arquivo, nome_arquivo, ticker, mes_ref, tipo_ativo="FII"):
+    def _enviar_pdf(self, caminho, nome, pasta, chave=None):
+        """Reaproveita apenas conteúdo verificado dentro da pasta de destino."""
+        self.ultimo_pdf = None
+        with open(caminho, "rb") as arquivo:
+            resumo = hashlib.file_digest(arquivo, "sha256").hexdigest()
+        seguro = nome.replace(chr(92), chr(92)*2).replace("'", chr(92)+"'")
+        filtro = f"name = '{seguro}'"
+        props = {"sha256": resumo}
+        if chave:
+            props["documento"] = str(int(chave))
+            filtro = (f"({filtro} or appProperties has {{ key='documento' "
+                      f"and value='{props['documento']}' }})")
+        campos = "id,webViewLink,createdTime,sha256Checksum,appProperties"
+        arquivos = self.service.files()
+        token = None
+        while True:
+            pagina = arquivos.list(
+                q=f"'{pasta}' in parents and trashed = false and {filtro}",
+                fields=f"nextPageToken,incompleteSearch,files({campos})",
+                pageSize=100, pageToken=token, supportsAllDrives=True,
+                includeItemsFromAllDrives=True,
+            ).execute()
+            if pagina.get("incompleteSearch"):
+                raise RuntimeError("Consulta incompleta no Drive")
+            for item in pagina.get("files", []):
+                anterior = (item.get("appProperties") or {}).get("documento")
+                if anterior and anterior != props.get("documento"):
+                    continue
+                if item.get("sha256Checksum") == resumo and item.get("webViewLink"):
+                    self.ultimo_pdf = item
+                    return item
+            token = pagina.get("nextPageToken")
+            if not token:
+                break
+        item = arquivos.create(
+            body={"name": nome, "parents": [pasta], "appProperties": props},
+            media_body=MediaFileUpload(caminho, mimetype="application/pdf", resumable=True),
+            fields=campos, supportsAllDrives=True,
+        ).execute()
+        if not item.get("webViewLink") or item.get("sha256Checksum") != resumo:
+            raise RuntimeError("Upload sem confirmação de integridade")
+        self.ultimo_pdf = item
+        return item
+
+    def upload_pdf_organizado(self, caminho_arquivo, nome_arquivo, ticker, mes_ref, tipo_ativo="FII", documento_id=None):
         try:
             ano, mes = self._limpar_e_extrair_ano_mes(mes_ref)
 
@@ -339,18 +384,7 @@ class GoogleDriveManager:
 
             print(f"☁️ Estruturando Drive: Documentos -> {pasta_tipo} -> {ticker} -> {ano} -> {mes}")
 
-            file_metadata = {'name': nome_arquivo, 'parents': [mes_id]}
-            media = MediaFileUpload(caminho_arquivo, mimetype='application/pdf', resumable=True)
-
-            arquivo_upado = self.service.files().create(
-                body=file_metadata,
-                media_body=media,
-                fields='id, webViewLink',
-                supportsAllDrives=True,
-            ).execute()
-
-            return arquivo_upado.get('webViewLink')
-
+            return self._enviar_pdf(caminho_arquivo, nome_arquivo, mes_id, documento_id)["webViewLink"]
         except Exception as e:
             print(f"❌ Erro ao organizar pastas no Google Drive: {e}")
             return None
@@ -358,7 +392,7 @@ class GoogleDriveManager:
     # ==========================================
     # MOTOR "HUMAN-IN-THE-LOOP" (REVISÃO MANUAL)
     # ==========================================
-    def upload_pdf_revisao(self, caminho_arquivo, nome_arquivo):
+    def upload_pdf_revisao(self, caminho_arquivo, nome_arquivo, documento_id=None):
         """Salva o PDF temporariamente na pasta '⚠️ REVISÃO' (dentro da raiz 'Documentos')"""
         try:
             print(f"🚧 Enviando {nome_arquivo} para a pasta de REVISÃO...")
@@ -369,36 +403,8 @@ class GoogleDriveManager:
             # 2. Cria ou localiza a pasta de REVISÃO dentro de "Documentos"
             revisao_id = self._obter_ou_criar_pasta("⚠️ REVISÃO", parent_id=doc_raiz_id)
 
-            # Idempotência: não cria outro PDF com o mesmo nome na revisão.
-            consulta = (
-                f"name = '{nome_arquivo.replace("'", "\\'")}' and "
-                f"'{revisao_id}' in parents and trashed = false"
-            )
-            existentes = self.service.files().list(
-                q=consulta,
-                fields='files(id, webViewLink, createdTime)',
-                orderBy='createdTime desc',
-                pageSize=10,
-                supportsAllDrives=True,
-                includeItemsFromAllDrives=True,
-                corpora='allDrives',
-            ).execute().get('files', [])
-            if existentes:
-                existente = existentes[0]
-                logger.info("Revisão duplicada ignorada: %s", nome_arquivo)
-                return existente.get('id'), existente.get('webViewLink')
-
-            file_metadata = {'name': nome_arquivo, 'parents': [revisao_id]}
-            media = MediaFileUpload(caminho_arquivo, mimetype='application/pdf', resumable=True)
-
-            arquivo_upado = self.service.files().create(
-                body=file_metadata,
-                media_body=media,
-                fields='id, webViewLink',
-                supportsAllDrives=True,
-            ).execute()
-
-            return arquivo_upado.get('id'), arquivo_upado.get('webViewLink')
+            item = self._enviar_pdf(caminho_arquivo, nome_arquivo, revisao_id, documento_id)
+            return item["id"], item["webViewLink"]
         except Exception as e:
             print(f"❌ Erro ao enviar para REVISÃO: {e}")
             return None, None

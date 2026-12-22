@@ -5,7 +5,10 @@ Associa cada documento ao ``Ativo`` pelo CNPJ cadastrado (coluna
 últimos 30 dias. Nao baixa o PDF nesta etapa: grava a URL.
 """
 
+from services.datas_documentais import agora, coluna_data, data_fonte, hoje
 import csv
+import os
+from services.rad_cvm import consultar, chave_ipe
 import io
 import zipfile
 from datetime import date, datetime, timedelta
@@ -50,7 +53,7 @@ TIPOS_DESEJADOS = frozenset(
 
 def janela_documental(referencia=None, dias=JANELA_DOCUMENTAL_DIAS):
     """Retorna a janela móvel permitida para documentos de ações."""
-    referencia = referencia or date.today()
+    referencia = referencia or hoje()
     if isinstance(referencia, datetime):
         referencia = referencia.date()
     from services.configuracoes_sistema import DATA_MINIMA_DOCUMENTAL
@@ -71,6 +74,7 @@ class ResultadoColetaDocs:
     """Contagens da varredura IPE. Nao afirma sucesso se nada foi gravado."""
 
     def __init__(self, ano, data_inicio=None, data_fim=None):
+        self.rad = "desativado"
         self.ano = ano
         self.data_inicio = data_inicio
         self.data_fim = data_fim
@@ -96,7 +100,7 @@ class ResultadoColetaDocs:
             self.documentos_novos.append(item)
 
     def detalhes_painel(self):
-        return {"ano": self.ano,
+        return {"rad": self.rad, "ano": self.ano,
                 "data_inicio": self.data_inicio.isoformat() if self.data_inicio else None,
                 "data_fim": self.data_fim.isoformat() if self.data_fim else None,
                 "status": self.status, "documentos_arquivo": self.informes_encontrados,
@@ -178,7 +182,11 @@ def _ler_zip_ipe(conteudo):
                 campos = leitor.fieldnames or []
                 col_cnpj = _coluna(campos, "CNPJ", "CNPJ_Companhia")
                 col_link = _coluna(campos, "LINK", "Link_Download")
-                col_data = _coluna(campos, "DATA", "Data_Referencia")
+                col_ref = coluna_data(campos, "Data_Referencia", "DT_REFER")
+                col_entrega = coluna_data(campos, "Data_Entrega", "DataHoraEntrega", "DT_ENTREGA")
+                col_pub = coluna_data(campos, "Data_Publicacao", "Data_Divulgacao", "Data")
+                if not any((col_ref, col_entrega, col_pub)):
+                    raise ValueError("IPE sem coluna de data conhecida")
                 col_categoria = _coluna(campos, "CATEGORIA", "Categoria")
                 col_assunto = _coluna(campos, "ASSUNTO", "Assunto")
                 for linha in leitor:
@@ -186,7 +194,10 @@ def _ler_zip_ipe(conteudo):
                         {
                             "cnpj": linha.get(col_cnpj),
                             "link": linha.get(col_link),
-                            "data": linha.get(col_data),
+                            "data": linha.get(col_entrega) or linha.get(col_pub) or linha.get(col_ref),
+                            "referencia": linha.get(col_ref),
+                            "entrega": linha.get(col_entrega),
+                            "publicacao": linha.get(col_pub),
                             "categoria": linha.get(col_categoria),
                             "assunto": linha.get(col_assunto),
                         }
@@ -271,6 +282,30 @@ class RelatoriosAcoesCVM:
                 linhas.extend(linhas_ano)
 
             mapa_cnpj = _mapa_acoes_por_cnpj(session)
+            if os.getenv("CVM_RAD_ATIVO") == "1" and self.http_get is None:
+                from services.cadastro_cnpj_oficial import ler_cadastro
+                emissores = {}
+                for item in ler_cadastro(session).values():
+                    codigo = str(item.get("codigo_cvm") or "").strip().lstrip("0")
+                    cnpj = normalizar_cnpj(item.get("cnpj"))
+                    if codigo.isdigit() and cnpj in mapa_cnpj:
+                        emissores.setdefault(codigo, set()).add(cnpj)
+                unicos = {k: next(iter(v)) for k, v in emissores.items() if len(v) == 1}
+                try:
+                    with requests.Session() as http:
+                        recentes = consultar(http, unicos, TIPOS_DESEJADOS, data_inicio, data_fim)
+                    linhas = recentes + linhas
+                    resultado.rad = f"consultado:{len(recentes)}"
+                except Exception as exc:
+                    resultado.rad = "indisponivel:" + type(exc).__name__
+
+            # A URL do RAD e a do ZIP podem ordenar a query de formas diferentes.
+            existentes = {}
+            for (origem,) in session.query(DocumentosQualitativos.url_origem).filter(
+                    DocumentosQualitativos.url_origem.isnot(None)).yield_per(1000):
+                chave = chave_ipe(origem)
+                if chave:
+                    existentes[chave] = origem
 
             for linha in linhas:
                 categoria = str(linha.get("categoria") or "").strip()
@@ -284,16 +319,18 @@ class RelatoriosAcoesCVM:
                 cnpj_limpo = normalizar_cnpj(linha.get("cnpj"))
                 link_pdf = str(linha.get("link") or "").strip()
                 data_doc_str = str(linha.get("data") or "").strip()
+                chave = chave_ipe(link_pdf)
+                link_pdf = existentes.get(chave, link_pdf)
                 assunto = str(linha.get("assunto") or "").strip() or None
 
                 if cnpj_limpo is None or not link_pdf:
                     resultado.ignorados_validacao += 1
                     continue
 
-                try:
-                    data_limpa = data_doc_str.split(" ")[0]
-                    data_pub = datetime.strptime(data_limpa, "%Y-%m-%d").date()
-                except (TypeError, ValueError):
+                referencia, _ = data_fonte(linha.get("referencia"))
+                entrega, instante = data_fonte(linha.get("entrega"))
+                data_pub, _ = data_fonte(data_doc_str)
+                if data_pub is None:
                     resultado.ignorados_validacao += 1
                     continue
                 if data_inicio and data_pub < data_inicio:
@@ -313,6 +350,8 @@ class RelatoriosAcoesCVM:
                 resultado.informes_encontrados += 1
 
                 try:
+                    if chave:
+                        existentes[chave] = link_pdf
                     # Deduplica pelo link ORIGINAL da fonte. O `url_pdf` é
                     # sobrescrito com o link do Drive depois do upload
                     # (atualizador_documentos.py), então comparar só por
@@ -338,6 +377,13 @@ class RelatoriosAcoesCVM:
                         .first()
                     )
                     if existe:
+                        if entrega and (not existe.data_entrega or (instante and not existe.entregue_em)):
+                            existe.data_entrega = entrega
+                            existe.entregue_em = instante
+                        if referencia and not existe.data_referencia:
+                            existe.data_referencia = referencia
+                        if session.is_modified(existe):
+                            session.commit()
                         resultado.ja_existentes += 1
                         continue
                     # Linha legada sem link original: a identidade que
@@ -366,6 +412,9 @@ class RelatoriosAcoesCVM:
                         )
                         if legado is not None:
                             legado.url_origem = link_pdf
+                            legado.data_entrega = entrega
+                            legado.entregue_em = instante
+                            legado.data_referencia = referencia
                             session.commit()
                             resultado.ja_existentes += 1
                             continue
@@ -380,6 +429,10 @@ class RelatoriosAcoesCVM:
                             ativo_id=ativo.id,
                             empresa_id=empresa_id_do_ativo(session, ativo.id),
                             data_publicacao=data_pub,
+                            data_referencia=referencia,
+                            data_entrega=entrega,
+                            entregue_em=instante,
+                            descoberto_em=agora(),
                             tipo_documento=categoria,
                             url_pdf=link_pdf,
                             url_origem=link_pdf,
