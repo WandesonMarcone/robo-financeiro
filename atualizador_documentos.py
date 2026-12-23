@@ -10,7 +10,9 @@ from datetime import datetime, timedelta, timezone
 import config
 from fnet_scraper import FnetDownloader
 from modules.utils import conectar_gspread
-from sqlalchemy import or_
+from sqlalchemy import or_, case, func
+from services.pdf_publico import origem_permitida, ler_limitado
+from services.datas_documentais import hoje as hoje_brasilia
 from services.logo_service import (
     invalidar_file_id_logo,
     obter_bytes_logo_drive,
@@ -769,9 +771,18 @@ def _selecionar_lote_documental(consulta, limite):
     """Seleciona uma página estável; itens concluídos saem da próxima consulta."""
     tamanho = max(1, min(int(limite), 20))
     total = consulta.count()
+    doc = DocumentosQualitativos
+    tipo = func.lower(doc.tipo_documento)
+    dia = func.coalesce(doc.data_entrega, doc.data_publicacao)
+    urgente = tipo.in_(("fato relevante", "aviso aos acionistas", "aviso aos cotistas",
+                        "rendimentos", "nova emissao de cotas", "nova emissão de cotas",
+                        "relatorio gerencial", "relatório gerencial", "apresentação de resultados",
+                        "comunicado ao mercado", "demonstracoes financeiras"))
+    recente = dia >= hoje_brasilia() - timedelta(days=1)
+    prioridade = case((recente & (tipo == "fato relevante"), 0),
+                      (recente & urgente, 1), else_=2)
     ids = [doc.id for doc in consulta.order_by(
-        DocumentosQualitativos.data_atualizacao.asc(),
-        DocumentosQualitativos.id.asc(),
+        prioridade, doc.data_atualizacao.asc(), doc.id.asc(),
     ).limit(tamanho).all()]
     return total, ids
 
@@ -1039,21 +1050,26 @@ def _baixar_pdf_cvm(url_pdf, *, tentativas=3, timeout=(10, 45)):
     documento deve continuar pendente para a próxima rodada, sem transformar uma
     indisponibilidade externa isolada em falha de todo o workflow.
     """
+    if not origem_permitida(url_pdf):
+        return None, "Origem documental não autorizada", False
     codigos_temporarios = {408, 425, 429, 500, 502, 503, 504}
     ultimo_erro = None
     for tentativa in range(1, max(1, int(tentativas)) + 1):
         try:
-            resposta = requests.get(url_pdf, timeout=timeout)
-            if resposta.status_code == 200:
-                return resposta.content, None, False
+            resposta = requests.get(url_pdf, timeout=timeout, allow_redirects=False, stream=True)
+            try:
+                if resposta.status_code == 200:
+                    return ler_limitado(resposta), None, False
+            finally:
+                resposta.close()
             ultimo_erro = f"HTTP {resposta.status_code}"
             temporario = resposta.status_code in codigos_temporarios
             if not temporario:
                 return None, ultimo_erro, False
         except (requests.Timeout, requests.ConnectionError) as exc:
-            ultimo_erro = f"{type(exc).__name__}: {exc}"
-        except requests.RequestException as exc:
-            return None, f"{type(exc).__name__}: {exc}", False
+            ultimo_erro = type(exc).__name__
+        except (requests.RequestException, ValueError) as exc:
+            return None, type(exc).__name__, False
 
         if tentativa < tentativas:
             time.sleep(min(2 ** (tentativa - 1), 4))
@@ -1213,7 +1229,7 @@ def rotina_processar_pendentes(documento_id: int | None = None, ticker: str | No
 
             print(f"🔄 Processando fila: {ticker} (ID {id_doc})...")
 
-            pdf_bytes = b3.baixar_pdf(id_doc)
+            pdf_bytes = b3.baixar_pdf(id_doc, max_bytes=32 * 1024 * 1024)
             if not pdf_bytes:
                 formato_estruturado = b3.ultimo_erro == "FORMATO_NAO_PDF"
                 doc_db.status_processamento = (
@@ -1918,13 +1934,8 @@ def _obter_pdf_rag(doc, drive_manager=None):
             logger.debug("Falha ao baixar PDF RAG do Drive", exc_info=True)
         return None
     url = str(getattr(doc, "url_pdf", "") or "").strip()
-    if url.startswith(("http://", "https://")):
-        try:
-            resp = requests.get(url, timeout=30)
-            if resp.status_code == 200 and _eh_pdf(resp.content):
-                return resp.content
-        except Exception:
-            logger.debug("Falha HTTP ao baixar PDF RAG", exc_info=True)
+    if origem_permitida(url):
+        return _baixar_pdf_cvm(url, tentativas=1, timeout=30)[0]
     return None
 
 

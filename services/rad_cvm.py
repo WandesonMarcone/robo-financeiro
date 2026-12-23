@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from services.datas_documentais import data_fonte
 
-PORTAL = "https://www.rad.cvm.gov.br/ENET/frmConsultaExternaCVM.aspx"
+PORTAL = "https://www.rad.cvm.gov.br/ENETWeb/frmConsultaExternaCVM.aspx"
 DOWNLOAD = "https://www.rad.cvm.gov.br/ENET/frmDownloadDocumento.aspx"
 
 

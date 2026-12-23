@@ -2,11 +2,11 @@ name: Documentos — descoberta e processamento
 
 on:
   schedule:
-    # 08h30 de Brasília: descobre publicações novas.
+    # Horários UTC. Em Brasília, 08h30, 12h30, 17h30, 20h30 e 22h30.
     - cron: '30 11 * * 1-5'
-    # 12h30 e 20h30 de Brasília: processa pendências com orçamento limitado.
-    - cron: '30 15 * * 1-5'
-    - cron: '30 23 * * 1-5'
+    - cron: '30 15,20,23 * * 1-5'
+    - cron: '30 1 * * 2-6'
+    - cron: '30 23 * * 0,6'
   workflow_dispatch:
     inputs:
       modo:
@@ -37,9 +37,11 @@ concurrency:
 jobs:
   documentos:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
@@ -48,38 +50,47 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Instalar Tesseract OCR
-        if: github.event.schedule != '30 11 * * 1-5' && inputs.modo != 'descobrir'
+        if: inputs.modo != 'descobrir'
         # OCR das páginas de imagem dos gerenciais (item 75): sem o binário
         # + pacote `por`, a extração degrada para a camada de texto.
         run: sudo apt-get update -qq && sudo apt-get install -y -qq tesseract-ocr tesseract-ocr-por
 
       - name: Descobrir documentos atuais de FIIs
         id: descobrir_fiis
-        if: github.event.schedule == '30 11 * * 1-5' || (github.event_name == 'workflow_dispatch' && inputs.modo == 'descobrir' && (inputs.classes == 'ambos' || inputs.classes == 'fiis'))
+        if: always() && !cancelled() && steps.deps.outcome == 'success' && (github.event_name == 'schedule' || (inputs.modo == 'descobrir' && (inputs.classes == 'ambos' || inputs.classes == 'fiis')))
         env:
+          AVISO_DOCUMENTAL: ${{ github.event_name == 'schedule' && '1' || '0' }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_ADMIN_ID: ${{ secrets.TELEGRAM_ADMIN_ID }}
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          JANELA_CURTA: ${{ github.event_name == 'schedule' && github.event.schedule != '30 11 * * 1-5' }}
         run: python -m scripts.varredura_fnet_diaria
 
       - name: Descobrir documentos atuais de ações
         id: descobrir_acoes
-        if: always() && !cancelled() && steps.deps.outcome == 'success' && (github.event.schedule == '30 11 * * 1-5' || (github.event_name == 'workflow_dispatch' && inputs.modo == 'descobrir' && (inputs.classes == 'ambos' || inputs.classes == 'acoes')))
+        if: always() && !cancelled() && steps.deps.outcome == 'success' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.modo == 'descobrir' && (inputs.classes == 'ambos' || inputs.classes == 'acoes')))
         env:
+          AVISO_DOCUMENTAL: ${{ github.event_name == 'schedule' && '1' || '0' }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_ADMIN_ID: ${{ secrets.TELEGRAM_ADMIN_ID }}
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           CVM_RAD_ATIVO: ${{ vars.CVM_RAD_ATIVO }}
         run: python -m scripts.varredura_docs_acoes_trimestral
 
       - name: Criar credenciais Google
-        if: contains(fromJSON('["30 15 * * 1-5","30 23 * * 1-5"]'), github.event.schedule) || (github.event_name == 'workflow_dispatch' && inputs.modo == 'processar')
+        id: credenciais
+        if: always() && !cancelled() && steps.deps.outcome == 'success' && (github.event_name == 'schedule' || inputs.modo == 'processar')
         shell: python
         env:
           GOOGLE_CREDS: ${{ secrets.GOOGLE_CREDENTIALS }}
         run: |
           import os
+          os.umask(0o077)
           with open('credenciais.json', 'w', encoding='utf-8') as arquivo:
               arquivo.write(os.environ['GOOGLE_CREDS'])
       - name: Processar documentos pendentes
         id: processar
-        if: contains(fromJSON('["30 15 * * 1-5","30 23 * * 1-5"]'), github.event.schedule) || (github.event_name == 'workflow_dispatch' && inputs.modo == 'processar')
+        if: always() && !cancelled() && steps.credenciais.outcome == 'success' && (github.event_name == 'schedule' || inputs.modo == 'processar')
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
@@ -94,6 +105,9 @@ jobs:
           REFRESH_TOKEN: ${{ secrets.REFRESH_TOKEN }}
           DRIVE_ROOT_FOLDER_ID: ${{ secrets.DRIVE_ROOT_FOLDER_ID }}
         run: python -m scripts.processar_documentos_pendentes --arquivo-resultado "$GITHUB_OUTPUT"
+      - name: Limpar credencial temporária
+        if: always() && steps.credenciais.outcome == 'success'
+        run: rm -f -- credenciais.json
       - name: Avisar administrador sobre conclusão parcial
         if: success() && steps.processar.outputs.status == 'PARCIAL'
         continue-on-error: true

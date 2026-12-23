@@ -11,6 +11,14 @@ from pipeline_dados.coletor_fnet import ColetorFnet, _encontrar_ativo
 
 
 class TesteFnetIsolado(unittest.TestCase):
+    def test_cnpj_fundo_prevalece_e_recusa_ambiguidade(self):
+        a = Ativo(ticker="TEST11", cnpj="12.345.678/0001-90")
+        b = Ativo(ticker="OUTR11", cnpj="12.345.678/0002-90")
+        pares = [(a, ["FUNDO"]), (b, ["FUNDO"])]
+        self.assertIs(_encontrar_ativo("NOVO NOME", pares, "12345678000190"), a)
+        self.assertIsNone(_encontrar_ativo("FUNDO", pares))
+        self.assertIsNone(_encontrar_ativo("TEST11", pares, "12345678000390"))
+
     def test_rastreio_pertence_ao_documento(self):
         campos = {"data_entrega", "data_referencia", "entregue_em",
                   "descoberto_em", "drive_criado_em"}

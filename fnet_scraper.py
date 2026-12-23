@@ -128,8 +128,13 @@ class FnetDownloader:
                 id_doc = item.get('id')
                 data_ref = (item.get('dataReferencia') or '').replace('/', '-')
                 data_entrega = item.get('dataEntrega', '')
-                # A ETIQUETA PERFEITA CONTINUA AQUI
-                tipo_doc = (item.get('tipoDocumento') or 'Documento Sem Tipo').strip().title()
+                categoria = (item.get('categoriaDocumento') or '').strip()
+                tipo_doc = (item.get('tipoDocumento') or '').strip()
+                if categoria.casefold() == 'fato relevante' or not tipo_doc:
+                    tipo_doc = categoria or 'Documento Sem Tipo'
+                elif tipo_doc.casefold().startswith('outros comunicados') and categoria.casefold() == 'comunicado ao mercado':
+                    tipo_doc = categoria
+                tipo_doc = tipo_doc.title()
                 if id_doc:
                     documentos_gerais.append({
                         'id': str(id_doc),
@@ -137,6 +142,7 @@ class FnetDownloader:
                         'data_referencia': data_ref,
                         'data_entrega': data_entrega,
                         'nome_fundo': descricao_fundo,
+                        'cnpj_fundo': item.get('cnpjFundo'),
                         'tipo_doc': tipo_doc
                     })
             time.sleep(1.5) # Pausa maior (1.5s) para o Firewall da B3 não nos pegar

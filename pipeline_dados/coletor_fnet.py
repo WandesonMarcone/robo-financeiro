@@ -1,8 +1,7 @@
 """Coleta de documentos de FIIs no FNET (B3).
 
 Associa cada documento a um ``Ativo`` FII ja cadastrado (ticker e isca de
-nome), nunca cria ``PENDENTE-*`` nem consulta Google Sheets. A FNET nao
-entrega CNPJ; o ticker nao substitui CNPJ em outras coletas.
+nome), nunca cria ``PENDENTE-*`` nem consulta Google Sheets. Prioriza o CNPJ do fundo quando informado pela FNET.
 """
 
 from services.datas_documentais import agora, data_fonte, hoje as hoje_brasil
@@ -68,10 +67,10 @@ class ResultadoVarreduraFnet:
         # a notificação em uma lista interminável.
         self.nomes_sem_ativo = []
 
-    def registrar_documento_novo(self, ticker, tipo, data, id_origem):
+    def registrar_documento_novo(self, ticker, tipo, data, id_origem, entrega=None):
         resumo = self.por_ativo.setdefault(str(ticker), {"ticker": str(ticker), "novos": 0, "documentos": []})
         resumo["novos"] += 1
-        item = {"ticker": str(ticker), "tipo": str(tipo), "data": data.isoformat() if data else None, "id_origem": str(id_origem)}
+        item = {"entrega": entrega.isoformat() if entrega else None, "ticker": str(ticker), "tipo": str(tipo), "data": data.isoformat() if data else None, "id_origem": str(id_origem)}
         if len(resumo["documentos"]) < 30:
             resumo["documentos"].append(item)
         if len(self.documentos_novos) < 120:
@@ -186,7 +185,22 @@ def _pares_fiis(session):
     return pares
 
 
-def _encontrar_ativo(nome_fundo, pares):
+def _cnpj(valor):
+    digitos = re.sub(r"[^0-9]", "", str(valor or ""))
+    return digitos if len(digitos) == 14 and len(set(digitos)) > 1 else None
+
+
+def _encontrar_ativo(nome_fundo, pares, cnpj_fundo=None):
+    chave = _cnpj(cnpj_fundo)
+    if chave:
+        correspondentes = [a for a, _ in pares if _cnpj(a.cnpj) == chave]
+        if len(correspondentes) == 1:
+            return correspondentes[0]
+        if correspondentes:
+            return None
+        # Nunca usar o nome para substituir um CNPJ divergente.
+        pares = [(a, nomes) for a, nomes in pares if not _cnpj(a.cnpj)]
+
     nome = normalizar_texto(nome_fundo)
     if not nome:
         return None
@@ -195,11 +209,9 @@ def _encontrar_ativo(nome_fundo, pares):
         for ativo, iscas in pares:
             if str(ativo.ticker or "").strip().upper() == ticker:
                 return ativo
-    for ativo, iscas in pares:
-        for isca in iscas:
-            if isca in nome:
-                return ativo
-    return None
+        return None
+    opcoes = [a for a, nomes in pares if any(i and i in nome for i in nomes)]
+    return opcoes[0] if len(opcoes) == 1 else None
 
 
 def _parse_data_ref(valor):
@@ -296,7 +308,7 @@ class ColetorFnet:
                     continue
                 vistos.add(id_doc)
 
-                ativo = _encontrar_ativo(nome_fundo, pares)
+                ativo = _encontrar_ativo(nome_fundo, pares, doc.get("cnpj_fundo"))
                 if ativo is None:
                     if not ticker_filtro:
                         resultado.sem_ativo += 1
@@ -350,7 +362,7 @@ class ColetorFnet:
                     )
                     session.commit()
                     resultado.gravados += 1
-                    resultado.registrar_documento_novo(ativo.ticker, tipo_doc, data_referencia, id_doc)
+                    resultado.registrar_documento_novo(ativo.ticker, tipo_doc, data_referencia, id_doc, entrega)
                 except Exception:
                     session.rollback()
                     resultado.falhas_persistencia += 1

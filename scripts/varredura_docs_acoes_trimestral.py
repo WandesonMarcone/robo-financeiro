@@ -33,6 +33,8 @@ def executar(coletor=None):
             ),
         )
         concluido = True
+        from services.alerta_documental import avisar
+        avisar(resultado)
         print(mensagem)
         if parcial:
             print("::warning::RAD indisponível. Confira a fonte antes de publicar.")

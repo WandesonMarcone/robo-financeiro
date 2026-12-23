@@ -90,10 +90,10 @@ class ResultadoColetaDocs:
         self.documentos_novos = []
         self.por_ativo = {}
 
-    def registrar_documento_novo(self, ticker, tipo, data, origem):
+    def registrar_documento_novo(self, ticker, tipo, data, origem, entrega=None):
         bloco = self.por_ativo.setdefault(str(ticker), {"ticker": str(ticker), "novos": 0, "documentos": []})
         bloco["novos"] += 1
-        item = {"ticker": str(ticker), "tipo": str(tipo), "data": data.isoformat() if data else None, "origem": str(origem)}
+        item = {"entrega": entrega.isoformat() if entrega else None, "ticker": str(ticker), "tipo": str(tipo), "data": data.isoformat() if data else None, "origem": str(origem)}
         if len(bloco["documentos"]) < 30:
             bloco["documentos"].append(item)
         if len(self.documentos_novos) < 120:
@@ -442,7 +442,7 @@ class RelatoriosAcoesCVM:
                     )
                     session.commit()
                     resultado.gravados += 1
-                    resultado.registrar_documento_novo(ativo.ticker, categoria, data_pub, link_pdf)
+                    resultado.registrar_documento_novo(ativo.ticker, categoria, data_pub, link_pdf, entrega)
                 except Exception:
                     session.rollback()
                     resultado.falhas_persistencia += 1

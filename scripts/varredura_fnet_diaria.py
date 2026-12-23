@@ -18,6 +18,8 @@ def executar(coletor=None, dias=None):
         concluir_evento(evento, sucesso=not falhou, mensagem=mensagem,
                         erro=resultado.erro or ("Falha parcial de persistência" if falhou else None))
         concluido = True
+        from services.alerta_documental import avisar
+        avisar(resultado)
         print(mensagem)
         if falhou:
             raise RuntimeError(resultado.erro or "FNET_FALHA_PERSISTENCIA")
@@ -32,4 +34,5 @@ def executar(coletor=None, dias=None):
 
 
 if __name__ == "__main__":
-    executar()
+    import os
+    executar(dias=1 if os.getenv("JANELA_CURTA") == "true" else None)
