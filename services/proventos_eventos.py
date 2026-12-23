@@ -120,11 +120,19 @@ def _b3_url(metodo, parametros):
 
 
 def _b3_json(metodo, parametros, http_get=requests.get):
-    resposta = http_get(
-        _b3_url(metodo, parametros),
-        headers={"Accept": "application/json", "User-Agent": "robo-financeiro/2.0"},
-        timeout=20,
-    )
+    for tentativa in range(2):
+        try:
+            resposta = http_get(
+                _b3_url(metodo, parametros),
+                headers={"Accept": "application/json", "User-Agent": "robo-financeiro/2.0"},
+                timeout=20,
+            )
+            if getattr(resposta, "status_code", None) not in (502, 503, 504) or tentativa:
+                break
+        except (requests.Timeout, requests.ConnectionError):
+            if tentativa:
+                raise
+        time.sleep(2)
     if hasattr(resposta, "raise_for_status"):
         resposta.raise_for_status()
     elif int(getattr(resposta, "status_code", 200)) >= 400:

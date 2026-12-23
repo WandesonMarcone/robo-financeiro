@@ -331,6 +331,27 @@ class RunnerPostgresTest(unittest.TestCase):
     def tearDown(self):
         self.engine.dispose()
 
+    def test_0042_rastreio_real_preserva_datas_desconhecidas(self):
+        sql = (RAIZ / "migrations/versions/0042_rastreio_documental.sql").read_text(encoding="utf-8")
+        with self.engine.begin() as conn:
+            conn.execute(text("CREATE TEMP TABLE documentos_qualitativos (id int, id_b3 text,"
+                              " data_publicacao date, status_processamento text) ON COMMIT DROP"))
+            conn.execute(text("CREATE TEMP TABLE snapshots_fiis (id int) ON COMMIT DROP"))
+            conn.execute(text("INSERT INTO documentos_qualitativos VALUES"
+                              " (1, '123', '2026-11-30', 'PENDENTE'),"
+                              " (2, NULL, '2026-12-01', 'PENDENTE_ACAO')"))
+            conn.execute(text(sql))
+            conn.execute(text("INSERT INTO documentos_qualitativos"
+                              " (id, id_b3, data_publicacao, descoberto_em)"
+                              " VALUES (3, '456', '2026-12-21', now())"))
+            conn.execute(text(sql))
+            linhas = conn.execute(text(
+                "SELECT CAST(data_referencia AS text), data_entrega, entregue_em, drive_criado_em"
+                " FROM documentos_qualitativos ORDER BY id")).all()
+            self.assertEqual([tuple(r) for r in linhas], [
+                ("2026-11-30", None, None, None), (None,) * 4, (None,) * 4])
+            conn.execute(text("SELECT walt_observado_em, alavancagem_observada_em FROM snapshots_fiis"))
+
     def test_aplica_tudo_no_postgres_e_ledger_igual_ao_numero_de_arquivos(self):
         tmp, diretorio = _escrever_diretorio(POSTGRES_FIXTURES)
         try:

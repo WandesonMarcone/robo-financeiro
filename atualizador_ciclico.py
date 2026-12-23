@@ -205,98 +205,102 @@ def executar(limite_total=30, orcamento_segundos=540, pausa_segundos=2.0, planil
                                             "limite": limite_total, "orcamento_segundos": orcamento_segundos})
     except Exception:
         evento_id = None
-    fuso = pytz.timezone("America/Sao_Paulo")
-    agora_dt = datetime.datetime.now(fuso)
-    agora_sp = agora_dt.strftime("%d/%m %H:%M")
-    print(
-        f"Atualização cíclica: teto={limite_total}; "
-        f"ticker={ticker_isolado or 'lote'}; "
-        f"ações={len(lote_acoes)}; FIIs={len(lote_fiis)}; "
-        f"orçamento={orcamento_segundos}s."
-    )
-
-    inicio_fiis = clock()
-    atualizacoes_fiis, digest_fiis, destino_fiis = rodar_garimpo_fiis(
-        planilha, agora_dt, agora_sp, fuso,
-        tickers_lote=lote_fiis,
-        pausa_entre_ativos=pausa_segundos,
-        prazo_monotonic=prazo_fiis,
-        clock=clock,
-        sleep=sleep,
-    )
-    duracao_fiis = round(clock() - inicio_fiis, 3)
-    sucesso_fiis = _persistir_lote(destino_fiis, atualizacoes_fiis, "FIIs", sleep=sleep)
-    if sucesso_fiis:
-        tentados = digest_fiis.get("tentados") or []
-        pendentes_fiis = atualizar_pendentes(
-            pendentes_fiis, tentados, digest_fiis.get("falhas") or []
-        )
-        if len(tentados) == len(lote_fiis):
-            cursor_fiis = proximo_fiis
-        _gravar_estado(
-            controle, linha_estado, cursor_acoes, cursor_fiis,
-            pendentes_acoes, pendentes_fiis, agora_sp, sleep=sleep,
-        )
-
-    inicio_acoes = clock()
-    atualizacoes_acoes, digest_acoes, destino_acoes = rodar_garimpo_acoes(
-        planilha, agora_dt, agora_sp, fuso,
-        tickers_lote=lote_acoes,
-        pausa_entre_ativos=pausa_segundos,
-        prazo_monotonic=prazo,
-        clock=clock,
-        sleep=sleep,
-    )
-    duracao_acoes = round(clock() - inicio_acoes, 3)
-    sucesso_acoes = _persistir_lote(destino_acoes, atualizacoes_acoes, "ações", sleep=sleep)
-    if sucesso_acoes:
-        tentados = digest_acoes.get("tentados") or []
-        pendentes_acoes = atualizar_pendentes(
-            pendentes_acoes, tentados, digest_acoes.get("falhas") or []
-        )
-        if len(tentados) == len(lote_acoes):
-            cursor_acoes = proximo_acoes
-        _gravar_estado(
-            controle, linha_estado, cursor_acoes, cursor_fiis,
-            pendentes_acoes, pendentes_fiis, agora_sp, sleep=sleep,
-        )
-
-    saida = {
-        "limite_total": limite_total,
-        "ticker": ticker_isolado or None,
-        "acoes_solicitadas": len(lote_acoes),
-        "fiis_solicitados": len(lote_fiis),
-        "acoes_avancaram": sucesso_acoes,
-        "fiis_avancaram": sucesso_fiis,
-        "duracao_segundos": round(clock() - inicio, 3),
-        "duracao_fiis_segundos": duracao_fiis,
-        "duracao_acoes_segundos": duracao_acoes,
-        "orcamento_segundos": orcamento_segundos,
-    }
-    saida["acoes"] = {"tentados": digest_acoes.get("tentados") or [], "falhas": digest_acoes.get("falhas") or [], "gravacoes": len(atualizacoes_acoes)}
-    saida["fiis"] = {"tentados": digest_fiis.get("tentados") or [], "falhas": digest_fiis.get("falhas") or [], "gravacoes": len(atualizacoes_fiis)}
-    from services.resultados_operacionais import FALHOU, classificar_resultado
-    tentados = len(saida["acoes"]["tentados"]) + len(saida["fiis"]["tentados"])
-    falhas = len(saida["acoes"]["falhas"]) + len(saida["fiis"]["falhas"])
-    # Persistência pendente é uma falha de cobertura, mesmo que a consulta da
-    # fonte tenha respondido. Não marca uma atualização isolada como completa.
-    if lote_acoes and not sucesso_acoes:
-        falhas += 1
-    if lote_fiis and not sucesso_fiis:
-        falhas += 1
-    saida["status"] = classificar_resultado(
-        processados=max(0, tentados - falhas), falhas=falhas,
-    )
     try:
-        registrar_resultado(evento_id, saida)
-        concluir_evento(
-            evento_id, sucesso=saida["status"] != FALHOU, status=saida["status"],
-            mensagem=(f"Ciclo {saida['status'].lower()}: "
-                      f"{len(saida['acoes']['tentados'])} ações e "
-                      f"{len(saida['fiis']['tentados'])} FIIs tentados."),
+        fuso = pytz.timezone("America/Sao_Paulo")
+        agora_dt = datetime.datetime.now(fuso)
+        agora_sp = agora_dt.strftime("%d/%m %H:%M")
+        print(
+            f"Atualização cíclica: teto={limite_total}; "
+            f"ticker={ticker_isolado or 'lote'}; "
+            f"ações={len(lote_acoes)}; FIIs={len(lote_fiis)}; "
+            f"orçamento={orcamento_segundos}s."
         )
-    except Exception:
-        pass
+
+        inicio_fiis = clock()
+        atualizacoes_fiis, digest_fiis, destino_fiis = rodar_garimpo_fiis(
+            planilha, agora_dt, agora_sp, fuso,
+            tickers_lote=lote_fiis,
+            pausa_entre_ativos=pausa_segundos,
+            prazo_monotonic=prazo_fiis,
+            clock=clock,
+            sleep=sleep,
+        )
+        duracao_fiis = round(clock() - inicio_fiis, 3)
+        sucesso_fiis = _persistir_lote(destino_fiis, atualizacoes_fiis, "FIIs", sleep=sleep)
+        if sucesso_fiis:
+            tentados = digest_fiis.get("tentados") or []
+            pendentes_fiis = atualizar_pendentes(
+                pendentes_fiis, tentados, digest_fiis.get("falhas") or []
+            )
+            if len(tentados) == len(lote_fiis):
+                cursor_fiis = proximo_fiis
+            _gravar_estado(
+                controle, linha_estado, cursor_acoes, cursor_fiis,
+                pendentes_acoes, pendentes_fiis, agora_sp, sleep=sleep,
+            )
+
+        inicio_acoes = clock()
+        atualizacoes_acoes, digest_acoes, destino_acoes = rodar_garimpo_acoes(
+            planilha, agora_dt, agora_sp, fuso,
+            tickers_lote=lote_acoes,
+            pausa_entre_ativos=pausa_segundos,
+            prazo_monotonic=prazo,
+            clock=clock,
+            sleep=sleep,
+        )
+        duracao_acoes = round(clock() - inicio_acoes, 3)
+        sucesso_acoes = _persistir_lote(destino_acoes, atualizacoes_acoes, "ações", sleep=sleep)
+        if sucesso_acoes:
+            tentados = digest_acoes.get("tentados") or []
+            pendentes_acoes = atualizar_pendentes(
+                pendentes_acoes, tentados, digest_acoes.get("falhas") or []
+            )
+            if len(tentados) == len(lote_acoes):
+                cursor_acoes = proximo_acoes
+            _gravar_estado(
+                controle, linha_estado, cursor_acoes, cursor_fiis,
+                pendentes_acoes, pendentes_fiis, agora_sp, sleep=sleep,
+            )
+
+        saida = {
+            "limite_total": limite_total,
+            "ticker": ticker_isolado or None,
+            "acoes_solicitadas": len(lote_acoes),
+            "fiis_solicitados": len(lote_fiis),
+            "acoes_avancaram": sucesso_acoes,
+            "fiis_avancaram": sucesso_fiis,
+            "duracao_segundos": round(clock() - inicio, 3),
+            "duracao_fiis_segundos": duracao_fiis,
+            "duracao_acoes_segundos": duracao_acoes,
+            "orcamento_segundos": orcamento_segundos,
+        }
+        saida["acoes"] = {"tentados": digest_acoes.get("tentados") or [], "falhas": digest_acoes.get("falhas") or [], "gravacoes": len(atualizacoes_acoes)}
+        saida["fiis"] = {"tentados": digest_fiis.get("tentados") or [], "falhas": digest_fiis.get("falhas") or [], "gravacoes": len(atualizacoes_fiis)}
+        from services.resultados_operacionais import FALHOU, classificar_resultado
+        tentados = len(saida["acoes"]["tentados"]) + len(saida["fiis"]["tentados"])
+        falhas = len(saida["acoes"]["falhas"]) + len(saida["fiis"]["falhas"])
+        # Persistência pendente é uma falha de cobertura, mesmo que a consulta da
+        # fonte tenha respondido. Não marca uma atualização isolada como completa.
+        if lote_acoes and not sucesso_acoes:
+            falhas += 1
+        if lote_fiis and not sucesso_fiis:
+            falhas += 1
+        saida["status"] = classificar_resultado(
+            processados=max(0, tentados - falhas), falhas=falhas,
+        )
+        if evento_id:
+            registrar_resultado(evento_id, saida)
+            concluir_evento(
+                evento_id, sucesso=saida["status"] != FALHOU, status=saida["status"],
+                mensagem=(f"Ciclo {saida['status'].lower()}: "
+                          f"{len(saida['acoes']['tentados'])} ações e "
+                          f"{len(saida['fiis']['tentados'])} FIIs tentados."),
+            )
+    except Exception as exc:
+        if evento_id:
+            concluir_evento(evento_id, sucesso=False, mensagem="Ciclo interrompido",
+                            erro=type(exc).__name__)
+        raise
     return saida
 
 

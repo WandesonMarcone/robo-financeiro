@@ -8,7 +8,7 @@ def executar(coletor=None):
     evento = iniciar_evento(
         "VARREDURA_DOCUMENTOS_ACOES",
         origem="GITHUB_ACTIONS",
-        mensagem="Descoberta trimestral de documentos de ações iniciada.",
+        mensagem="Descoberta de IPE de documentos de ações iniciada.",
     )
     concluido = False
     try:
@@ -20,8 +20,26 @@ def executar(coletor=None):
         falhou = resultado.status in {
             "erro", "arquivo_indisponivel", "arquivo_invalido"
         } or resultado.falhas_persistencia > 0
+        parcial = str(detalhes.get("rad", "")).startswith("indisponivel:")
+        if parcial:
+            mensagem += " Consulta RAD indisponível. Apenas reconciliação IPE."
+        if detalhes.get("falha_ipe"):
+            parcial = True
+            mensagem += " Reconciliação anual incompleta."
+        if "ultima_entrega_ipe" in detalhes:
+            data = detalhes["ultima_entrega_ipe"] or "desconhecida"
+            mensagem += f" Última entrega do arquivo IPE: {data}."
+            if (detalhes.get("dias_ipe") is None or detalhes["dias_ipe"] > 0) and not str(detalhes.get("rad")).startswith("consultado:"):
+                parcial = True
+                print(f"::warning::Cobertura de hoje não confirmada. Última entrega IPE: {data}.")
+            import os
+            if os.getenv("GITHUB_ENV"):
+                with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+                    env.write(f"ULTIMA_ENTREGA_IPE={data}\n")
+                    env.write("RAD_COBERTURA=" + ("parcial" if parcial or falhou else "consultado") + "\n")
         concluir_evento(
             evento,
+            status="PARCIAL" if parcial and not falhou else None,
             sucesso=not falhou,
             mensagem=mensagem,
             erro=resultado.erro or (
@@ -29,7 +47,11 @@ def executar(coletor=None):
             ),
         )
         concluido = True
+        from services.alerta_documental import avisar
+        avisar(resultado)
         print(mensagem)
+        if parcial:
+            print("::warning::Cobertura parcial de ações. Confira a fonte antes de publicar.")
         if falhou:
             raise RuntimeError(resultado.erro or "CVM_IPE_FALHA_DESCOBERTA")
         return detalhes
@@ -39,7 +61,7 @@ def executar(coletor=None):
                 evento,
                 sucesso=False,
                 erro=type(erro).__name__,
-                mensagem="Falha na descoberta trimestral de documentos de ações.",
+                mensagem="Falha na descoberta de IPE de documentos de ações.",
             )
         raise
 

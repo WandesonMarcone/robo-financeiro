@@ -1,10 +1,10 @@
 """Coleta de documentos de FIIs no FNET (B3).
 
 Associa cada documento a um ``Ativo`` FII ja cadastrado (ticker e isca de
-nome), nunca cria ``PENDENTE-*`` nem consulta Google Sheets. A FNET nao
-entrega CNPJ; o ticker nao substitui CNPJ em outras coletas.
+nome), nunca cria ``PENDENTE-*`` nem consulta Google Sheets. Prioriza o CNPJ do fundo quando informado pela FNET.
 """
 
+from services.datas_documentais import agora, data_fonte, hoje as hoje_brasil
 import unicodedata
 import re
 from datetime import datetime, timedelta
@@ -24,7 +24,7 @@ DIAS_PADRAO = 30
 
 
 def _data_na_janela(data_documento, dias=DIAS_PADRAO, hoje=None, data_minima=None):
-    hoje = hoje or datetime.now().date()
+    hoje = hoje or hoje_brasil()
     if data_minima is None:
         from services.configuracoes_sistema import DATA_MINIMA_DOCUMENTAL
         data_minima = DATA_MINIMA_DOCUMENTAL
@@ -67,10 +67,10 @@ class ResultadoVarreduraFnet:
         # a notificação em uma lista interminável.
         self.nomes_sem_ativo = []
 
-    def registrar_documento_novo(self, ticker, tipo, data, id_origem):
+    def registrar_documento_novo(self, ticker, tipo, data, id_origem, entrega=None):
         resumo = self.por_ativo.setdefault(str(ticker), {"ticker": str(ticker), "novos": 0, "documentos": []})
         resumo["novos"] += 1
-        item = {"ticker": str(ticker), "tipo": str(tipo), "data": data.isoformat() if data else None, "id_origem": str(id_origem)}
+        item = {"entrega": entrega.isoformat() if entrega else None, "ticker": str(ticker), "tipo": str(tipo), "data": data.isoformat() if data else None, "id_origem": str(id_origem)}
         if len(resumo["documentos"]) < 30:
             resumo["documentos"].append(item)
         if len(self.documentos_novos) < 120:
@@ -185,7 +185,22 @@ def _pares_fiis(session):
     return pares
 
 
-def _encontrar_ativo(nome_fundo, pares):
+def _cnpj(valor):
+    digitos = re.sub(r"[^0-9]", "", str(valor or ""))
+    return digitos if len(digitos) == 14 and len(set(digitos)) > 1 else None
+
+
+def _encontrar_ativo(nome_fundo, pares, cnpj_fundo=None):
+    chave = _cnpj(cnpj_fundo)
+    if chave:
+        correspondentes = [a for a, _ in pares if _cnpj(a.cnpj) == chave]
+        if len(correspondentes) == 1:
+            return correspondentes[0]
+        if correspondentes:
+            return None
+        # Nunca usar o nome para substituir um CNPJ divergente.
+        pares = [(a, nomes) for a, nomes in pares if not _cnpj(a.cnpj)]
+
     nome = normalizar_texto(nome_fundo)
     if not nome:
         return None
@@ -194,11 +209,9 @@ def _encontrar_ativo(nome_fundo, pares):
         for ativo, iscas in pares:
             if str(ativo.ticker or "").strip().upper() == ticker:
                 return ativo
-    for ativo, iscas in pares:
-        for isca in iscas:
-            if isca in nome:
-                return ativo
-    return None
+        return None
+    opcoes = [a for a, nomes in pares if any(i and i in nome for i in nomes)]
+    return opcoes[0] if len(opcoes) == 1 else None
 
 
 def _parse_data_ref(valor):
@@ -250,7 +263,7 @@ class ColetorFnet:
         resultado = ResultadoVarreduraFnet(dias)
 
         from services.configuracoes_sistema import DATA_MINIMA_DOCUMENTAL
-        inicio_busca = datetime.now().date() - timedelta(days=dias)
+        inicio_busca = hoje_brasil() - timedelta(days=dias)
         data_busca = (inicio_busca if permitir_backfill else max(inicio_busca, DATA_MINIMA_DOCUMENTAL)).strftime("%d/%m/%Y")
         try:
             if self.capturar_tudo is not None:
@@ -281,16 +294,13 @@ class ColetorFnet:
                     continue
                 data_referencia = _data_referencia_documento(doc)
 
-                if not id_doc or data_referencia is None:
+                entrega, instante = data_fonte(doc.get("data_entrega"))
+                if not id_doc or not (data_referencia or entrega):
                     resultado.ignorados_validacao += 1
                     continue
-                # No backfill, o relatório mensal pode ser entregue agora com
-                # competência do mês anterior. A janela mede a entrega; a
-                # competência continua preservada em data_publicacao.
-                data_janela = (
-                    _parse_data_ref(doc.get("data_entrega")) or data_referencia
-                    if permitir_backfill else data_referencia
-                )
+                # A entrega controla a janela. Para legado sem protocolo, usar
+                # competência só para filtrar, sem inventar uma data de entrega.
+                data_janela = entrega or data_referencia
                 if not _data_na_janela(data_janela, dias, data_minima=False if permitir_backfill else None):
                     resultado.ignorados_validacao += 1
                     continue
@@ -298,7 +308,7 @@ class ColetorFnet:
                     continue
                 vistos.add(id_doc)
 
-                ativo = _encontrar_ativo(nome_fundo, pares)
+                ativo = _encontrar_ativo(nome_fundo, pares, doc.get("cnpj_fundo"))
                 if ativo is None:
                     if not ticker_filtro:
                         resultado.sem_ativo += 1
@@ -320,20 +330,26 @@ class ColetorFnet:
                         .first()
                     )
                     if existe:
+                        if entrega and (not existe.data_entrega or (instante and not existe.entregue_em)):
+                            existe.data_entrega = entrega
+                            existe.entregue_em = instante
+                            session.commit()
                         resultado.ja_existentes += 1
                         continue
                     session.add(
                         DocumentosQualitativos(
                             ativo_id=ativo.id,
                             id_b3=id_doc,
-                            # O modelo legado chama o campo de
-                            # ``data_publicacao``, mas para FNET ele guarda
-                            # a dataReferencia oficial da B3. Ela é a base
-                            # correta para o agrupamento mensal.
-                            data_publicacao=data_referencia,
+                            # Sem competência, usar a entrega só no campo
+                            # obrigatório e como alternativa para a pasta.
+                            data_publicacao=data_referencia or entrega,
+                            data_referencia=data_referencia,
+                            data_entrega=entrega,
+                            entregue_em=instante,
+                            descoberto_em=agora(),
                             tipo_documento=tipo_doc,
                             assunto=(
-                                f"{data_referencia.isoformat()} "
+                                f"{data_referencia.isoformat() if data_referencia else 'SEM_REFERENCIA'} "
                                 f"BACKFILL_GERENCIAL_ENTREGA:{data_janela.isoformat()}"
                                 if permitir_backfill else str(
                                     doc.get("data_referencia")
@@ -346,7 +362,7 @@ class ColetorFnet:
                     )
                     session.commit()
                     resultado.gravados += 1
-                    resultado.registrar_documento_novo(ativo.ticker, tipo_doc, data_referencia, id_doc)
+                    resultado.registrar_documento_novo(ativo.ticker, tipo_doc, data_referencia, id_doc, entrega)
                 except Exception:
                     session.rollback()
                     resultado.falhas_persistencia += 1

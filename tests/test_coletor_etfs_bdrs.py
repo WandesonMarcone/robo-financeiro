@@ -10,7 +10,7 @@ import pandas as pd
 # no teste (o teste não precisa deles).
 _modulo_docs = types.ModuleType("atualizador_documentos")
 _modulo_docs.SessionDB = object
-sys.modules.setdefault("atualizador_documentos", _modulo_docs)
+
 
 from services.coletor_etfs_bdrs import _faltam_dados_cadastro, coletar_instrumento
 
@@ -110,7 +110,7 @@ class ColetarEnriquecimentoTest(unittest.TestCase):
         já buscou para o preço: nenhuma chamada extra de rede."""
         sessao = SessaoColeta(_instrumento())
         PapelFalso.instancias = 0
-        with (mock.patch.dict(sys.modules, {"yfinance": _modulo_yahoo()}),
+        with (mock.patch.dict(sys.modules, {"atualizador_documentos": _modulo_docs, "yfinance": _modulo_yahoo()}),
               mock.patch("urllib.request.urlopen",
                          side_effect=AssertionError("rede extra na coleta")),
               mock.patch("requests.get",
@@ -130,7 +130,7 @@ class ColetarEnriquecimentoTest(unittest.TestCase):
 
     def test_falha_de_enriquecimento_nao_quebra_a_coleta(self):
         sessao = SessaoColeta(_instrumento())
-        with (mock.patch.dict(sys.modules, {"yfinance": _modulo_yahoo()}),
+        with (mock.patch.dict(sys.modules, {"atualizador_documentos": _modulo_docs, "yfinance": _modulo_yahoo()}),
               mock.patch("services.nomes_internacionais.enriquecer_dados",
                          side_effect=RuntimeError("yahoo fora do ar"))):
             resultado = coletar_instrumento(
@@ -152,7 +152,7 @@ class ColetarEnriquecimentoTest(unittest.TestCase):
         info_outro = dict(INFO_NVIDIA, longName="Nvidia Corp",
                           sector="Other", industry="Other",
                           country="Brazil", marketCap=1.0)
-        with (mock.patch.dict(sys.modules, {"yfinance": _modulo_yahoo(info_outro)}),
+        with (mock.patch.dict(sys.modules, {"atualizador_documentos": _modulo_docs, "yfinance": _modulo_yahoo(info_outro)}),
               mock.patch("services.nomes_internacionais.enriquecer_dados",
                          side_effect=AssertionError("não deve enriquecer dado completo"))):
             resultado = coletar_instrumento(

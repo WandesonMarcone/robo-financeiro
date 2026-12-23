@@ -95,7 +95,7 @@ class FnetDownloader:
         url_pesquisa = "https://fnet.bmfbovespa.com.br/fnet/publico/pesquisarGerenciadorDocumentosDados"
         documentos_gerais = []
 
-        # Limite reduzido para 2000 por categoria. Seguro e não dá ban na B3.
+        # Nunca relatar um prefixo truncado como busca completa.
         for start in range(0, 5000, 50):
             params = {
                 'd': '1', 's': str(start), 'l': '50', 
@@ -103,34 +103,53 @@ class FnetDownloader:
                 'dataInicial': data_inicio,
             }
 
-            try:
-                res = self.session.get(url_pesquisa, params=params, headers=self.headers, timeout=15)
-                data = res.json().get('data', [])
+            for tentativa in range(3):
+                try:
+                    res = self.session.get(url_pesquisa, params=params, headers=self.headers, timeout=15)
+                    res.raise_for_status()
+                    resposta = res.json()
+                    if not isinstance(resposta, dict) or not isinstance(resposta.get("data"), list):
+                        raise ValueError("FNET sem lista de documentos")
+                    data = resposta["data"]
+                    total = resposta.get("recordsFiltered")
+                    if not data and total is not None and start < int(total):
+                        raise ValueError("FNET página vazia antes do fim")
+                    break
+                except (requests.RequestException, ValueError, TimeoutError) as exc:
+                    status = getattr(getattr(exc, "response", None), "status_code", None)
+                    if tentativa == 2 or (status and 400 <= status < 500 and status != 429):
+                        raise RuntimeError(f"FNET incompleto, página {start // 50 + 1}: {type(exc).__name__}") from exc
+                    time.sleep(2 ** tentativa)
 
-                if not data:
-                    break 
-
-                for item in data:
-                    descricao_fundo = item.get('descricaoFundo', '').upper()
-                    id_doc = item.get('id')
-                    data_ref = item.get('dataReferencia', '').replace('/', '-')
-                    data_entrega = item.get('dataEntrega', '')
-
-                    # A ETIQUETA PERFEITA CONTINUA AQUI
-                    tipo_doc = item.get('tipoDocumento', 'Documento Sem Tipo').strip().title()
-
-                    if id_doc:
-                        documentos_gerais.append({
-                            'id': str(id_doc),
-                            'data_ref': data_ref,
-                            'data_referencia': data_ref,
-                            'data_entrega': data_entrega,
-                            'nome_fundo': descricao_fundo,
-                            'tipo_doc': tipo_doc
-                        })
-
-                time.sleep(1.5) # Pausa maior (1.5s) para o Firewall da B3 não nos pegar
-            except Exception as e:
+            if not data:
                 break
-
+            for item in data:
+                descricao_fundo = (item.get('descricaoFundo') or '').upper()
+                id_doc = item.get('id')
+                data_ref = (item.get('dataReferencia') or '').replace('/', '-')
+                data_entrega = item.get('dataEntrega', '')
+                categoria = (item.get('categoriaDocumento') or '').strip()
+                tipo_doc = (item.get('tipoDocumento') or '').strip()
+                if categoria.casefold() == 'fato relevante' or not tipo_doc:
+                    tipo_doc = categoria or 'Documento Sem Tipo'
+                elif tipo_doc.casefold().startswith('outros comunicados') and categoria.casefold() == 'comunicado ao mercado':
+                    tipo_doc = categoria
+                tipo_doc = tipo_doc.title()
+                if id_doc:
+                    documentos_gerais.append({
+                        'id': str(id_doc),
+                        'data_ref': data_ref,
+                        'data_referencia': data_ref,
+                        'data_entrega': data_entrega,
+                        'nome_fundo': descricao_fundo,
+                        'cnpj_fundo': item.get('cnpjFundo'),
+                        'tipo_doc': tipo_doc
+                    })
+            time.sleep(1.5) # Pausa maior (1.5s) para o Firewall da B3 não nos pegar
+            if total is not None and start + len(data) >= int(total):
+                break
+            if len(data) != 50 and total is not None:
+                raise RuntimeError(f"FNET página curta a partir de {start}")
+        else:
+            raise RuntimeError("FNET excedeu 5000 resultados, reduza a janela")
         return documentos_gerais

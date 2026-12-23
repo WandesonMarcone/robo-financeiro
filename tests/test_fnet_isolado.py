@@ -11,6 +11,58 @@ from pipeline_dados.coletor_fnet import ColetorFnet, _encontrar_ativo
 
 
 class TesteFnetIsolado(unittest.TestCase):
+    def test_cnpj_fundo_prevalece_e_recusa_ambiguidade(self):
+        a = Ativo(ticker="TEST11", cnpj="12.345.678/0001-90")
+        b = Ativo(ticker="OUTR11", cnpj="12.345.678/0002-90")
+        pares = [(a, ["FUNDO"]), (b, ["FUNDO"])]
+        self.assertIs(_encontrar_ativo("NOVO NOME", pares, "12345678000190"), a)
+        self.assertIsNone(_encontrar_ativo("FUNDO", pares))
+        self.assertIsNone(_encontrar_ativo("TEST11", pares, "12345678000390"))
+
+    def test_rastreio_pertence_ao_documento(self):
+        campos = {"data_entrega", "data_referencia", "entregue_em",
+                  "descoberto_em", "drive_criado_em"}
+        self.assertTrue(campos.issubset(DocumentosQualitativos.__table__.columns.keys()))
+        self.assertTrue(campos.isdisjoint(Ativo.__table__.columns.keys()))
+
+    def test_rotina_normal_considera_entrega_recente_e_preserva_competencia(self):
+        engine = create_engine("sqlite:///:memory:")
+        Base.metadata.create_all(engine)
+        sessao = sessionmaker(bind=engine)()
+        try:
+            sessao.add(Ativo(ticker="GARE11", cnpj="00.000.000/0001-01", tipo=TipoAtivo.FII))
+            sessao.commit()
+            competencia = date.today() - timedelta(days=34)
+            entrega = date.today() - timedelta(days=3)
+            doc = {"id": "1397612", "nome_fundo": "GUARDIAN REAL ESTATE",
+                   "tipo_doc": "Relatório gerencial",
+                   "data_referencia": competencia.strftime("%d-%m-%Y"),
+                   "data_entrega": entrega.strftime("%d/%m/%Y") + " 18:40"}
+            resultado = ColetorFnet(session=sessao, capturar_tudo=lambda _: [doc]).coletar(
+                dias=30, permitir_backfill=False)
+            self.assertEqual(resultado.gravados, 1)
+            self.assertEqual(sessao.query(DocumentosQualitativos).one().data_entrega, entrega)
+            self.assertEqual(sessao.query(DocumentosQualitativos).one().data_publicacao, competencia)
+        finally:
+            sessao.close()
+            engine.dispose()
+
+    def test_entrega_sem_competencia_mantem_referencia_nula(self):
+        engine = create_engine("sqlite:///:memory:")
+        self.addCleanup(engine.dispose)
+        Base.metadata.create_all(engine)
+        with sessionmaker(bind=engine)() as sessao:
+            sessao.add(Ativo(ticker="GARE11", cnpj="00.000.000/0001-01", tipo=TipoAtivo.FII))
+            sessao.commit()
+            entrega = date.today() - timedelta(days=3)
+            doc = {"id": "1397612", "nome_fundo": "GUARDIAN REAL ESTATE",
+                   "tipo_doc": "Relatório gerencial", "data_entrega": entrega.isoformat()}
+            ColetorFnet(session=sessao, capturar_tudo=lambda _: [doc]).coletar(dias=30)
+            salvo = sessao.query(DocumentosQualitativos).one()
+            self.assertEqual(salvo.data_entrega, entrega)
+            self.assertIsNone(salvo.data_referencia)
+            self.assertIsNone(salvo.entregue_em)
+
     def test_backfill_considera_entrega_recente_e_preserva_competencia(self):
         engine = create_engine("sqlite:///:memory:")
         Base.metadata.create_all(engine)

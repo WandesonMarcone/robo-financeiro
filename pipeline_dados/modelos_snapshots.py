@@ -96,6 +96,8 @@ class SnapshotFii(BaseSnapshots):
     pvp = Column(Numeric, nullable=True)
     dy = Column(Numeric, nullable=True)
     qtd_imoveis = Column(Integer, nullable=True)
+    walt_observado_em = Column(Date, nullable=True)
+    alavancagem_observada_em = Column(Date, nullable=True)
     walt = Column(String, nullable=True)
     alavancagem = Column(String, nullable=True)
     liquidez = Column(Numeric, nullable=True)

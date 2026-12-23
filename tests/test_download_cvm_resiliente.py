@@ -9,13 +9,30 @@ from atualizador_documentos import _baixar_pdf_cvm
 
 
 class TesteDownloadCvmResiliente(unittest.TestCase):
+    @patch("atualizador_documentos.requests.get")
+    def test_bloqueia_origem_nao_oficial(self, get):
+        self.assertIsNone(_baixar_pdf_cvm("https://example.org/doc.pdf")[0])
+        get.assert_not_called()
+
+    @patch("atualizador_documentos.requests.get")
+    def test_recusa_html_e_fecha_resposta(self, get):
+        resposta = get.return_value
+        resposta.status_code = 200
+        resposta.headers = {}
+        resposta.iter_content.return_value = [b"<html>"]
+        self.assertIsNone(_baixar_pdf_cvm("https://www.rad.cvm.gov.br/ENET/frmDownloadDocumento.aspx")[0])
+        resposta.close.assert_called_once()
+        self.assertFalse(get.call_args.kwargs["allow_redirects"])
+
     @patch("atualizador_documentos.time.sleep")
     @patch("atualizador_documentos.requests.get")
     def test_repete_timeout_e_recupera(self, get, _sleep):
         sucesso = Mock(status_code=200, content=b"%PDF-ok")
+        sucesso.headers = {}
+        sucesso.iter_content.return_value = [b"%PDF-ok"]
         get.side_effect = [requests.Timeout("CVM lenta"), sucesso]
 
-        conteudo, erro, temporario = _baixar_pdf_cvm("https://cvm/doc.pdf")
+        conteudo, erro, temporario = _baixar_pdf_cvm("https://www.rad.cvm.gov.br/ENET/frmDownloadDocumento.aspx?numProtocolo=123")
 
         self.assertEqual(conteudo, b"%PDF-ok")
         self.assertIsNone(erro)
@@ -28,7 +45,7 @@ class TesteDownloadCvmResiliente(unittest.TestCase):
         get.side_effect = requests.Timeout("CVM lenta")
 
         conteudo, erro, temporario = _baixar_pdf_cvm(
-            "https://cvm/doc.pdf", tentativas=3
+            "https://www.rad.cvm.gov.br/ENET/frmDownloadDocumento.aspx?numProtocolo=123", tentativas=3
         )
 
         self.assertIsNone(conteudo)
@@ -40,7 +57,7 @@ class TesteDownloadCvmResiliente(unittest.TestCase):
     def test_erro_definitivo_nao_e_repetido(self, get):
         get.return_value = Mock(status_code=404, content=b"")
 
-        conteudo, erro, temporario = _baixar_pdf_cvm("https://cvm/doc.pdf")
+        conteudo, erro, temporario = _baixar_pdf_cvm("https://www.rad.cvm.gov.br/ENET/frmDownloadDocumento.aspx?numProtocolo=123")
 
         self.assertIsNone(conteudo)
         self.assertEqual(erro, "HTTP 404")

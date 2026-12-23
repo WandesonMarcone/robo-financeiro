@@ -10,7 +10,9 @@ from datetime import datetime, timedelta, timezone
 import config
 from fnet_scraper import FnetDownloader
 from modules.utils import conectar_gspread
-from sqlalchemy import or_
+from sqlalchemy import or_, case, func
+from services.pdf_publico import origem_permitida, ler_limitado
+from services.datas_documentais import hoje as hoje_brasilia
 from services.logo_service import (
     invalidar_file_id_logo,
     obter_bytes_logo_drive,
@@ -420,6 +422,19 @@ def enviar_relatorio_processamento_documental(detalhes):
         f"FIIs: {fii.get('processados', 0)} processados · {fii.get('salvo_drive', 0)} salvos · {fii.get('revisao', 0)} revisão · {fii.get('erros', 0)} erros",
         f"Ações: {acoes.get('processados', 0)} processadas · {acoes.get('salvo_drive', 0)} salvos · {acoes.get('revisao', 0)} revisão · {acoes.get('erros', 0)} erros",
     ]
+    if os.getenv("ULTIMA_ENTREGA_IPE"):
+        linhas.append("Última entrega no arquivo de ações da CVM: " + os.environ["ULTIMA_ENTREGA_IPE"])
+    if os.getenv("RAD_COBERTURA"):
+        linhas.append("Consulta de ações · " + os.environ["RAD_COBERTURA"])
+    saldo = detalhes.get("saldo")
+    if saldo is not None:
+        linhas[0] = "📑 Processamento documental · " + detalhes.get("status", "lote")
+        linhas.append(f"Fila restante: {saldo['acoes']} ações e {saldo['fii']} FIIs. "
+                      f"Revisão manual: {saldo['revisao']}.")
+        if saldo["acima_24h"]:
+            linhas.append(f"⚠️ {saldo['acima_24h']} pendente(s) há mais de 24h desde a descoberta.")
+        if saldo["sem_horario"]:
+            linhas.append(f"Sem horário de descoberta: {saldo['sem_horario']}.")
     # Retry de erros (acoplado ao processamento das 20:30): o resumo leva
     # as contagens e o alerta quando há erro persistente (limite de
     # tentativas esgotado), para o administrador não depender do painel.
@@ -440,6 +455,9 @@ def enviar_relatorio_processamento_documental(detalhes):
         if lote.get("erro"):
             linhas.append(str(lote["erro"]))
     itens = list(fii.get("itens") or []) + list(acoes.get("itens") or [])
+    if len(itens) > 40:
+        linhas.append("Primeiros 40 itens abaixo. Lista completa na Central.")
+        itens = itens[:40]
     if itens:
         linhas.extend(["", "Detalhes do lote:"])
         rotulos = {
@@ -757,9 +775,18 @@ def _selecionar_lote_documental(consulta, limite):
     """Seleciona uma página estável; itens concluídos saem da próxima consulta."""
     tamanho = max(1, min(int(limite), 20))
     total = consulta.count()
+    doc = DocumentosQualitativos
+    tipo = func.lower(doc.tipo_documento)
+    dia = func.coalesce(doc.data_entrega, doc.data_publicacao)
+    urgente = tipo.in_(("fato relevante", "aviso aos acionistas", "aviso aos cotistas",
+                        "rendimentos", "nova emissao de cotas", "nova emissão de cotas",
+                        "relatorio gerencial", "relatório gerencial", "apresentação de resultados",
+                        "comunicado ao mercado", "demonstracoes financeiras"))
+    recente = dia >= hoje_brasilia() - timedelta(days=1)
+    prioridade = case((recente & (tipo == "fato relevante"), 0),
+                      (recente & urgente, 1), else_=2)
     ids = [doc.id for doc in consulta.order_by(
-        DocumentosQualitativos.data_atualizacao.asc(),
-        DocumentosQualitativos.id.asc(),
+        prioridade, doc.data_atualizacao.asc(), doc.id.asc(),
     ).limit(tamanho).all()]
     return total, ids
 
@@ -1027,21 +1054,26 @@ def _baixar_pdf_cvm(url_pdf, *, tentativas=3, timeout=(10, 45)):
     documento deve continuar pendente para a próxima rodada, sem transformar uma
     indisponibilidade externa isolada em falha de todo o workflow.
     """
+    if not origem_permitida(url_pdf):
+        return None, "Origem documental não autorizada", False
     codigos_temporarios = {408, 425, 429, 500, 502, 503, 504}
     ultimo_erro = None
     for tentativa in range(1, max(1, int(tentativas)) + 1):
         try:
-            resposta = requests.get(url_pdf, timeout=timeout)
-            if resposta.status_code == 200:
-                return resposta.content, None, False
+            resposta = requests.get(url_pdf, timeout=timeout, allow_redirects=False, stream=True)
+            try:
+                if resposta.status_code == 200:
+                    return ler_limitado(resposta), None, False
+            finally:
+                resposta.close()
             ultimo_erro = f"HTTP {resposta.status_code}"
             temporario = resposta.status_code in codigos_temporarios
             if not temporario:
                 return None, ultimo_erro, False
         except (requests.Timeout, requests.ConnectionError) as exc:
-            ultimo_erro = f"{type(exc).__name__}: {exc}"
-        except requests.RequestException as exc:
-            return None, f"{type(exc).__name__}: {exc}", False
+            ultimo_erro = type(exc).__name__
+        except (requests.RequestException, ValueError) as exc:
+            return None, type(exc).__name__, False
 
         if tentativa < tentativas:
             time.sleep(min(2 ** (tentativa - 1), 4))
@@ -1090,8 +1122,28 @@ def reclassificar_apresentacoes_resultados_acoes(session=None):
 
 
 
+def _vincular_pdf(session, doc, gerente, link):
+    """Não fundir documentos de protocolos diferentes que usam o mesmo PDF."""
+    from services.datas_documentais import data_fonte
+    doc.url_pdf = link
+    meta = getattr(gerente, "ultimo_pdf", None)
+    if not isinstance(meta, dict):
+        return
+    doc.drive_criado_em = data_fonte(meta.get("createdTime"))[1]
+    resumo = meta.get("sha256Checksum")
+    if resumo:
+        # O índice legado de hash é único. A cópia de outro protocolo fica
+        # rastreável no Drive sem perder o vínculo nem violar a constraint.
+        with session.no_autoflush:
+            outro = session.query(DocumentosQualitativos.id).filter(
+                DocumentosQualitativos.hash_sha256 == resumo,
+                DocumentosQualitativos.id != doc.id,
+            ).first()
+        doc.hash_sha256 = None if outro else resumo
+
+
 def rotina_processar_pendentes(documento_id: int | None = None, ticker: str | None = None,
-                              limite: int = 20):
+                              limite: int = 20, prazo=None):
     """Processa pendentes FII, opcionalmente de um único documento ou ativo."""
     resultado = ResultadoProcessamento("PENDENTE")
     ticker = str(ticker or "").strip().upper() or None
@@ -1132,18 +1184,23 @@ def rotina_processar_pendentes(documento_id: int | None = None, ticker: str | No
     print(f"⚙️ Processando {len(pendentes_ids)} documentos na fila...")
 
     for doc_id in pendentes_ids:
+        if prazo is not None and time.monotonic() >= prazo:
+            break
+        temp_filename = None
         # 2. 🟢 ABRE UMA NOVA SESSÃO EXCLUSIVA PARA ESTE ARQUIVO
         session = SessionDB()
         notificacao = None
-        temp_filename = None
         try:
-            doc_db = session.query(DocumentosQualitativos).filter_by(id=doc_id).first()
+            doc_db = (session.query(DocumentosQualitativos)
+                      .filter_by(id=doc_id, status_processamento=resultado.status_fila)
+                      .with_for_update(skip_locked=True).first())
             if not doc_db:
                 continue
 
             ticker = doc_db.ativo.ticker
             id_doc = doc_db.id_b3
-            data_ref = doc_db.assunto
+            competencia = doc_db.data_referencia or doc_db.data_publicacao
+            data_ref = competencia.strftime("%d-%m-%Y")
 
             # Refitro da regra: legado com tipo oficial específico fora dos
             # tipos permitidos é arquivado com registro, sem download, sem
@@ -1176,7 +1233,7 @@ def rotina_processar_pendentes(documento_id: int | None = None, ticker: str | No
 
             print(f"🔄 Processando fila: {ticker} (ID {id_doc})...")
 
-            pdf_bytes = b3.baixar_pdf(id_doc)
+            pdf_bytes = b3.baixar_pdf(id_doc, max_bytes=32 * 1024 * 1024)
             if not pdf_bytes:
                 formato_estruturado = b3.ultimo_erro == "FORMATO_NAO_PDF"
                 doc_db.status_processamento = (
@@ -1193,8 +1250,9 @@ def rotina_processar_pendentes(documento_id: int | None = None, ticker: str | No
                 )
                 continue
 
-            temp_filename = f"/tmp/{ticker}_{id_doc}.pdf"
-            with open(temp_filename, "wb") as f: f.write(pdf_bytes)
+            with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as f:
+                temp_filename = f.name
+                f.write(pdf_bytes)
 
             # Primeiras páginas de verdade (o prompt promete 12): capa
             # sozinha induziu "Prospecto" num gerencial (KNRI11).
@@ -1216,13 +1274,12 @@ def rotina_processar_pendentes(documento_id: int | None = None, ticker: str | No
             )
             nome_limpo = nome_limpo or "Outros"
 
-            partes_data = data_ref.split('-')
-            mes_pasta = f"{partes_data[2]}-{partes_data[1]}" if len(partes_data) == 3 else datetime.now().strftime("%Y-%m")
-
+            mes_pasta = competencia.strftime("%Y-%m")
             if acao == "salvar" and texto_pdf:
                 print(f"🤖 IA tem {confianca}% de certeza. Auto-salvando '{nome_limpo}' para {ticker}...")
                 link_gerado = drive_manager.upload_pdf_organizado(
                     caminho_arquivo=temp_filename,
+                    documento_id=doc_id,
                     nome_arquivo=f"{nome_limpo}_{data_ref}_{id_doc}.pdf",
                     ticker=ticker,
                     mes_ref=mes_pasta,
@@ -1230,7 +1287,7 @@ def rotina_processar_pendentes(documento_id: int | None = None, ticker: str | No
                 )
 
                 if link_gerado:
-                    doc_db.url_pdf = link_gerado
+                    _vincular_pdf(session, doc_db, drive_manager, link_gerado)
                     doc_db.tipo_documento = nome_limpo
                     doc_db.status_processamento = "SALVO_DRIVE"
                     resultado.salvo_drive += 1
@@ -1357,6 +1414,7 @@ def rotina_processar_pendentes(documento_id: int | None = None, ticker: str | No
                 print(f"⚠️ IA incerta ({confianca}%, {motivo_decisao}). Enviando para revisão manual mantendo o tipo oficial '{nome_limpo}'...")
                 file_id, link_gerado = drive_manager.upload_pdf_revisao(
                     caminho_arquivo=temp_filename,
+                    documento_id=doc_id,
                     nome_arquivo=_nome_revisao(
                         ticker, nome_limpo, data_ref, id_doc
                     ),
@@ -1364,7 +1422,7 @@ def rotina_processar_pendentes(documento_id: int | None = None, ticker: str | No
 
                 if file_id:
                     doc_db.status_processamento = "AGUARDANDO_REVISAO"
-                    doc_db.url_pdf = link_gerado
+                    _vincular_pdf(session, doc_db, drive_manager, link_gerado)
                     doc_db.resumo_ia = _resumo_dupla_checagem(
                         detalhes, doc_db.resumo_ia
                     )
@@ -1450,7 +1508,7 @@ def rotina_de_atualizacao_em_massa(dias=30, session=None, capturar_tudo=None):
     return resultado
 
 def rotina_processar_acoes(ticker: str | None = None, documento_id: int | None = None,
-                          limite: int = 20):
+                          limite: int = 20, prazo=None):
     """Esteira de IA dos documentos CVM pendentes, opcionalmente de um único ativo."""
     resultado = ResultadoProcessamento("PENDENTE_ACAO")
     ticker = str(ticker or "").strip().upper() or None
@@ -1480,18 +1538,23 @@ def rotina_processar_acoes(ticker: str | None = None, documento_id: int | None =
     print(f"⚙️ Processando {len(pendentes_ids)} documentos de AÇÕES na fila...")
 
     for doc_id in pendentes_ids:
+        if prazo is not None and time.monotonic() >= prazo:
+            break
+        temp_filename = None
         # 2. 🟢 SESSÃO EXCLUSIVA POR AÇÃO
         session = SessionDB()
         notificacao = None
         try:
-            doc_db = session.query(DocumentosQualitativos).filter_by(id=doc_id).first()
+            doc_db = (session.query(DocumentosQualitativos)
+                      .filter_by(id=doc_id, status_processamento=resultado.status_fila)
+                      .with_for_update(skip_locked=True).first())
             if not doc_db:
                 continue
 
             ticker = doc_db.ativo.ticker
             url_pdf = doc_db.url_pdf
 
-            mes_pasta = doc_db.data_publicacao.strftime("%Y-%m") if doc_db.data_publicacao else datetime.now().strftime("%Y-%m")
+            mes_pasta = (doc_db.data_referencia or doc_db.data_publicacao).strftime("%Y-%m")
             data_str = doc_db.data_publicacao.strftime("%Y-%m-%d") if doc_db.data_publicacao else "SEM_DATA"
 
             print(f"🔄 IA Lendo: {ticker} (Data: {data_str})...")
@@ -1526,8 +1589,9 @@ def rotina_processar_acoes(ticker: str | None = None, documento_id: int | None =
                 )
                 continue
 
-            temp_filename = f"/tmp/{ticker}_cvm_temp.pdf"
-            with open(temp_filename, "wb") as f: f.write(pdf_bytes)
+            with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as f:
+                temp_filename = f.name
+                f.write(pdf_bytes)
 
             # Primeiras páginas de verdade, como na fila de FIIs.
             texto_pdf = _extrair_texto_paginas(
@@ -1577,13 +1641,14 @@ def rotina_processar_acoes(ticker: str | None = None, documento_id: int | None =
             if not texto_pdf:
                 file_id, link_gerado = drive_manager.upload_pdf_revisao(
                     caminho_arquivo=temp_filename,
+                    documento_id=doc_id,
                     nome_arquivo=_nome_revisao(
                         ticker, nome_limpo, data_str, doc_db.id
                     ),
                 )
                 if file_id:
                     doc_db.status_processamento = "AGUARDANDO_REVISAO"
-                    doc_db.url_pdf = link_gerado
+                    _vincular_pdf(session, doc_db, drive_manager, link_gerado)
                     resultado.revisao += 1
                     print(f"🚧 {ticker} enviado para revisão manual.")
                 else:
@@ -1592,6 +1657,7 @@ def rotina_processar_acoes(ticker: str | None = None, documento_id: int | None =
             else:
                 link_gerado = drive_manager.upload_pdf_organizado(
                     caminho_arquivo=temp_filename,
+                    documento_id=doc_id,
                     nome_arquivo=f"{nome_limpo}_{data_str}.pdf",
                     ticker=ticker,
                     mes_ref=mes_pasta,
@@ -1599,7 +1665,7 @@ def rotina_processar_acoes(ticker: str | None = None, documento_id: int | None =
                 )
 
                 if link_gerado:
-                    doc_db.url_pdf = link_gerado
+                    _vincular_pdf(session, doc_db, drive_manager, link_gerado)
                     doc_db.tipo_documento = nome_limpo
                     doc_db.status_processamento = "SALVO_DRIVE"
                     resultado.salvo_drive += 1
@@ -1637,7 +1703,6 @@ def rotina_processar_acoes(ticker: str | None = None, documento_id: int | None =
             )
             if notificacao:
                 resultado.notificados += notificar_documento_disponivel(**notificacao)
-            if os.path.exists(temp_filename): os.remove(temp_filename)
             time.sleep(3) 
             
         except Exception as e:
@@ -1653,8 +1718,12 @@ def rotina_processar_acoes(ticker: str | None = None, documento_id: int | None =
             except Exception:
                 session.rollback()
         finally:
-            # 4. 🔴 FECHA SESSÃO
             session.close()
+            if temp_filename:
+                try:
+                    os.remove(temp_filename)
+                except OSError:
+                    logger.warning("Não foi possível limpar o temporário %s", doc_id)
     logger.info(
         "Fila PENDENTE_ACAO encerrada: processados=%s salvo_drive=%s revisao=%s erros=%s notificados=%s",
         resultado.processados,
@@ -1869,13 +1938,8 @@ def _obter_pdf_rag(doc, drive_manager=None):
             logger.debug("Falha ao baixar PDF RAG do Drive", exc_info=True)
         return None
     url = str(getattr(doc, "url_pdf", "") or "").strip()
-    if url.startswith(("http://", "https://")):
-        try:
-            resp = requests.get(url, timeout=30)
-            if resp.status_code == 200 and _eh_pdf(resp.content):
-                return resp.content
-        except Exception:
-            logger.debug("Falha HTTP ao baixar PDF RAG", exc_info=True)
+    if origem_permitida(url):
+        return _baixar_pdf_cvm(url, tentativas=1, timeout=30)[0]
     return None
 
 

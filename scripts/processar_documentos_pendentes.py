@@ -2,6 +2,9 @@
 
 from datetime import date, datetime, timedelta
 import argparse
+import time
+from services.fila_documental import drenar
+from services.datas_documentais import agora, hoje
 import logging
 
 from sqlalchemy import func, or_
@@ -25,7 +28,8 @@ LIMITE_POR_CLASSE = 20
 
 def arquivar_fora_da_janela(referencia=None, session=None):
     """Retira da fila ativa o histórico anterior ao escopo atual do projeto."""
-    referencia = referencia or date.today()
+    referencia = referencia or hoje()
+    janela = func.coalesce(DocumentosQualitativos.data_entrega, DocumentosQualitativos.data_publicacao)
     if isinstance(referencia, datetime):
         referencia = referencia.date()
     propria = session is None
@@ -51,9 +55,9 @@ def arquivar_fora_da_janela(referencia=None, session=None):
                 )
             ),
             or_(
-                DocumentosQualitativos.data_publicacao.is_(None),
-                DocumentosQualitativos.data_publicacao < inicio_fiis,
-                DocumentosQualitativos.data_publicacao > referencia,
+                janela.is_(None),
+                janela < inicio_fiis,
+                janela > referencia,
             ),
         ).update(
             {DocumentosQualitativos.status_processamento: "FORA_JANELA"},
@@ -62,9 +66,9 @@ def arquivar_fora_da_janela(referencia=None, session=None):
         acoes = session.query(DocumentosQualitativos).filter(
             DocumentosQualitativos.status_processamento == "PENDENTE_ACAO",
             or_(
-                DocumentosQualitativos.data_publicacao.is_(None),
-                DocumentosQualitativos.data_publicacao < inicio_acoes,
-                DocumentosQualitativos.data_publicacao > referencia,
+                janela.is_(None),
+                janela < inicio_acoes,
+                janela > referencia,
             ),
         ).update(
             {DocumentosQualitativos.status_processamento: "FORA_JANELA"},
@@ -144,7 +148,23 @@ def _executar_retry_erros():
         return detalhes
 
 
+def medir_fila():
+    doc = DocumentosQualitativos
+    limite = agora() - timedelta(hours=24)
+    with SessionDB() as sessao:
+        estados = ("PENDENTE", "PENDENTE_ACAO")
+        consulta = sessao.query(doc).filter(doc.status_processamento.in_(estados))
+        return {
+            "fii": consulta.filter(doc.status_processamento == estados[0]).count(),
+            "acoes": consulta.filter(doc.status_processamento == estados[1]).count(),
+            "acima_24h": consulta.filter(doc.descoberto_em < limite).count(),
+            "sem_horario": consulta.filter(doc.descoberto_em.is_(None)).count(),
+            "revisao": sessao.query(doc).filter(doc.status_processamento == "AGUARDANDO_REVISAO").count(),
+        }
+
+
 def main(arquivo_resultado=None):
+    prazo = time.monotonic() + 25 * 60
     evento = iniciar_evento(
         "PROCESSAMENTO_DOCUMENTAL",
         origem="GITHUB_ACTIONS",
@@ -170,18 +190,22 @@ def main(arquivo_resultado=None):
         # voltar a disparar as 07:30, a guarda de 1 retry/dia impede
         # duplicar a tentativa no mesmo dia.
         retry_detalhes = _executar_retry_erros()
-        fii = rotina_processar_pendentes(limite=LIMITE_POR_CLASSE)
-        acoes = rotina_processar_acoes(limite=LIMITE_POR_CLASSE)
+        totais, saldo = drenar({
+            "fii": lambda **kw: _detalhes(rotina_processar_pendentes(**kw)),
+            "acoes": lambda **kw: _detalhes(rotina_processar_acoes(**kw)),
+        }, medir_fila, prazo, limite=LIMITE_POR_CLASSE)
         detalhes = {
             "fora_janela": fora_janela,
             "resultados_reclassificados": resultados_reclassificados,
             "retry_erros": retry_detalhes,
-            "fii": _detalhes(fii),
-            "acoes": _detalhes(acoes),
+            "fii": totais.get("fii", _detalhes(None)),
+            "acoes": totais.get("acoes", _detalhes(None)),
+            "saldo": saldo,
         }
         erro = detalhes["fii"]["erro"] or detalhes["acoes"]["erro"]
         total_erros = detalhes["fii"]["erros"] + detalhes["acoes"]["erros"]
-        pendentes = detalhes["fii"]["sem_fonte"] + detalhes["acoes"]["adiados"]
+        pendentes = (saldo["fii"] + saldo["acoes"] + retry_detalhes["ainda_em_erro"]
+                     + retry_detalhes["persistentes"] + int(bool(retry_detalhes["erro"])))
 
         # Só usa PDFs que acabaram de ser confirmados no Drive; nunca infere
         # setor de FII a partir de preço, ticker ou fonte não documental.
@@ -196,7 +220,6 @@ def main(arquivo_resultado=None):
         )
         detalhes["taxonomia"] = taxonomia
         from atualizador_documentos import enviar_relatorio_processamento_documental
-        detalhes["telegram_resumo_enviado"] = enviar_relatorio_processamento_documental(detalhes)
         estado = classificar_resultado(
             # A fila conta cada tentativa como "processada", inclusive downloads
             # com erro. Só os itens sem erro podem sustentar um resultado parcial.
@@ -208,6 +231,7 @@ def main(arquivo_resultado=None):
             pendentes=pendentes,
         )
         detalhes["status"] = estado
+        detalhes["telegram_resumo_enviado"] = enviar_relatorio_processamento_documental(detalhes)
         registrar_resultado(evento, detalhes)
         mensagem = (
             (f"Processamento documental {estado.lower()}: ")
@@ -215,6 +239,7 @@ def main(arquivo_resultado=None):
             f"ações={detalhes['acoes']['processados']}, "
             f"Drive={detalhes['fii']['salvo_drive'] + detalhes['acoes']['salvo_drive']}, "
             f"revisão={detalhes['fii']['revisao'] + detalhes['acoes']['revisao']}, "
+            f"saldo FIIs={saldo['fii']}, saldo ações={saldo['acoes']}, >24h={saldo['acima_24h']}, "
             f"setores corrigidos={taxonomia.get('quantidade_corrigida', 0)}, "
             f"resultados reclassificados={resultados_reclassificados}, "
             f"histórico fora da janela={fora_janela['fiis'] + fora_janela['acoes']}, "

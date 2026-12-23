@@ -335,6 +335,8 @@ class TesteRetryAcopladoAoProcessamento2030(unittest.TestCase):
         with patch.object(script, "iniciar_evento", return_value=1), \
              patch.object(script, "concluir_evento", concluir), \
              patch.object(script, "registrar_resultado", registrar), \
+             patch.object(script, "medir_fila", return_value={
+                 "fii": 0, "acoes": 0, "acima_24h": 0, "sem_horario": 0, "revisao": 0}), \
              patch.object(script, "arquivar_fora_da_janela", return_value={
                  "fiis": 0, "acoes": 0, "inicio_fiis": "2026-12-01",
                  "inicio_acoes": "2026-12-01", "fim": "2026-12-11"}), \
