@@ -505,7 +505,7 @@ jobs:
               def __getitem__(self,k): return 'publico'
           with requests.Session() as h:
               d=hoje()-timedelta(days=1)
-              r=consultar(h,Mapa(),{'Fato Relevante','Aviso aos Acionistas','Comunicado ao Mercado'},d,d)
+              r=consultar(h,Mapa(ok=True),{'Fato Relevante','Aviso aos Acionistas','Comunicado ao Mercado'},d,d)
               print('RAD',d,len(r))
               if r:
                   a=h.get(r[0]['link'],timeout=15)
@@ -517,6 +517,8 @@ jobs:
           from fnet_scraper import FnetDownloader
           from services.datas_documentais import hoje
           from datetime import timedelta
-          r=FnetDownloader().capturar_tudo((hoje()-timedelta(days=1)).strftime('%d/%m/%Y'))
+          f=FnetDownloader()
+          f.session.hooks['response'].append(lambda r, *a, **kw: print('Campos públicos',list(r.json()['data'][0])) if 'application/json' in r.headers.get('Content-Type','') and r.json().get('data') else None)
+          r=f.capturar_tudo((hoje()-timedelta(days=1)).strftime('%d/%m/%Y'))
           print('FNET',len(r),sum(bool(a['data_entrega']) for a in r))
           PY
