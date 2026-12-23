@@ -75,6 +75,8 @@ class ResultadoColetaDocs:
 
     def __init__(self, ano, data_inicio=None, data_fim=None):
         self.rad = "desativado"
+        self.ultimo_ipe = None
+        self.falha_ipe = None
         self.ano = ano
         self.data_inicio = data_inicio
         self.data_fim = data_fim
@@ -100,7 +102,9 @@ class ResultadoColetaDocs:
             self.documentos_novos.append(item)
 
     def detalhes_painel(self):
-        return {"rad": self.rad, "ano": self.ano,
+        return {"falha_ipe": self.falha_ipe, "ultima_entrega_ipe": self.ultimo_ipe.isoformat() if self.ultimo_ipe else None,
+                "dias_ipe": (self.data_fim - self.ultimo_ipe).days if self.ultimo_ipe and self.data_fim else None,
+                "rad": self.rad, "ano": self.ano,
                 "data_inicio": self.data_inicio.isoformat() if self.data_inicio else None,
                 "data_fim": self.data_fim.isoformat() if self.data_fim else None,
                 "status": self.status, "documentos_arquivo": self.informes_encontrados,
@@ -172,6 +176,8 @@ def _ler_zip_ipe(conteudo):
         nomes = [n for n in pacote.namelist() if n.lower().endswith(".csv")]
         if not nomes:
             return None
+        if len(nomes) > 24 or sum(pacote.getinfo(n).file_size for n in nomes) > 128 * 1024 * 1024:
+            raise ValueError("Volume IPE acima do limite")
         linhas = []
         for nome in nomes:
             with pacote.open(nome) as arquivo:
@@ -260,27 +266,24 @@ class RelatoriosAcoesCVM:
         try:
             linhas = []
             for ano_consulta in anos:
-                resposta = obter(URL_IPE.format(ano=ano_consulta), timeout=40)
-                resultado.http_status = getattr(resposta, "status_code", None)
-                if resultado.http_status != 200:
-                    resultado.status = STATUS_ARQUIVO_INDISPONIVEL
-                    return resultado
-
                 try:
+                    resposta = obter(URL_IPE.format(ano=ano_consulta), timeout=40)
+                    resultado.http_status = getattr(resposta, "status_code", None)
+                    if resultado.http_status != 200:
+                        resultado.falha_ipe = STATUS_ARQUIVO_INDISPONIVEL
+                        continue
                     linhas_ano = _ler_zip_ipe(resposta.content)
-                except zipfile.BadZipFile:
-                    resultado.status = STATUS_ARQUIVO_INVALIDO
-                    return resultado
-                except Exception as erro:
-                    resultado.status = STATUS_ARQUIVO_INVALIDO
-                    resultado.erro = type(erro).__name__
-                    return resultado
+                    if linhas_ano is None:
+                        resultado.falha_ipe = STATUS_ARQUIVO_INVALIDO
+                        continue
+                    linhas.extend(linhas_ano)
+                except requests.RequestException:
+                    resultado.falha_ipe = STATUS_ARQUIVO_INDISPONIVEL
+                except (ValueError, zipfile.BadZipFile, csv.Error, OSError):
+                    resultado.falha_ipe = STATUS_ARQUIVO_INVALIDO
 
-                if linhas_ano is None:
-                    resultado.status = STATUS_ARQUIVO_INVALIDO
-                    return resultado
-                linhas.extend(linhas_ano)
-
+            datas = (data_fonte(linha.get("entrega"))[0] for linha in linhas)
+            resultado.ultimo_ipe = max((d for d in datas if d and d <= data_fim), default=None)
             mapa_cnpj = _mapa_acoes_por_cnpj(session)
             if os.getenv("CVM_RAD_ATIVO") == "1" and self.http_get is None:
                 from services.cadastro_cnpj_oficial import ler_cadastro
@@ -293,11 +296,16 @@ class RelatoriosAcoesCVM:
                 unicos = {k: next(iter(v)) for k, v in emissores.items() if len(v) == 1}
                 try:
                     with requests.Session() as http:
-                        recentes = consultar(http, unicos, TIPOS_DESEJADOS, data_inicio, data_fim)
+                        inicio_rad = max(data_inicio, data_fim - timedelta(days=1)) if os.getenv("JANELA_CURTA") == "true" else data_inicio
+                        recentes = consultar(http, unicos, TIPOS_DESEJADOS, inicio_rad, data_fim)
                     linhas = recentes + linhas
                     resultado.rad = f"consultado:{len(recentes)}"
                 except Exception as exc:
                     resultado.rad = "indisponivel:" + type(exc).__name__
+
+            if resultado.falha_ipe and not linhas and not resultado.rad.startswith("consultado:"):
+                resultado.status = resultado.falha_ipe
+                return resultado
 
             # A URL do RAD e a do ZIP podem ordenar a query de formas diferentes.
             existentes = {}

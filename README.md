@@ -51,9 +51,16 @@ Dois processos independentes:
 
 O Render atende HTTP. Não há cron interno no main.py. GitHub Actions executa
 as rotinas. Confira no cron-job.org os disparos externos via workflow_dispatch
-antes de mudar a agenda. Horários no YAML são UTC. Em Brasília, a busca
-documental agendada ocorre às 08h30 e o processamento às 12h30 e 20h30,
-de segunda a sexta. Não há garantia de horário exato.
+antes de mudar a agenda. Horários no YAML são UTC. A descoberta e o processamento rodam juntos. De segunda a sexta
+os horários de Brasília são 08h30, 12h30, 17h30, 20h30 e 22h30.
+Aos sábados e domingos há uma rodada às 20h30. O Actions pode atrasar.
+Na FNET a primeira execução útil usa a janela do painel e as outras
+consultam desde ontem. Ações e FIIs usam os tipos habilitados pelo operador.
+A descoberta agendada avisa apenas o administrador privado configurado,
+antes do OCR, sobre protocolos prioritários de hoje e ontem recém-inseridos.
+O aviso usa links oficiais. A confirmação de armazenamento vem depois.
+Em caso de falha do Telegram, consulte a Central. Eventos posteriores ao
+último ciclo dependem da rodada seguinte. Não há garantia de entrega diária.
 
 **Implantação** — antes de atualizar os serviços e as rotinas, aplicar a
 migração aditiva `migrations/versions/0042_rastreio_documental.sql` em ambiente
@@ -62,12 +69,13 @@ Se a versão anterior precisar ser restaurada, manter as colunas novas.
 Não execute scripts de exclusão ou reenvio de arquivos antigos.
 
 - O ZIP anual IPE é reconciliado com os registros do banco. A atualização da
-  base pode ser semanal. Para testar a fonte complementar, configure a variável
-  de repositório `CVM_RAD_ATIVO=1` primeiro em homologação e execute a descoberta
-  de ações. O RAD cobre até quatro datas, usa o código CVM do cadastro e exige
-  protocolo, versão e remetente identificados. Compare protocolos e datas com
-  o RI e confira o campo rad do evento antes de habilitar em produção.
-  Desative com 0. Falha de RAD mantém o IPE e sinaliza cobertura parcial.
+  base pode ser semanal. A consulta RAD usa o código CVM por emissora.
+  Começa por hoje e inclui ontem nas buscas curtas. Na primeira rotina útil
+  e na busca manual, reconcilia até quatro datas. A ausência da variável
+  CVM_RAD_ATIVO no Actions habilita o RAD. Use o valor 0 para suspender.
+  Se o portal exigir interação, a coleta complementar para e registra
+  cobertura parcial. O ZIP e o RAD podem funcionar independentemente.
+  O aviso de protocolo usa a data de entrega. Confira a publicação no RI.
 - A competência orienta a pasta. A entrega, quando informada, governa a janela.
   O nome histórico data_publicacao não comprova a divulgação. Os campos novos
   separam data_referencia, data_entrega, entregue_em, descoberto_em e
@@ -110,7 +118,7 @@ Não execute scripts de exclusão ou reenvio de arquivos antigos.
 
 | Workflow | O que faz | Agendamento (BRT) |
 |---|---|---|
-| `varredura-fnet-diaria.yml` — Documentos: descoberta e processamento | Descobre documentos novos (FNET/CVM) e processa os pendentes | seg–sex, 08:30, 12:30 e 20:30 |
+| `varredura-fnet-diaria.yml` — Documentos: descoberta e processamento | Descobre documentos novos (FNET/CVM) e processa os pendentes | seg–sex às 08h30, 12h30, 17h30, 20h30 e 22h30. Sáb e dom às 20h30 |
 | `atualizacao-noturna.yml` — Mercado: atualização noturna | Atualiza ações e FIIs (cotações/indicadores) em lotes | seg–sex, 19:15 |
 | `mercado-amplo-eod.yml` — Mercado amplo: fechamento e movimentos | Importa o fechamento (Brapi) e gera o ranking diário; ranking semanal aos sábados | importar seg–sex ~02:00; semanal sáb 09:00 |
 | `mercado-oportunidades.yml` — Mercado: oportunidades | Varredura de oportunidades de ações e FIIs | dias úteis, 10h/12h/14h/16h/18h; sáb 09:00 |

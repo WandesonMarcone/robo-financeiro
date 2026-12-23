@@ -422,6 +422,10 @@ def enviar_relatorio_processamento_documental(detalhes):
         f"FIIs: {fii.get('processados', 0)} processados · {fii.get('salvo_drive', 0)} salvos · {fii.get('revisao', 0)} revisão · {fii.get('erros', 0)} erros",
         f"Ações: {acoes.get('processados', 0)} processadas · {acoes.get('salvo_drive', 0)} salvos · {acoes.get('revisao', 0)} revisão · {acoes.get('erros', 0)} erros",
     ]
+    if os.getenv("ULTIMA_ENTREGA_IPE"):
+        linhas.append("Última entrega no arquivo de ações da CVM: " + os.environ["ULTIMA_ENTREGA_IPE"])
+    if os.getenv("RAD_COBERTURA"):
+        linhas.append("Consulta de ações · " + os.environ["RAD_COBERTURA"])
     saldo = detalhes.get("saldo")
     if saldo is not None:
         linhas[0] = "📑 Processamento documental · " + detalhes.get("status", "lote")

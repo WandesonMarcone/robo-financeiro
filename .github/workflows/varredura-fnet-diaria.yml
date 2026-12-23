@@ -74,7 +74,8 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_ADMIN_ID: ${{ secrets.TELEGRAM_ADMIN_ID }}
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          CVM_RAD_ATIVO: ${{ vars.CVM_RAD_ATIVO }}
+          JANELA_CURTA: ${{ github.event_name == 'schedule' && github.event.schedule != '30 11 * * 1-5' }}
+          CVM_RAD_ATIVO: ${{ vars.CVM_RAD_ATIVO || '1' }}
         run: python -m scripts.varredura_docs_acoes_trimestral
 
       - name: Criar credenciais Google

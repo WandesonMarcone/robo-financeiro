@@ -23,6 +23,20 @@ def executar(coletor=None):
         parcial = str(detalhes.get("rad", "")).startswith("indisponivel:")
         if parcial:
             mensagem += " Consulta RAD indisponível. Apenas reconciliação IPE."
+        if detalhes.get("falha_ipe"):
+            parcial = True
+            mensagem += " Reconciliação anual incompleta."
+        if "ultima_entrega_ipe" in detalhes:
+            data = detalhes["ultima_entrega_ipe"] or "desconhecida"
+            mensagem += f" Última entrega do arquivo IPE: {data}."
+            if (detalhes.get("dias_ipe") is None or detalhes["dias_ipe"] > 0) and not str(detalhes.get("rad")).startswith("consultado:"):
+                parcial = True
+                print(f"::warning::Cobertura de hoje não confirmada. Última entrega IPE: {data}.")
+            import os
+            if os.getenv("GITHUB_ENV"):
+                with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+                    env.write(f"ULTIMA_ENTREGA_IPE={data}\n")
+                    env.write("RAD_COBERTURA=" + ("parcial" if parcial or falhou else "consultado") + "\n")
         concluir_evento(
             evento,
             status="PARCIAL" if parcial and not falhou else None,
@@ -37,7 +51,7 @@ def executar(coletor=None):
         avisar(resultado)
         print(mensagem)
         if parcial:
-            print("::warning::RAD indisponível. Confira a fonte antes de publicar.")
+            print("::warning::Cobertura parcial de ações. Confira a fonte antes de publicar.")
         if falhou:
             raise RuntimeError(resultado.erro or "CVM_IPE_FALHA_DESCOBERTA")
         return detalhes

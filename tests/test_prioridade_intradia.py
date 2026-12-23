@@ -43,3 +43,21 @@ class TestIntradia(unittest.TestCase):
                          dict(d, id_origem="", origem="https://example.org")], dia)
         self.assertEqual(len(linhas), 1)
         self.assertIn("fnet.bmfbovespa.com.br", linhas[0])
+
+    def test_portal_exige_interacao_nao_consulta(self):
+        from services.rad_cvm import consultar
+        http = Mock()
+        http.get.return_value.text = '<input id="hdnHabilitaCaptcha" value="S">'
+        with self.assertRaises(ValueError):
+            consultar(http, {"9512":"PETR"}, set(), hoje(), hoje())
+        http.post.assert_not_called()
+
+    def test_cvm_data_recente_primeiro(self):
+        from services.rad_cvm import consultar
+        http = Mock()
+        http.get.return_value.text = ('<input id="hdnHabilitaCaptcha" value="N">'
+            '<select id="cboCategorias"><option value="-1">TODAS</option></select>')
+        http.post.return_value.json.return_value = {"d":{"dados":"", "SolicitarCaptcha":"N"}}
+        consultar(http, {"9512":"PETR"}, set(), hoje()-timedelta(days=8), hoje())
+        self.assertEqual(http.post.call_count,4)
+        self.assertEqual(http.post.call_args_list[0].kwargs["json"]["dataDe"],hoje().strftime("%d/%m/%Y"))
