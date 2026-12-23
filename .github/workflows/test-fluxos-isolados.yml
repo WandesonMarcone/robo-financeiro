@@ -505,6 +505,10 @@ jobs:
               def __getitem__(self,k): return 'publico'
           with requests.Session() as h:
               d=hoje()-timedelta(days=1)
+              import re
+              html=h.get(PORTAL,timeout=15).text
+              print('FORM',len(html),re.findall(r'<title>(.*?)</title>',html,re.I|re.S)[:1],re.findall(r'<select[^>]+id="([^"]+)"',html,re.I)[:25])
+              print('CATEG',re.findall(r'<option[^>]*>\s*Todas.*?</option>',html,re.I)[:4])
               r=consultar(h,Mapa(ok=True),{'Fato Relevante','Aviso aos Acionistas','Comunicado ao Mercado'},d,d)
               print('RAD',d,len(r))
               if r:
@@ -518,7 +522,7 @@ jobs:
           from services.datas_documentais import hoje
           from datetime import timedelta
           f=FnetDownloader()
-          f.session.hooks['response'].append(lambda r, *a, **kw: print('Campos públicos',list(r.json()['data'][0])) if 'application/json' in r.headers.get('Content-Type','') and r.json().get('data') else None)
+          f.session.hooks['response'].append(lambda r, *a, **kw: print('AMOSTRA',[(x['cnpjFundo'],x['tipoDocumento'],x['dataEntrega'],x['descricaoStatus'],x['nomePregao']) for x in r.json()['data'][:3]]) if 'application/json' in r.headers.get('Content-Type','') and r.json().get('data') else None)
           r=f.capturar_tudo((hoje()-timedelta(days=1)).strftime('%d/%m/%Y'))
           print('FNET',len(r),sum(bool(a['data_entrega']) for a in r))
           PY
