@@ -511,6 +511,16 @@ jobs:
               print('CATEG',re.findall(r'<option[^>]*>\s*Todas.*?</option>',html,re.I)[:4])
               from bs4 import BeautifulSoup
               page=BeautifulSoup(html,'html.parser')
-              print("LAYOUT",page.get_text(' ',strip=True)[:460],[a.get('src','')[:100] for a in page.select('script[src],iframe[src]')][:25])
-              print("VALID",[(a.name,a.get('id')) for a in page.select('form,select,table')][:35])
+              url=next(a["href"] for a in page.select('a[href]') if a["href"].startswith("https://www.rad.cvm.gov.br/ENETWeb/"))
+              print('VALID',url)
+              page=BeautifulSoup(h.get(url,timeout=20).text,'html.parser')
+              print('LAYOUT',page.get_text(" ",strip=True)[:260],[(a.name,a.get("id")) for a in page.select("select")][:30],[a.get('src','')[:100] for a in page.select('script[src]')][:18])
+              print('CATEG',[(a.get('value'),a.text.strip()) for a in page.select('option') if a.text.strip().lower()=='todas'][:6])
+              import services.rad_cvm as rad
+              rad.PORTAL=url
+              r=consultar(h,Mapa(ok=True),{'Fato Relevante','Aviso aos Acionistas','Comunicado ao Mercado'},d,d)
+              print('RAD',d,len(r))
+              if r:
+                  a=h.get(r[0]['link'],timeout=15)
+                  print('PDF',a.status_code,a.content.lstrip().startswith(b'%PDF'),chave_ipe(r[0]['link']))
           PY
