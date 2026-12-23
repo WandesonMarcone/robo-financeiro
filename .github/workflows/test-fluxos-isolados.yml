@@ -506,20 +506,13 @@ jobs:
           with requests.Session() as h:
               d=hoje()-timedelta(days=1)
               import re
-              url="https://www.rad.cvm.gov.br/ENETWeb/js/forms/frmConsultaExternaCVM.js"
-              js=h.get(url,timeout=20).text
-              i=js.find('function ListarDocumentos(')
-              print('FORM', [l.strip()[:240] for l in js[i:i+14000].splitlines() if any(k in l for k in ('captcha','Captcha','dataValue','dataDe:', 'categoria:', 'tipoEmpresa:', 'dataReferencia:', 'situacao', 'horaIni','palavraChave','periodo:', 'ListarDocumentos','tipoParticipante'))][:26])
               import base64, json
-              for params in [dict(agency="18",dateInitial=d.isoformat(),dateFinal=d.isoformat())]:
+              from bs4 import BeautifulSoup
+              page=BeautifulSoup(h.get(PORTAL,timeout=16).text,'html.parser')
+              print('FORM',page.find(id="hdnHabilitaCaptcha").get('value'))
+              for company in ["PETR","VALE"]:
+                  params=dict(agency="18",dateInitial=(d-timedelta(days=4)).isoformat(),dateFinal=hoje().isoformat(),issuingCompany=company)
                   b="https://sistemaswebb3-listados.b3.com.br/listedCompaniesProxy/CompanyCall/GetListedHeadLines/"
-                  a=h.get(b+base64.b64encode(json.dumps(params,separators=(',',':')).encode()).decode(),timeout=30)
-                  print("VALID",a.status_code,len(a.content),a.text[:380])
-              import zipfile,io,csv
-              a=h.get(f"https://dados.cvm.gov.br/dados/CIA_ABERTA/DOC/IPE/DADOS/ipe_cia_aberta_{d.year}.zip",timeout=40)
-              with zipfile.ZipFile(io.BytesIO(a.content)) as z:
-                  dados=list(csv.DictReader(io.TextIOWrapper(z.open(z.namelist()[0]),encoding="latin1"),delimiter=";"))
-                  print("LAYOUT",list(dados[-1]),max(x.get("Data_Entrega","") for x in dados),dados[-1].get("Data_Referencia"))
-                  a=h.get(dados[-1]["Link_Download"],timeout=20,allow_redirects=False)
-                  print("PDF",a.status_code,a.content.lstrip().startswith(b'%PDF'))
+                  a=h.get(b+base64.b64encode(json.dumps(params,separators=(',',':')).encode()).decode(),timeout=25)
+                  print("VALID",a.status_code,len(a.content),a.text[:340])
           PY
