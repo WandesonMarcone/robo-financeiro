@@ -482,3 +482,41 @@ jobs:
           TEST_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/robo_test
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/robo_test
         run: python -m unittest discover -s tests -p 'test_aplicar_migrations.py' -v
+
+  validar-fontes:
+    if: github.head_ref == 'fix/auditoria-documental-20261222'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: |
+          python -m pip install requests
+          python - <<'PY'
+          import requests
+          from services.rad_cvm import consultar, PORTAL, Categorias, chave_ipe
+          from services.datas_documentais import hoje
+          from datetime import timedelta
+          class Mapa(dict):
+              def __contains__(self,k): return True
+              def __getitem__(self,k): return 'publico'
+          with requests.Session() as h:
+              d=hoje()-timedelta(days=1)
+              r=consultar(h,Mapa(),{'Fato Relevante','Aviso aos Acionistas','Comunicado ao Mercado'},d,d)
+              print('RAD',d,len(r))
+              if r:
+                  a=h.get(r[0]['link'],timeout=15)
+                  print('PDF',a.status_code,a.content.lstrip().startswith(b'%PDF'),chave_ipe(r[0]['link']))
+          PY
+      - if: always()
+        run: |
+          python - <<'PY'
+          from fnet_scraper import FnetDownloader
+          from services.datas_documentais import hoje
+          from datetime import timedelta
+          r=FnetDownloader().capturar_tudo((hoje()-timedelta(days=1)).strftime('%d/%m/%Y'))
+          print('FNET',len(r),sum(bool(a['data_entrega']) for a in r))
+          PY
