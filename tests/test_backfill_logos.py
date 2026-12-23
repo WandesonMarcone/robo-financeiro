@@ -347,7 +347,7 @@ class TestExecutarBackfill(unittest.TestCase):
             return_value={"adicionados": ["PETR"]},
         ) as sincronizar:
             resumo = executar_backfill(
-                gerente, fabrica, baixar=baixar, **kwargs
+                gerente, fabrica, baixar=baixar, alternativa_fii=lambda *_: (None, None), **kwargs
             )
         return resumo, gerente, fabrica, sincronizar
 

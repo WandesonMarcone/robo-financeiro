@@ -2,10 +2,12 @@ name: Logos — backfill de todas as classes
 
 # Backfill manual das logos de todos os ativos (ações, FIIs, ETFs, BDRs):
 # baixa da CDN do Logo.dev, salva na pasta Ícones B3 do Drive e deixa a
-# sincronização registrar tudo no catálogo e no cache. Sem agendamento:
-# roda só quando alguém dispara na mão, para validar na prática com
+# sincronização registrar tudo no catálogo e no cache. Diariamente só FIIs ausentes.
+# As outras classes são manuais. Para testar com
 # poucos ativos antes (use `classe` + `limite` + `dry_run`).
 on:
+  schedule:
+    - cron: '17 10 * * *'
   workflow_dispatch:
     inputs:
       classe:
@@ -56,7 +58,7 @@ jobs:
           REFRESH_TOKEN: ${{ secrets.REFRESH_TOKEN }}
           DRIVE_ROOT_FOLDER_ID: ${{ secrets.DRIVE_ROOT_FOLDER_ID }}
           LOGO_DEV_TOKEN: ${{ secrets.LOGO_DEV_TOKEN }}
-          CLASSE: ${{ inputs.classe }}
+          CLASSE: ${{ inputs.classe || 'fii' }}
           LIMITE: ${{ inputs.limite }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
