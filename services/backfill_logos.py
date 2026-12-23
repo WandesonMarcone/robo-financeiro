@@ -338,6 +338,7 @@ def executar_backfill(
     limite=None,
     dry_run=False,
     baixar=None,
+    alternativa_fii=None,
 ):
     """Busca as logos de todas as classes e salva no Drive.
 
@@ -348,6 +349,8 @@ def executar_backfill(
     novas no catálogo e no cache; se ela falhar, o erro vai para ``erros``
     e a próxima sincronização horária registra os arquivos mesmo assim.
     """
+    from services.logos_fiis import alternativa, validar
+    alternativa_fii = alternativa_fii or alternativa
     baixar = baixar or baixar_logo
     resumo = {
         "ok": True,
@@ -358,7 +361,7 @@ def executar_backfill(
         "erros": [],
     }
     token = resolver_token(session_factory)
-    if not token:
+    if not token and tuple(classes) != ("fii",):
         resumo["ok"] = False
         resumo["erros"].append(
             "token do Logo.dev indisponível: LOGO_DEV_TOKEN ausente ou "
@@ -399,11 +402,27 @@ def executar_backfill(
             if dry_run:
                 resumo_classe["buscados"] += 1
                 continue
-            conteudo, mime, status = baixar(
-                url_logo_dev(ticker_download, token, monograma=False)
-            )
+            if classe == "fii" and hasattr(gerente_drive, "buscar_logo_catalogo"):
+                try:
+                    if gerente_drive.buscar_logo_catalogo(chave, "fii"):
+                        resumo_classe["pulados"] += 1
+                        continue
+                except Exception:
+                    resumo_classe["falhados"] += 1
+                    resumo_classe["falhas"].append({"chave": chave, "motivo": "Drive indisponível"})
+                    continue
+            conteudo, mime, status = (baixar(url_logo_dev(ticker_download, token))
+                                      if token else (None, None, "sem token"))
             origem = "real"
-            if conteudo is None:
+            if classe == "fii":
+                if conteudo:
+                    conteudo = validar(conteudo)
+                    if not conteudo:
+                        status = "imagem inválida"
+                if not conteudo:
+                    conteudo, origem = alternativa_fii(chave, token)
+                mime = "image/png"
+            elif conteudo is None:
                 conteudo, mime, status = baixar(
                     url_logo_dev(ticker_download, token, monograma=True)
                 )
@@ -431,7 +450,12 @@ def executar_backfill(
                 )
                 continue
             resumo_classe["buscados"] += 1
-            resumo_classe["reais" if origem == "real" else "monogramas"] += 1
+            if classe == "fii":
+                resumo_classe.setdefault("origens", {})[chave] = "logo_dev" if origem == "real" else origem
+            if origem == "gestora":
+                resumo_classe["gestoras"] = resumo_classe.get("gestoras", 0) + 1
+            else:
+                resumo_classe["monogramas" if origem == "monograma" else "reais"] += 1
         for ticker_invalido, motivo in [
             (ticker, motivo)
             for (classe_invalida, ticker, motivo) in invalidos
