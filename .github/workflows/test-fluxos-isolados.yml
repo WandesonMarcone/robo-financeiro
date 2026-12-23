@@ -510,9 +510,22 @@ jobs:
               from bs4 import BeautifulSoup
               page=BeautifulSoup(h.get(PORTAL,timeout=16).text,'html.parser')
               print('FORM',page.find(id="hdnHabilitaCaptcha").get('value'))
-              for company in ["PETR","VALE"]:
+              js=h.get("https://www.rad.cvm.gov.br/ENETWeb/js/forms/frmConsultaExternaCVM.js",timeout=14).text
+              i=js.find('function ListarDocumentos(')
+              for l in js[i:i+14000].splitlines():
+                  if "dataDe:" in l or "dataRef +" in l or "dataValue =" in l or "url:" in l or 'tipoEmpresa =' in l:
+                      print('FORM',l.strip()[:700])
+              for company in ["(PETR","(VALE"]:
                   params=dict(agency="18",dateInitial=(d-timedelta(days=4)).isoformat(),dateFinal=hoje().isoformat(),issuingCompany=company)
                   b="https://sistemaswebb3-listados.b3.com.br/listedCompaniesProxy/CompanyCall/GetListedHeadLines/"
                   a=h.get(b+base64.b64encode(json.dumps(params,separators=(',',':')).encode()).decode(),timeout=25)
                   print("VALID",a.status_code,len(a.content),a.text[:340])
+                  if a.content and a.json() and a.json()[0]["url"].startswith("https://www.rad.cvm.gov.br/ENETWEB/frmExibirArquivoIPEExterno.aspx?ID="):
+                      pdf=h.get(a.json()[0]["url"],timeout=18,allow_redirects=False)
+                      print('PDF',pdf.status_code,pdf.content[:12],pdf.headers.get("Content-Type"))
+              import zipfile,io,csv
+              a=h.get(f"https://dados.cvm.gov.br/dados/CIA_ABERTA/DOC/IPE/DADOS/ipe_cia_aberta_{d.year}.zip",timeout=40)
+              with zipfile.ZipFile(io.BytesIO(a.content)) as z:
+                  ds=list(csv.DictReader(io.TextIOWrapper(z.open(z.namelist()[0]),encoding="latin1"),delimiter=";"))
+                  print('LAYOUT',[(x["Data_Entrega"],x["Link_Download"]) for x in ds if "PETROLEO BRASILEIRO" in x["Nome_Companhia"].upper()][-3:])
           PY
