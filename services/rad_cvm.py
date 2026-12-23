@@ -111,8 +111,8 @@ def consultar(http, emissores, tipos, inicio, fim):
         raise ValueError("RAD indisponível ou com layout novo")
     categoria = f"EST_{int(valor[4:])}" if valor.startswith("9000") else f"IPE_{int(valor)}_-1_-1"
     linhas = []
-    dia = max(inicio, fim - timedelta(days=3))
-    while dia <= fim:
+    dia = fim
+    while dia >= max(inicio, fim - timedelta(days=3)):
         data = dia.strftime("%d/%m/%Y")
         corpo = dict(dataDe=data, dataAte=data, empresa="", setorAtividade="-1",
                      categoriaEmissor="-1", situacaoEmissor="-1", tipoParticipante="-1",
@@ -122,8 +122,9 @@ def consultar(http, emissores, tipos, inicio, fim):
         res = http.post(PORTAL + "/ListarDocumentos", json=corpo, timeout=25)
         res.raise_for_status()
         resposta = res.json()["d"]
-        if resposta.get("msgErro") or resposta.get("SolicitarCaptcha") == "S":
+        if (resposta.get("msgErro") or resposta.get("SolicitarCaptcha") == "S"
+                or resposta.get("temErro") in (True, "S") or resposta.get("expirouSessao") in (True, "S")):
             raise ValueError("Consulta RAD não concluída")
         linhas.extend(ler_rad(resposta["dados"], emissores, tipos))
-        dia += timedelta(days=1)
+        dia -= timedelta(days=1)
     return linhas

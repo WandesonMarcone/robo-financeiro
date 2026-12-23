@@ -506,17 +506,11 @@ jobs:
           with requests.Session() as h:
               d=hoje()-timedelta(days=1)
               import re
-              import services.rad_cvm as rad
-              def registrar(res, *args, **kw):
-                  if res.request.method=="POST" and res.status_code==200:
-                      obj=res.json()["d"]
-                      print("FORM",list(obj),obj.get("SolicitarCaptcha"))
-                      if obj.get("SolicitarCaptcha")!="S":
-                          dados=obj.get("dados") or ""
-                          print("LAYOUT",len(dados),dados[:600])
-              h.hooks['response'].append(registrar)
-              r=consultar(h,Mapa(ok=True),{'Fato Relevante','Aviso aos Acionistas','Comunicado ao Mercado'},d,d)
-              print('RAD',d,len(r))
+              tipos={'Fato Relevante','Aviso aos Acionistas','Comunicado ao Mercado','Apresentação de Resultados','Demonstrações Financeiras'}
+              empresas={'9512':'PETR','4170':'VALE','1023':'BBAS','19348':'ITUB','5410':'WEGE'}
+              r=consultar(h,empresas,tipos,hoje()-timedelta(days=3),hoje())
+              print("RAD",len(r))
+              print("VALID",[(item["cnpj"],item["categoria"],item["entrega"],chave_ipe(item["link"])) for item in r[:8]])
               if r:
                   a=h.get(r[0]['link'],timeout=15,allow_redirects=False)
                   print('PDF',a.status_code,a.content.lstrip().startswith(b'%PDF'),chave_ipe(r[0]['link']))
