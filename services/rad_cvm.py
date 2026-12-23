@@ -17,9 +17,12 @@ class Categorias(HTMLParser):
         self.lista = False
         self.valor = None
         self.todas = None
+        self.interativo = None
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
+        if tag == "input" and attrs.get("id") == "hdnHabilitaCaptcha":
+            self.interativo = attrs.get("value")
         if tag == "select":
             self.lista = attrs.get("id") == "cboCategorias"
         if self.lista and tag == "option":
@@ -101,6 +104,8 @@ def consultar(http, emissores, tipos, inicio, fim):
     pagina.raise_for_status()
     parser = Categorias()
     parser.feed(pagina.text)
+    if parser.interativo != "N":
+        raise ValueError("Consulta automática não disponível")
     valor = parser.todas
     if not valor or not re.fullmatch(r"-?\d+", valor):
         raise ValueError("RAD indisponível ou com layout novo")
@@ -112,11 +117,12 @@ def consultar(http, emissores, tipos, inicio, fim):
         corpo = dict(dataDe=data, dataAte=data, empresa="", setorAtividade="-1",
                      categoriaEmissor="-1", situacaoEmissor="-1", tipoParticipante="-1",
                      dataReferencia="", categoria=categoria, periodo="2", horaIni="00:00",
-                     horaFim="23:59", palavraChave="", ultimaDtRef="false", tipoEmpresa="0")
+                     horaFim="23:59", palavraChave="", ultimaDtRef="false", tipoEmpresa="0",
+                     token="", versaoCaptcha="")
         res = http.post(PORTAL + "/ListarDocumentos", json=corpo, timeout=25)
         res.raise_for_status()
         resposta = res.json()["d"]
-        if resposta.get("msgErro"):
+        if resposta.get("msgErro") or resposta.get("SolicitarCaptcha") == "S":
             raise ValueError("Consulta RAD não concluída")
         linhas.extend(ler_rad(resposta["dados"], emissores, tipos))
         dia += timedelta(days=1)
