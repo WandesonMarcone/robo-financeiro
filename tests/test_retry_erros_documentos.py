@@ -307,7 +307,7 @@ class TesteRetryAcopladoAoProcessamento2030(unittest.TestCase):
         base.update(extras)
         return SimpleNamespace(**base)
 
-    def _rodar_main(self, retry):
+    def _rodar_main(self, retry, **resultado_fii):
         from unittest.mock import MagicMock
 
         from scripts import processar_documentos_pendentes as script
@@ -324,7 +324,7 @@ class TesteRetryAcopladoAoProcessamento2030(unittest.TestCase):
 
         def _pendentes(limite=None, **_kwargs):
             ordem.append("pendentes")
-            return self._resultado_lote()
+            return self._resultado_lote(**resultado_fii)
 
         def _acoes(limite=None, **_kwargs):
             ordem.append("acoes")
@@ -391,6 +391,14 @@ class TesteRetryAcopladoAoProcessamento2030(unittest.TestCase):
         self.assertEqual(ordem, ["retry", "pendentes", "acoes"])
         detalhes = registrar.call_args.args[1]
         self.assertEqual(detalhes["retry_erros"]["erro"], "retry_interrompido")
+        self.assertTrue(concluir.call_args.kwargs["sucesso"])
+
+    def test_falha_de_ia_depois_de_salvar_pdf_marca_lote_parcial(self):
+        _ordem, registrar, concluir = self._rodar_main(
+            self._resultado_retry(recuperados=0, ainda_em_erro=0, persistentes=0),
+            processados=1, salvo_drive=1, erros=1, erro="IA indisponível",
+        )
+        self.assertEqual(registrar.call_args.args[1]["status"], "PARCIAL")
         self.assertTrue(concluir.call_args.kwargs["sucesso"])
 
 

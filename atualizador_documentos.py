@@ -11,7 +11,7 @@ import config
 from fnet_scraper import FnetDownloader
 from modules.utils import conectar_gspread
 from sqlalchemy import or_, case, func
-from services.pdf_publico import origem_permitida, ler_limitado
+from services.pdf_publico import ErroFormatoPDFPublico, ler_limitado, origem_permitida
 from services.datas_documentais import hoje as hoje_brasilia
 from services.logo_service import (
     invalidar_file_id_logo,
@@ -1072,6 +1072,8 @@ def _baixar_pdf_cvm(url_pdf, *, tentativas=3, timeout=(10, 45)):
                 return None, ultimo_erro, False
         except (requests.Timeout, requests.ConnectionError) as exc:
             ultimo_erro = type(exc).__name__
+        except ErroFormatoPDFPublico as exc:
+            return None, str(exc), False
         except (requests.RequestException, ValueError) as exc:
             return None, type(exc).__name__, False
 
@@ -1290,7 +1292,6 @@ def rotina_processar_pendentes(documento_id: int | None = None, ticker: str | No
                     _vincular_pdf(session, doc_db, drive_manager, link_gerado)
                     doc_db.tipo_documento = nome_limpo
                     doc_db.status_processamento = "SALVO_DRIVE"
-                    resultado.salvo_drive += 1
                     print(f"✅ Sucesso (Auto-save): {ticker} -> {nome_limpo}")
 
                     if "gerencial" in nome_limpo.lower() or "fato" in nome_limpo.lower():
@@ -1426,7 +1427,6 @@ def rotina_processar_pendentes(documento_id: int | None = None, ticker: str | No
                     doc_db.resumo_ia = _resumo_dupla_checagem(
                         detalhes, doc_db.resumo_ia
                     )
-                    resultado.revisao += 1
                     try:
                         enviar_alerta_revisao_telegram(
                             ticker,
@@ -1452,6 +1452,8 @@ def rotina_processar_pendentes(documento_id: int | None = None, ticker: str | No
 
             # 3. 💾 SALVA O PROGRESSO DESTE ARQUIVO E DELETA O TEMPORÁRIO
             session.commit()
+            resultado.salvo_drive += int(doc_db.status_processamento == "SALVO_DRIVE")
+            resultado.revisao += int(doc_db.status_processamento == "AGUARDANDO_REVISAO")
             resultado.processados += 1
             resultado.registrar_item(
                 ticker=ticker, tipo=doc_db.tipo_documento,
@@ -1649,7 +1651,6 @@ def rotina_processar_acoes(ticker: str | None = None, documento_id: int | None =
                 if file_id:
                     doc_db.status_processamento = "AGUARDANDO_REVISAO"
                     _vincular_pdf(session, doc_db, drive_manager, link_gerado)
-                    resultado.revisao += 1
                     print(f"🚧 {ticker} enviado para revisão manual.")
                 else:
                     doc_db.status_processamento = "ERRO_DRIVE"
@@ -1668,7 +1669,6 @@ def rotina_processar_acoes(ticker: str | None = None, documento_id: int | None =
                     _vincular_pdf(session, doc_db, drive_manager, link_gerado)
                     doc_db.tipo_documento = nome_limpo
                     doc_db.status_processamento = "SALVO_DRIVE"
-                    resultado.salvo_drive += 1
                     print(f"✅ Sucesso: Drive Atualizado -> {nome_limpo}")
 
                     if "gerencial" in nome_limpo.lower() or "fato" in nome_limpo.lower() or "release" in nome_limpo.lower():
@@ -1696,6 +1696,8 @@ def rotina_processar_acoes(ticker: str | None = None, documento_id: int | None =
 
             # 3. 💾 SALVA O PROGRESSO
             session.commit()
+            resultado.salvo_drive += int(doc_db.status_processamento == "SALVO_DRIVE")
+            resultado.revisao += int(doc_db.status_processamento == "AGUARDANDO_REVISAO")
             resultado.processados += 1
             resultado.registrar_item(
                 ticker=ticker, tipo=doc_db.tipo_documento,
