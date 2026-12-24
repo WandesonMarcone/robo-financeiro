@@ -20,9 +20,20 @@ class TesteDownloadCvmResiliente(unittest.TestCase):
         resposta.status_code = 200
         resposta.headers = {}
         resposta.iter_content.return_value = [b"<html>"]
-        self.assertIsNone(_baixar_pdf_cvm("https://www.rad.cvm.gov.br/ENET/frmDownloadDocumento.aspx")[0])
+        resultado = _baixar_pdf_cvm("https://www.rad.cvm.gov.br/ENET/frmDownloadDocumento.aspx")
+        self.assertEqual(resultado, (None, "Resposta sem assinatura PDF", False))
         resposta.close.assert_called_once()
         self.assertFalse(get.call_args.kwargs["allow_redirects"])
+
+    @patch("atualizador_documentos.requests.get")
+    def test_recusa_pdf_acima_do_limite_com_motivo(self, get):
+        resposta = get.return_value
+        resposta.status_code = 200
+        resposta.headers = {"Content-Length": str(33 * 1024 * 1024)}
+        resultado = _baixar_pdf_cvm("https://www.rad.cvm.gov.br/ENET/frmDownloadDocumento.aspx")
+        self.assertEqual(resultado, (None, "PDF acima de 32 MiB", False))
+        resposta.iter_content.assert_not_called()
+        resposta.close.assert_called_once()
 
     @patch("atualizador_documentos.time.sleep")
     @patch("atualizador_documentos.requests.get")

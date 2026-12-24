@@ -221,12 +221,12 @@ def main(arquivo_resultado=None):
         detalhes["taxonomia"] = taxonomia
         from atualizador_documentos import enviar_relatorio_processamento_documental
         estado = classificar_resultado(
-            # A fila conta cada tentativa como "processada", inclusive downloads
-            # com erro. Só os itens sem erro podem sustentar um resultado parcial.
+            # Erros podem ocorrer antes ou depois do commit de outro item.
+            # Conte as entregas confirmadas, sem descontar tentativas independentes.
             processados=sum(
-                max(0, detalhes[classe]["processados"] - detalhes[classe]["erros"])
+                detalhes[classe]["salvo_drive"] + detalhes[classe]["revisao"]
                 for classe in ("fii", "acoes")
-            ),
+            ) + retry_detalhes["recuperados"],
             falhas=total_erros + (1 if erro else 0),
             pendentes=pendentes,
         )
