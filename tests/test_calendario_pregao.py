@@ -160,6 +160,14 @@ class RadarTest(unittest.TestCase):
             date(2026, 12, 28), buscar_indices=lambda: [])
         self.assertEqual(referencia, date(2026, 12, 23))
 
+    def test_vela_recente_de_feriado_recua_para_pregao_real(self):
+        velas = [_vela("IFIX", date(2026, 12, 24)),
+                 _vela("Ibovespa", date(2026, 12, 24))]
+        referencia = referencia_importar(
+            date(2026, 12, 25), buscar_indices=lambda: velas,
+            agora=datetime(2026, 12, 25, 2, 0, tzinfo=SP))
+        self.assertEqual(referencia, date(2026, 12, 23))
+
     def test_diario_feriado_com_ranking_entregue_sai_limpo(self):
         engine = _engine_radar("2026-12-23", entregue=True)
         with Session(engine) as sessao:
