@@ -9,6 +9,11 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
 
+from modules.calendario_pregao import (
+    eh_dia_pregao,
+    motivo_sem_pregao,
+    ultimo_pregao_antes,
+)
 from services.configuracoes_alertas import obter_configuracao_alertas
 from services.cotahist_b3 import ler_cotahist
 from services.entrega_movimentos import entregar_movimentos_amplos, registrar_eventos
@@ -202,8 +207,13 @@ INDICES_FECHAMENTO = ("IFIX", "Ibovespa")
 PRAZO_MAXIMO_VELA_DIAS = 7
 
 
-def _dias_completos(registros):
-    """Dias em que IFIX e Ibovespa têm vela com fechamento."""
+def _dias_completos(registros, *, so_pregao=True):
+    """Dias em que IFIX e Ibovespa têm vela com fechamento.
+
+    Vela de feriado/fim de semana é preço repetido, não pregão: com
+    ``so_pregao`` ela fica fora. Sem o filtro, serve para distinguir
+    feed desatualizado (vela completa antiga) de feriado recente.
+    """
     por_data = {}
     for item in registros or []:
         data_pregao = item.get("data_pregao")
@@ -213,19 +223,18 @@ def _dias_completos(registros):
             continue
         por_data.setdefault(data_pregao, set()).add(indice)
     return [dia for dia, indices in por_data.items()
-            if set(INDICES_FECHAMENTO) <= indices]
+            if set(INDICES_FECHAMENTO) <= indices
+            and (eh_dia_pregao(dia) or not so_pregao)]
 
 
 def _ultimo_dia_util(hoje):
-    """Último dia de semana (seg–sex) antes de ``hoje``.
+    """Último pregão B3 antes de ``hoje`` (fim de semana e feriado fora).
 
-    Fallback quando o Yahoo não responde: não conhece feriados da B3,
-    só evita o erro clássico de "ontem" cair no fim de semana.
+    Fallback quando o Yahoo não responde: o calendário oficial
+    (modules/calendario_pregao.py) sabe que 24-25/12 e 31/12 não têm
+    negociação, então a referência recua para o pregão real.
     """
-    dia = hoje - timedelta(days=1)
-    while dia.weekday() >= 5:  # sábado ou domingo
-        dia -= timedelta(days=1)
-    return dia
+    return ultimo_pregao_antes(hoje)
 
 
 def _buscar_indices_b3_ohlc():
@@ -260,13 +269,17 @@ def referencia_importar(hoje, data_explicita=None, buscar_indices=None, agora=No
         registros = None
     if not registros:
         return _ultimo_dia_util(hoje)
-    completos = _dias_completos(registros)
-    if not completos:
+    brutos = _dias_completos(registros, so_pregao=False)
+    if not brutos:
         return _ultimo_dia_util(hoje)
-    referencia = max(completos)
-    if (agora.date() - referencia).days > PRAZO_MAXIMO_VELA_DIAS:
+    if (agora.date() - max(brutos)).days > PRAZO_MAXIMO_VELA_DIAS:
         return None
-    return referencia
+    completos = _dias_completos(registros)
+    if completos:
+        return max(completos)
+    # Só vela completa recente em feriado/fim de semana: o último
+    # pregão real é o anterior a ela.
+    return ultimo_pregao_antes(max(brutos) + timedelta(days=1))
 
 
 def carregar_cotacoes(sessao, referencia):
@@ -516,6 +529,48 @@ def _completar_orfaos_importacao(referencia):
               "a próxima importação tenta de novo.")
 
 
+def _ranking_ja_entregue(sessao, periodo, referencia):
+    """True se o ranking do pregão já gerou entrega registrada.
+
+    É o marcador de "já rodou" para a rodada automática não repetir
+    ranking em feriado/duplicada. Evento gravado sem entrega (crash
+    entre registrar e enviar) NÃO conta: a rodada repete e o ledger
+    de entregas impede duplicação.
+    """
+    return bool(sessao.execute(text("""
+        SELECT 1 FROM alertas_movimento_mercado a
+        JOIN entregas_alertas_movimento e ON e.chave = a.chave
+        WHERE a.periodo=:periodo AND a.data_referencia=:dia
+        LIMIT 1"""), {"periodo": periodo, "dia": referencia}).scalar())
+
+
+def decidir_ranking_automatico(sessao, periodo, hoje):
+    """Referência do ranking automático, ou (None, status) sem pregão novo.
+
+    A trava antiga era civil (carga com mais de 1-2 dias = falha) e
+    derrubou o Radar no Natal: pregão de 23/12, diário de 25-26/12
+    recusava por "desatualizado". A trava certa é de pregão: a carga
+    precisa ser do último pregão antes de hoje. Carga mais antiga que
+    isso é importação faltando (falha de verdade); carga do último
+    pregão com ranking já entregue é "sem pregão novo" (saída limpa,
+    sem alerta duplicado).
+    """
+    esperado = ultimo_pregao_antes(hoje)
+    referencia = sessao.execute(text(
+        "SELECT MAX(data_referencia) FROM mercado_cargas_eod")).scalar()
+    if referencia is not None and isinstance(referencia, str):
+        referencia = date.fromisoformat(referencia)
+    if referencia is None or referencia < esperado:
+        raise RuntimeError(
+            f"fechamento do pregão {esperado} indisponível "
+            f"(última carga: {referencia}); importação faltando")
+    if _ranking_ja_entregue(sessao, periodo, referencia):
+        return None, {"status": "sem_pregao_novo",
+                      "data": referencia.isoformat(),
+                      "motivo": motivo_sem_pregao(hoje) or "ranking já gerado"}
+    return referencia, None
+
+
 def destino_administrativo():
     """Usa a configuração existente do bot quando o secret do Actions falta."""
     from config import TELEGRAM_ADMIN_ID
@@ -567,6 +622,13 @@ def main():
                         help="COTAHIST: só simula importação e ranking, sem gravar/enviar")
     args = parser.parse_args()
     hoje = datetime.now(ZoneInfo("America/Sao_Paulo")).date()
+    if args.data and not eh_dia_pregao(args.data):
+        # Data explícita em feriado/fim de semana: não há pregão para
+        # importar nem ranking para gerar. Saída limpa com aviso, sem
+        # gravar carga falsa nem falhar o job.
+        print({"data": args.data.isoformat(), "status": "sem_pregao_novo",
+               "motivo": motivo_sem_pregao(args.data)})
+        return
     if args.modo == "importar":
         # A referência é resolvida antes de qualquer reserva: um dispatch
         # sem pregão válido falha aqui, sem consumir a tentativa da Brapi.
@@ -612,9 +674,11 @@ def main():
                 _completar_orfaos_importacao(referencia)
         else:
             if not args.data:
-                referencia = sessao.execute(text("SELECT MAX(data_referencia) FROM mercado_cargas_eod")).scalar()
-                if not referencia or (hoje - referencia).days > (2 if args.modo == "semanal" else 1):
-                    raise RuntimeError("fechamento indisponível ou desatualizado")
+                referencia, sem_pregao = decidir_ranking_automatico(
+                    sessao, args.modo, hoje)
+                if sem_pregao:
+                    print(sem_pregao)
+                    return
             # --data explícita é reprocesso/recuperação intencional do
             # operador (ex.: Radar de 16/12 recuperado via COTAHIST):
             # a trava de frescor só vale para a rodada automática. A

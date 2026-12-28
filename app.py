@@ -7,6 +7,7 @@ from modules.utils import (
     disparar_alertas,
     notificar_seguidores_ticker,
 )
+from modules.calendario_pregao import eh_dia_pregao, motivo_sem_pregao
 from modules.scraper_acoes import rodar_garimpo_acoes
 from modules.scraper_fiis import rodar_garimpo_fiis
 from modules.eod_snapshots import (
@@ -74,6 +75,9 @@ def tentar_persistir_indices_eod(agora_dt):
         return None
     por_data = {}
     for registro in registros:
+        # Vela de feriado/fim de semana é preço repetido, não pregão.
+        if not eh_dia_pregao(registro["data_pregao"]):
+            continue
         por_data.setdefault(registro["data_pregao"], []).append(registro)
     resultados = []
     for data_pregao, lote in por_data.items():
@@ -92,9 +96,17 @@ def tentar_persistir_indices_eod(agora_dt):
     return resultados or None
 
 
-def executar_auditoria_carteira():
+def executar_auditoria_carteira(agora_dt=None):
+    agora_dt = agora_dt or datetime.datetime.now(
+        pytz.timezone('America/Sao_Paulo'))
+    if not eh_dia_pregao(agora_dt.date()):
+        # Sem pregão não há oportunidade intradiária: coletar preço
+        # repetido só gera alerta de feriado e snapshot falso.
+        print(f"Sem pregão novo ({motivo_sem_pregao(agora_dt.date())}); "
+              "varredura de oportunidades omitida.")
+        return
     print("INICIANDO ATUALIZAÇÃO OPERACIONAL DE AÇÕES E FIIs")
-    
+
     print("[1/5] Conectando ao Banco de Dados (Google Sheets)...")
     gc = conectar_gspread()
     planilha = gc.open_by_url(config.SPREADSHEET_URL)
