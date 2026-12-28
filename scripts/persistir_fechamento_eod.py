@@ -7,6 +7,7 @@ import time as _time
 from zoneinfo import ZoneInfo
 
 import config
+from modules.calendario_pregao import eh_dia_pregao, motivo_sem_pregao
 from modules.eod_snapshots import tentar_persistir_eod
 from modules.resiliencia_planilha import executar_com_retentativa
 from modules.utils import buscar_indices_b3_ohlc, conectar_gspread
@@ -85,8 +86,12 @@ def _data_referencia_pregao(registros, agora):
                 or indice not in INDICES_FECHAMENTO):
             continue
         por_data.setdefault(data_pregao, set()).add(indice)
+    # Vela datada de feriado/fim de semana é preço repetido da fonte,
+    # não pregão (24-25/12/2026): só dia com negociação confirma
+    # fechamento, e a referência recua para o último pregão real.
     completas = [dia for dia, indices in por_data.items()
-                 if set(INDICES_FECHAMENTO) <= indices]
+                 if set(INDICES_FECHAMENTO) <= indices
+                 and eh_dia_pregao(dia)]
     if not completas:
         return None
     referencia = max(completas)
@@ -106,6 +111,13 @@ def executar(agora=None, buscar_indices=None, abrir_planilha=None,
     auditar_cobertura = auditar_cobertura or auditar_cobertura_snapshots
     registros = buscar_indices()
     referencia = _data_referencia_pregao(registros, agora)
+    if referencia is not None and not eh_dia_pregao(referencia):
+        # Vela datada de feriado/fim de semana é preço repetido da fonte,
+        # não pregão: não gravar snapshot nem índice com essa data.
+        print(f"Sem pregão novo: vela de {referencia} cai em "
+              f"{motivo_sem_pregao(referencia)}; nada a gravar.")
+        return {"status": "sem_pregao_novo",
+                "data_referencia": referencia.isoformat()}
     if referencia is None:
         hoje = agora.date()
         presentes_hoje = {item.get("indice") for item in registros or []
@@ -185,15 +197,31 @@ def executar(agora=None, buscar_indices=None, abrir_planilha=None,
             "cobertura": cobertura, "data_referencia": referencia.isoformat()}
 
 
+def codigo_saida(resultado, agora):
+    """0 = saída limpa; 1 = falha de verdade (job vermelho + aviso).
+
+    Sem pregão novo não é falha: feriado/fim de semana à noite e
+    rodada duplicada pré-abertura saem limpos com aviso. Em dia de
+    pregão à noite, fechamento não confirmado continua falha.
+    """
+    if resultado["status"] in ("gravado", "gravado_aguardando_importacao",
+                               "sem_pregao_novo"):
+        return 0
+    if resultado["status"] == "sem_pregao_confirmado":
+        if not eh_dia_pregao(agora.date()):
+            print(f"Sem pregão novo ({motivo_sem_pregao(agora.date())}); "
+                  "nada a gravar.")
+            return 0
+        if agora.hour < 10:
+            print("Pré-abertura: sem pregão novo para confirmar; "
+                  "nada a gravar.")
+            return 0
+    return 1
+
+
 if __name__ == "__main__":
     resultado = executar()
-    if resultado["status"] in ("gravado", "gravado_aguardando_importacao"):
-        raise SystemExit(0)
-    # Rodada duplicada de manhã (backup do GitHub) antes da abertura:
-    # não há pregão novo para confirmar e avisar "falha" é ruído. À
-    # noite, sem pregão confirmado continua sendo falha de verdade.
     agora = datetime.now(ZoneInfo("America/Sao_Paulo"))
-    if resultado["status"] == "sem_pregao_confirmado" and agora.hour < 10:
-        print("Pré-abertura: sem pregão novo para confirmar; nada a gravar.")
+    if codigo_saida(resultado, agora) == 0:
         raise SystemExit(0)
     raise SystemExit("Fechamento ainda não confirmado; snapshots não gravados")
