@@ -7,11 +7,12 @@ Neon e opcional, isolada e desligada por padrao (``EOD_SNAPSHOTS``).
 import logging
 import os
 import time
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 
 import pytz
 
 import config
+from modules.calendario_pregao import eh_dia_pregao, ultimo_pregao_antes, ultimo_pregao_ate
 from modules.resiliencia_planilha import executar_com_retentativa
 from modules.utils import converter_numero, eh_valido
 
@@ -100,22 +101,29 @@ def _agora_sp(agora_dt=None):
 def data_referencia_eod(agora_dt=None):
     """Data do pregao em America/Sao_Paulo, nao a data civil da madrugada.
 
-    Antes das 18:00, o ultimo pregao encerrado e o dia util anterior.
-    Sabado/domingo recuam para a sexta.
+    Antes das 18:00, o ultimo pregao encerrado e o pregao anterior.
+    Fim de semana e feriado B3 recuam para o ultimo pregao real —
+    snapshot nunca e datado de dia sem negociacao (24-25/12/2026
+    gravaram preco repetido datado do feriado).
     """
     agora_dt = _agora_sp(agora_dt)
     dia = agora_dt.date() if hasattr(agora_dt, "date") else date.today()
     if agora_dt.hour < HORA_FECHAMENTO_EOD:
-        dia = dia - timedelta(days=1)
-    while dia.weekday() > 4:
-        dia = dia - timedelta(days=1)
-    return dia
+        return ultimo_pregao_antes(dia)
+    return ultimo_pregao_ate(dia)
 
 
 def eod_apos_fechamento(agora_dt=None):
-    """True no dia util apos 18:00 BRT (janela de snapshot de fechamento)."""
+    """True em dia de pregao apos 18:00 BRT (janela de snapshot EOD).
+
+    Em feriado/fim de semana nao ha fechamento novo: quem chama omite a
+    persistencia em vez de datar snapshot do dia sem negociacao. A
+    contingencia (scripts/persistir_fechamento_eod.py) ancora o
+    instante no pregao de referencia, entao rodada atrasada de sabado
+    continua gravando o fechamento de sexta.
+    """
     agora_dt = _agora_sp(agora_dt)
-    if agora_dt.weekday() > 4:
+    if not eh_dia_pregao(agora_dt.date()):
         return False
     return agora_dt.hour >= HORA_FECHAMENTO_EOD
 
