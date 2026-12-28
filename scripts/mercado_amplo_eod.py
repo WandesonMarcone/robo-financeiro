@@ -207,8 +207,13 @@ INDICES_FECHAMENTO = ("IFIX", "Ibovespa")
 PRAZO_MAXIMO_VELA_DIAS = 7
 
 
-def _dias_completos(registros):
-    """Dias em que IFIX e Ibovespa têm vela com fechamento."""
+def _dias_completos(registros, *, so_pregao=True):
+    """Dias em que IFIX e Ibovespa têm vela com fechamento.
+
+    Vela de feriado/fim de semana é preço repetido, não pregão: com
+    ``so_pregao`` ela fica fora. Sem o filtro, serve para distinguir
+    feed desatualizado (vela completa antiga) de feriado recente.
+    """
     por_data = {}
     for item in registros or []:
         data_pregao = item.get("data_pregao")
@@ -217,9 +222,9 @@ def _dias_completos(registros):
                 or indice not in INDICES_FECHAMENTO):
             continue
         por_data.setdefault(data_pregao, set()).add(indice)
-    # Vela de feriado/fim de semana é preço repetido, não pregão.
     return [dia for dia, indices in por_data.items()
-            if set(INDICES_FECHAMENTO) <= indices and eh_dia_pregao(dia)]
+            if set(INDICES_FECHAMENTO) <= indices
+            and (eh_dia_pregao(dia) or not so_pregao)]
 
 
 def _ultimo_dia_util(hoje):
@@ -264,13 +269,17 @@ def referencia_importar(hoje, data_explicita=None, buscar_indices=None, agora=No
         registros = None
     if not registros:
         return _ultimo_dia_util(hoje)
-    completos = _dias_completos(registros)
-    if not completos:
+    brutos = _dias_completos(registros, so_pregao=False)
+    if not brutos:
         return _ultimo_dia_util(hoje)
-    referencia = max(completos)
-    if (agora.date() - referencia).days > PRAZO_MAXIMO_VELA_DIAS:
+    if (agora.date() - max(brutos)).days > PRAZO_MAXIMO_VELA_DIAS:
         return None
-    return referencia
+    completos = _dias_completos(registros)
+    if completos:
+        return max(completos)
+    # Só vela completa recente em feriado/fim de semana: o último
+    # pregão real é o anterior a ela.
+    return ultimo_pregao_antes(max(brutos) + timedelta(days=1))
 
 
 def carregar_cotacoes(sessao, referencia):
