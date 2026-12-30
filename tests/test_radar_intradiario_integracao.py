@@ -231,7 +231,9 @@ class ReplayCompostoRealTest(TestCase):
                  NULL,'O rendimento referente ao mês será de R$ 0,60 por cota.',
                  NULL,'2026-12-30T18:46:50Z')"""))
             migration = Path(__file__).resolve().parents[1] / "migrations/versions/0044_radar_intradiario_movimentos.sql"
-            for statement in migration.read_text(encoding="utf-8").split(";"):
+            sql = "\n".join(line for line in migration.read_text(encoding="utf-8").splitlines()
+                            if not line.lstrip().startswith("--"))
+            for statement in sql.split(";"):
                 if statement.strip():
                     conn.execute(text(statement))
 
