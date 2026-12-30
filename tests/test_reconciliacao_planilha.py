@@ -254,6 +254,7 @@ class _BaseGarimpo(unittest.TestCase):
             patch("services.oportunidades_auditaveis."
                   "registrar_acoes_dataframe"),
             patch("services.capital_yahoo.observar", return_value=None),
+            patch("modules.scraper_acoes.buscar_referencia_unitaria", return_value=None),
             patch("services.identidade_fundamentos_acoes.IdentidadeFCA",
                   self._resolver_fake()),
         ]
