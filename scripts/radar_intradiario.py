@@ -116,10 +116,15 @@ def montar_alerta(movimento, contexto):
         if publico:
             linhas.append(f"Fonte oficial: {publico}")
         drive = _url_segura(doc.get("url_drive"), drive=True)
-        if drive and doc.get("status_drive") in {"EXISTE_LIDO", "EXISTE_SEM_TEXTO", "EXISTE_NAO_LIDO"}:
-            linhas.append(f"Drive (verificado): {drive}")
-        elif doc.get("status_drive"):
-            linhas.append(f"Drive: {_limpar(doc['status_drive'], 65)}")
+        estado_drive = doc.get("status_drive")
+        if drive and estado_drive in {"EXISTE_LIDO", "EXISTE_SEM_TEXTO", "EXISTE_NAO_LIDO"}:
+            detalhe = {"EXISTE_LIDO": "PDF consultado", "EXISTE_SEM_TEXTO": "sem texto legível",
+                       "EXISTE_NAO_LIDO": "leitura não confirmada"}[estado_drive]
+            linhas.append(f"Drive (verificado): {drive} — {detalhe}")
+        elif estado_drive:
+            detalhe = {"AUSENTE": "arquivo indicado ausente", "NAO_LOCALIZADO_NA_BUSCA": "não localizado na busca limitada",
+                       "INCONCLUSIVO": "consulta inconclusiva"}.get(estado_drive, "não confirmado")
+            linhas.append(f"Drive: {detalhe}")
     for aviso in (contexto.get("avisos") or [])[:2]:
         linhas.append(f"Nota: {_limpar(aviso, 180)}")
     linhas.append("Não é recomendação de investimento; o motivo do movimento pode não estar documentado.")
@@ -232,7 +237,10 @@ def executar_ciclo(*, agora, watchlist, limite, session_factory, live=False,
             contexto = _buscar_contexto(buscar, movimento, session_factory)
             mensagem = montar_alerta(movimento, contexto)
             entrada["contexto"] = contexto["status"]
-            entrada["documentos"] = len(contexto.get("documentos") or [])
+            documentos = contexto.get("documentos") or []
+            entrada["documentos"] = len(documentos)
+            entrada["documentos_materiais"] = sum(d.get("status_evidencia") == "TRECHO_MATERIAL" for d in documentos)
+            entrada["documentos_drive_verificados"] = sum(d.get("status_drive") in {"EXISTE_LIDO", "EXISTE_SEM_TEXTO", "EXISTE_NAO_LIDO"} for d in documentos)
             # Logs do GitHub podem ser públicos: nunca imprimir mensagem,
             # trecho, URL privada do Drive, credenciais ou destinatário.
             if not live:
