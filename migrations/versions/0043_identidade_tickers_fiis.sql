@@ -33,7 +33,7 @@ BEGIN
                    (a.cnpj IS NOT NULL AND a.cnpj <> 'PENDENTE-' || a.ticker
                     AND regexp_replace(a.cnpj, '[^0-9]', '', 'g') <> troca.cnpj))
         ) THEN
-            RAISE EXCEPTION 'CNPJ ou classe divergente para % / %', troca.antigo, troca.novo;
+            RAISE EXCEPTION USING MESSAGE = 'CNPJ ou classe divergente para ' || troca.antigo || ' / ' || troca.novo;
         END IF;
         IF EXISTS (
             SELECT 1 FROM empresa_ativos ea
@@ -42,14 +42,14 @@ BEGIN
             WHERE a.ticker IN (troca.antigo, troca.novo)
               AND e.cnpj IS NOT NULL AND regexp_replace(e.cnpj,'[^0-9]','','g') <> troca.cnpj
         ) THEN
-            RAISE EXCEPTION 'Vínculo de empresa divergente para % / %', troca.antigo, troca.novo;
+            RAISE EXCEPTION USING MESSAGE = 'Vínculo de empresa divergente para ' || troca.antigo || ' / ' || troca.novo;
         END IF;
         IF EXISTS (
             SELECT 1 FROM ativos_catalogo c
             WHERE c.ticker = troca.novo AND (c.tipo <> 'FII' OR
                  (c.cnpj IS NOT NULL AND regexp_replace(c.cnpj,'[^0-9]','','g') <> troca.cnpj))
         ) THEN
-            RAISE EXCEPTION 'Catálogo divergente para %', troca.novo;
+            RAISE EXCEPTION USING MESSAGE = 'Catálogo divergente para ' || troca.novo;
         END IF;
         INSERT INTO empresas (cnpj,nome,raiz,fonte,situacao,evidencia,criado_em,atualizado_em)
         VALUES (troca.cnpj,troca.nome,substr(troca.novo,1,4),'FNET_B3','confirmada',troca.evidencia,NOW(),NOW())
