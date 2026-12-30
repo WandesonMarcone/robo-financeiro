@@ -331,6 +331,51 @@ class RunnerPostgresTest(unittest.TestCase):
     def tearDown(self):
         self.engine.dispose()
 
+    def test_0044_outbox_intradiario_real_dedup_e_claim(self):
+        from datetime import date, datetime
+        from decimal import Decimal
+        from zoneinfo import ZoneInfo
+        from sqlalchemy.orm import sessionmaker
+        from services.radar_intradiario import (
+            MovimentoIntradiario, registrar_movimento, reivindicar_entrega, finalizar_entrega,
+            carregar_pendentes, resumo_pendencias_intradiarias,
+        )
+        # A migration de produção é independente de tabelas-base. Execute seu
+        # próprio SQL numa tabela TEMPORÁRIA (nenhuma linha real é tocada).
+        sql = (DIRETORIO_REAL / "0044_radar_intradiario_movimentos.sql").read_text(encoding="utf-8")
+        sql = sql.replace("CREATE TABLE IF NOT EXISTS", "CREATE TEMP TABLE IF NOT EXISTS", 1)
+        fuso = ZoneInfo("America/Sao_Paulo")
+        movimento = MovimentoIntradiario(
+            "TRXF11:FII:intradiario:2026-12-30:queda:7.00", "TRXF11", "FII",
+            date(2026,12,30), datetime(2026,12,30,12,25,tzinfo=fuso),
+            datetime(2026,12,30,12,8,tzinfo=fuso), date(2026,12,29),
+            Decimal("47.18"), "BRAPI_LIST", Decimal("43.81"), Decimal("-7.142857"),
+            "queda", Decimal("7.00"), "YAHOO_FINANCE_ATRASO_POSSIVEL",
+        )
+        with self.engine.begin() as conn:
+            conn.exec_driver_sql(sql)
+            conn.exec_driver_sql(sql)  # idempotência da DDL
+            factory = sessionmaker(bind=conn)
+            self.assertTrue(registrar_movimento(movimento, factory))
+            self.assertFalse(registrar_movimento(movimento, factory))
+            pendentes = carregar_pendentes(agora=movimento.observado_em, session_factory=factory)
+            self.assertEqual(len(pendentes), 1)
+            self.assertEqual(pendentes[0].preco, movimento.preco)
+            self.assertEqual(pendentes[0].cotado_em, movimento.cotado_em)
+            self.assertEqual(resumo_pendencias_intradiarias(agora=movimento.observado_em,
+                             session_factory=factory)["PENDENTE"],1)
+            self.assertTrue(reivindicar_entrega(movimento.chave, factory, contexto={"doc": "1423398"}))
+            self.assertFalse(reivindicar_entrega(movimento.chave, factory))
+            self.assertTrue(finalizar_entrega(movimento.chave, "ENVIADO", factory))
+            self.assertFalse(reivindicar_entrega(movimento.chave, factory))
+            linhas = conn.execute(text("SELECT status_entrega,tentativas,entregue_em FROM radar_intradiario_movimentos")).all()
+            self.assertEqual(len(linhas), 1)
+            self.assertEqual(tuple(linhas[0][:2]), ("ENVIADO", 1))
+            self.assertIsNotNone(linhas[0][2])
+            self.assertEqual(carregar_pendentes(agora=movimento.observado_em, session_factory=factory), [])
+            self.assertEqual(resumo_pendencias_intradiarias(agora=movimento.observado_em,
+                             session_factory=factory)["ENVIADO"],1)
+
     def test_0042_rastreio_real_preserva_datas_desconhecidas(self):
         sql = (RAIZ / "migrations/versions/0042_rastreio_documental.sql").read_text(encoding="utf-8")
         with self.engine.begin() as conn:
