@@ -364,11 +364,15 @@ def auditar_cobertura_snapshots(data_referencia, session_factory=None):
     try:
         ativos = sessao.execute(select(Ativo.ticker, Ativo.tipo)).all()
         esperados = {"acoes": set(), "fiis": set()}
+        trocas_esperadas = set()
         for ticker, tipo in ativos:
             chave = "acoes" if _normalizar_tipo(tipo) == "ACAO" else "fiis"
             ticker = str(ticker).strip().upper()
-            if chave == "fiis" and ticker_vigente_fii(ticker, data_referencia) != ticker:
-                continue
+            if chave == "fiis":
+                vigente = ticker_vigente_fii(ticker, data_referencia)
+                if vigente != ticker:
+                    trocas_esperadas.add(vigente)
+                ticker = vigente
             esperados[chave].add(ticker)
 
         # Tickers sem nenhuma cotação no mercado (nunca tiveram linha em
@@ -387,6 +391,11 @@ def auditar_cobertura_snapshots(data_referencia, session_factory=None):
             }
             for classe in esperados:
                 sem_cotacao[classe] = sorted(esperados[classe] - com_cotacao)
+                if classe == "fiis":
+                    # O sucessor de uma identidade conhecida continua
+                    # esperado, mesmo se a migração/cotação ainda faltar.
+                    sem_cotacao[classe] = [t for t in sem_cotacao[classe]
+                                           if t not in trocas_esperadas]
                 esperados[classe] -= set(sem_cotacao[classe])
         except Exception as exc:
             logger.warning(
