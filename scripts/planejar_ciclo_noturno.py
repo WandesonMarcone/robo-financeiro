@@ -11,6 +11,7 @@ import math
 import time
 
 from modules.lotes_atualizacao import distribuir_limite
+from modules.identidade_fiis import tickers_fiis_vigentes
 from modules.resiliencia_planilha import executar_com_retentativa
 
 
@@ -42,6 +43,7 @@ def planejar(limite_total=30, planilha=None, sleep=time.sleep):
     fiis = _tickers(executar_com_retentativa(
         aba_fiis.get_all_values, "Leitura da aba BD_FIIs", sleep=sleep,
     ))
+    fiis = tickers_fiis_vigentes(fiis)
     por_lote_acoes, por_lote_fiis = distribuir_limite(limite_total, len(acoes), len(fiis))
     ciclos_acoes = math.ceil(len(acoes) / por_lote_acoes) if por_lote_acoes else 0
     ciclos_fiis = math.ceil(len(fiis) / por_lote_fiis) if por_lote_fiis else 0
