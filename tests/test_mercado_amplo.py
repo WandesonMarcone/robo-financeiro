@@ -235,6 +235,45 @@ class MercadoAmploTest(unittest.TestCase):
                                 agora=agora),
             date(2026, 12, 7))
 
+    def test_importar_cron_atrasado_ignora_vela_intradiaria(self):
+        """Run 52529091501: cron das 02h executou às 10h18 de 29/12."""
+        hoje = date(2026, 12, 29)
+        anterior = date(2026, 12, 28)
+        agora = datetime(2026, 12, 29, 10, 18,
+                         tzinfo=ZoneInfo("America/Sao_Paulo"))
+        self.assertEqual(
+            referencia_importar(hoje, buscar_indices=lambda:
+                                self.velas(anterior) + self.velas(hoje),
+                                agora=agora),
+            anterior)
+
+    def test_importar_sem_vela_anterior_recua_pelo_calendario(self):
+        hoje = date(2026, 12, 28)  # segunda, após o feriado de Natal
+        agora = datetime(2026, 12, 28, 10, 18,
+                         tzinfo=ZoneInfo("America/Sao_Paulo"))
+        self.assertEqual(
+            referencia_importar(hoje, buscar_indices=lambda: self.velas(hoje),
+                                agora=agora),
+            date(2026, 12, 23))
+
+    def test_importar_vela_intradiaria_nao_mascara_feed_antigo(self):
+        hoje = date(2026, 12, 29)
+        agora = datetime(2026, 12, 29, 10, 18,
+                         tzinfo=ZoneInfo("America/Sao_Paulo"))
+        self.assertIsNone(
+            referencia_importar(hoje, buscar_indices=lambda:
+                                self.velas(date(2026, 12, 18)) + self.velas(hoje),
+                                agora=agora))
+
+    def test_importar_nao_usa_vela_futura(self):
+        hoje = date(2026, 12, 29)
+        agora = datetime(2026, 12, 29, 10, 18,
+                         tzinfo=ZoneInfo("America/Sao_Paulo"))
+        self.assertIsNone(
+            referencia_importar(hoje, buscar_indices=lambda:
+                                self.velas(date(2026, 12, 30)),
+                                agora=agora))
+
     def test_importar_data_explicita_prevalece(self):
         def nunca_chamado():
             raise AssertionError("não deve consultar o Yahoo com --data")
