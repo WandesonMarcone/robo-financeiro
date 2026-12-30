@@ -373,6 +373,91 @@ def registrar_movimento(movimento, session_factory=None):
     return inserido
 
 
+def carregar_pendentes(*, agora=None, session_factory=None, watchlist=WATCHLIST_PADRAO,
+                      limite=LIMITE_PADRAO, max_registros=10,
+                      inicio=INICIO_PADRAO, fim=FIM_PADRAO):
+    """Recupera PENDENTE da sessão atual antes da primeira reivindicação.
+
+    Usa o registro original (não um preço diferente da próxima consulta).
+    Nunca devolve eventos de outro pregão, watchlist ou limiar e nunca
+    recupera EM_ENVIO, FALHA ou INCERTO. Sem alterações no banco.
+    """
+    agora = agora if agora is not None else datetime.now(FUSO)
+    itens = validar_watchlist(watchlist)
+    limite = _limite(limite)
+    if not isinstance(max_registros, int) or isinstance(max_registros, bool) or not 1 <= max_registros <= 20:
+        raise ValueError("recuperação limitada a 20 registros")
+    dentro, _, local = _janela(agora, inicio, fim)
+    if not dentro:
+        return []
+    parametros = {"dia": local.date(), "limite": str(limite), "max_registros": max_registros}
+    filtros = []
+    for i, (classe, ticker) in enumerate(itens):
+        filtros.append(f"(classe=:c{i} AND ticker=:t{i})")
+        parametros[f"c{i}"], parametros[f"t{i}"] = classe, ticker
+    factory = _session_factory(session_factory)
+    with factory() as sessao:
+        linhas = sessao.execute(text("""
+            SELECT chave,ticker,classe,data_sessao,observado_em,cotado_em,data_anterior,
+                fechamento_anterior,fonte_fechamento,preco,variacao_percentual,direcao,
+                limite,fonte,status_evento_corporativo
+            FROM radar_intradiario_movimentos
+            WHERE status_entrega='PENDENTE' AND data_sessao=:dia AND limite=:limite
+                AND (""" + " OR ".join(filtros) + """)
+            ORDER BY observado_em,chave LIMIT :max_registros
+            """), parametros).mappings().all()
+    def data_bruta(valor):
+        return valor if isinstance(valor, date) else date.fromisoformat(str(valor))
+    return [MovimentoIntradiario(
+        chave=r["chave"], ticker=r["ticker"], classe=r["classe"],
+        data_sessao=data_bruta(r["data_sessao"]),
+        observado_em=_instante(r["observado_em"]).astimezone(FUSO),
+        cotado_em=_instante(r["cotado_em"]).astimezone(FUSO),
+        data_anterior=data_bruta(r["data_anterior"]),
+        fechamento_anterior=Decimal(str(r["fechamento_anterior"])),
+        fonte_fechamento=r["fonte_fechamento"], preco=Decimal(str(r["preco"])),
+        variacao_percentual=Decimal(str(r["variacao_percentual"])),
+        direcao=r["direcao"], limite=Decimal(str(r["limite"])).quantize(Decimal("0.01")),
+        fonte=r["fonte"], status_evento_corporativo=r["status_evento_corporativo"])
+        for r in linhas]
+
+
+def resumo_pendencias_intradiarias(*, agora=None, session_factory=None, janela_dias=7):
+    """Contagem operacional de pendências, inclusive envios incertos.
+
+    Só lê os últimos 7 dias por padrão. EM_ENVIO há 10min ou mais indica
+    reconciliação manual: jamais é autorização de reenvio automático.
+    """
+    if not isinstance(janela_dias, int) or isinstance(janela_dias, bool) or not 1 <= janela_dias <= 31:
+        raise ValueError("janela de inspeção deve ter 1 a 31 dias")
+    local = _instante(agora if agora is not None else datetime.now(FUSO)).astimezone(FUSO)
+    factory = _session_factory(session_factory)
+    resumo = {chave: 0 for chave in ("PENDENTE", "PENDENTE_ANTERIOR", "EM_ENVIO",
+                                      "EM_ENVIO_ATRASADO", "FALHA", "INCERTO", "ENVIADO")}
+    parametros = {"dia": local.date(), "inicio": local.date() - timedelta(days=janela_dias-1),
+                  "atrasado": (local - timedelta(minutes=10)).astimezone(UTC).isoformat()}
+    with factory() as sessao:
+        linhas = sessao.execute(text("""
+            SELECT status_entrega, COUNT(*) FROM radar_intradiario_movimentos
+            WHERE data_sessao BETWEEN :inicio AND :dia GROUP BY status_entrega
+            """), parametros).all()
+        for status, qtd in linhas:
+            if status in resumo:
+                resumo[status] = int(qtd)
+        resumo["PENDENTE_ANTERIOR"] = int(sessao.execute(text("""
+            SELECT COUNT(*) FROM radar_intradiario_movimentos
+            WHERE status_entrega='PENDENTE' AND data_sessao>=:inicio AND data_sessao<:dia
+            """), parametros).scalar())
+        comparacao = ("datetime(atualizado_em)<=datetime(:atrasado)"
+                     if sessao.get_bind().dialect.name == "sqlite"
+                     else "atualizado_em<=:atrasado")
+        resumo["EM_ENVIO_ATRASADO"] = int(sessao.execute(text("""
+            SELECT COUNT(*) FROM radar_intradiario_movimentos
+            WHERE status_entrega='EM_ENVIO' AND data_sessao BETWEEN :inicio AND :dia
+                AND """ + comparacao), parametros).scalar())
+    return resumo
+
+
 def reivindicar_entrega(chave, session_factory=None, *, contexto=None):
     """Claim atômico. EM_ENVIO abandonado NÃO é automaticamente repetido."""
     factory = _session_factory(session_factory)
