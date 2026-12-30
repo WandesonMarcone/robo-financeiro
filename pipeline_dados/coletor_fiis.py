@@ -391,7 +391,8 @@ def processar_informes_fiis_cvm(ano=None, session=None, http_get=None):
             informes_com_metrica += 1
             candidatos_cnpj = mapa_cnpj.get(cnpj_limpo, [])
             ativo = ativo_fii_por_cnpj(candidatos_cnpj, cnpj_limpo, data_referencia)
-            if ativo is None:
+            if ativo is None and not candidatos_cnpj:
+                # CNPJ conhecido, mas ambíguo, não autoriza associação por nome.
                 nome_fundo = _normalizar_nome_fii(metricas.get("nome_fundo"))
                 candidatos = []
                 for alias, ativos in mapa_nome.items():
