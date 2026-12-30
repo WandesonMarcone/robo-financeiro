@@ -54,7 +54,7 @@ python -m unittest discover -s tests -p 'test_contexto_movimento*.py'
 
 ## Ativação controlada
 
-O workflow `radar-intradiario.yml` nasce inativo no cron; uma execução
+O cron regular do workflow `radar-intradiario.yml` nasce inativo; uma execução
 manual na main é sempre sombra. O cron é aproximadamente a cada 30
 minutos, dias úteis, 10h15–16h45 BRT, e a checagem local evita feriados,
 horários inválidos e execuções atrasadas. O GitHub não garante disparo
@@ -90,6 +90,35 @@ no minuto exato.
    (sombra) ou `RADAR_INTRADIARIO_ENABLED=0` (cron sem job). Não há
    integração com rankings EOD, atendimento público, alertas editoriais
    ou posts automáticos.
+
+### Exceção temporária: um pregão em sombra, 04/01/2027
+
+Após autorização de teste em sombra, três expressões cron especiais
+cobrem exclusivamente o próximo pregão de segunda-feira, 04/01/2027:
+10h15, 10h45 e 11h15–16h45 de Brasília (até 14 execuções previstas).
+O job `sombra_20270104` começa verificando data e hora reais de Brasília
+antes de checkout, instalação de dependências ou steps que acessam
+credenciais. Só executa na data exata de 2027 e na janela 10h15–16h54;
+atrasos para outro dia/fora da janela e novas tentativas são descartados.
+A rotina não depende das variáveis de ativação, usa apenas TRXF11 e
+limiar de 7%, e sempre força sombra; o cron normal mantém os dois gates
+depois da exceção. Não passa credenciais do Telegram nem faz writes
+no banco/outbox.
+
+No primeiro disparo (10h15), em step separado, roda também
+`python -m scripts.radar_intradiario_smoke`. É um smoke documental
+retrospectivo somente leitura, com corte em 30/12/2026 às 12:08:15 BRT;
+não é cotação do pregão atual. Procura o protocolo público 1423398,
+e registra somente contagem/status de pesquisa, se o documento contém
+trecho material e se o Drive foi confirmado/lido. Sem textos privados,
+links do Drive, cotação simulada persistida ou Telegram. Pesquisa parcial
+aparece como tal mesmo quando o preço atual não cruza o limiar.
+
+Após a sessão, verificar os logs e remover a exceção cron temporária.
+Mesmo se não removida, a guarda do ano/data impede repetir em janeiro de
+outros anos. **Não** habilita automaticamente o modo live nem o cron
+regular; sua ativação continua dependendo de aprovação e configuração
+separadas.
 
 ### Variáveis do repositório
 
