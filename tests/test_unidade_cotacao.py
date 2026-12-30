@@ -7,6 +7,9 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 
 from modules.scraper_acoes import rodar_garimpo_acoes
+from modules.eod_snapshots import (
+    montar_payloads_acoes, _completar_orfaos, FONTE_COTACAO_EOD,
+)
 from services.unidade_cotacao import (
     ReferenciaUnitaria,
     buscar_referencia_unitaria,
@@ -130,3 +133,50 @@ class GarimpoUnidadeTeste(TestCase):
         self.assertEqual(celulas["G2"], 2)
         self.assertEqual(celulas["AC2"], 20)
         self.assertEqual(celulas["AD2"], 4)
+
+
+class SnapshotUnidadeTeste(TestCase):
+    def test_planilha_com_lote_antigo_so_gera_snapshot_canonico_do_dia(self):
+        # Mesmo carimbo aparente do dia e preço positivo não comprovam
+        # unidade. Nem uma linha especial já unitária é prova de pregão.
+        linha = ["RAIZ55", "", "11,35"] + [""] * 30
+        linha[5] = "-10,51"
+        linha[32] = "OK 30/12 19:20"
+        agora = datetime(2026, 12, 30, 20)
+        payloads = montar_payloads_acoes(
+            [["Ticker"], linha, ["PETR4", "", "39,50"]], agora)
+        self.assertEqual([p["ticker"] for p in payloads], ["PETR4"])
+        self.assertEqual(payloads[0]["preco"], 39.5)
+
+        engine = create_engine("sqlite:///:memory:")
+        with engine.begin() as conexao:
+            conexao.execute(text("""
+                CREATE TABLE mercado_cotacoes_eod (
+                    ticker TEXT, classe TEXT, data_referencia DATE,
+                    fechamento NUMERIC, fonte TEXT)
+            """))
+            conexao.execute(text("""
+                INSERT INTO mercado_cotacoes_eod VALUES
+                ('RAIZ55','ACAO','2026-12-29',0.1135,'BRAPI_LIST'),
+                ('RAIZ55','ACAO','2026-12-30',11.35,'GOOGLE_SHEETS'),
+                ('RAIZ55','FII','2026-12-30',13.90,'COTAHIST')
+            """))
+        factory = sessionmaker(bind=engine)
+        universo = {"acoes": ["RAIZ55", "PETR4"], "fiis": []}
+        with patch("services.empresas.universo_sistema", return_value=universo):
+            with factory() as sessao:
+                # Preço de ontem e fonte errada hoje não servem.
+                self.assertEqual(_completar_orfaos(sessao, payloads, [], DIA, agora), (0, 0))
+            with engine.begin() as conexao:
+                conexao.execute(text("""
+                    INSERT INTO mercado_cotacoes_eod VALUES
+                    ('RAIZ55','ACAO','2026-12-30',0.112,'COTAHIST')
+                """))
+            with factory() as sessao:
+                self.assertEqual(_completar_orfaos(sessao, payloads, [], DIA, agora), (1, 0))
+
+        especial = next(p for p in payloads if p["ticker"] == "RAIZ55")
+        self.assertAlmostEqual(especial["preco"], 0.112)
+        self.assertEqual(especial["fonte"], FONTE_COTACAO_EOD)
+        self.assertNotIn("pl", especial)
+        engine.dispose()
