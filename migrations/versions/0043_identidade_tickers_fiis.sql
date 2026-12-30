@@ -81,6 +81,13 @@ BEGIN
             ON CONFLICT (ativo_id) DO UPDATE SET empresa_id=EXCLUDED.empresa_id,
                 fonte=EXCLUDED.fonte,evidencia=EXCLUDED.evidencia
             WHERE empresa_ativos.empresa_id IS DISTINCT FROM EXCLUDED.empresa_id;
+            -- IDs e protocolos dos documentos permanecem; apenas a chave
+            -- empresarial nula/provisória acompanha a identidade comprovada.
+            UPDATE documentos_qualitativos d SET empresa_id=empresa_id_certa
+            WHERE d.ativo_id=ativo_id_atual
+              AND (d.empresa_id IS NULL OR EXISTS (
+                    SELECT 1 FROM empresas e WHERE e.id=d.empresa_id AND e.cnpj IS NULL
+              ));
         END LOOP;
         INSERT INTO ativos_catalogo (ticker,tipo,cnpj,nome_emissor,setor,fonte,data_atualizacao)
         VALUES (troca.novo,'FII',troca.cnpj,troca.nome,troca.setor,'FNET_B3',NOW())
