@@ -45,6 +45,7 @@ INDICADORES_ACAO = (
     "marg_liquida",
     "p_ebit",
     "ev_ebit",
+    "div_liq_ebit",
     "div_liq_patrimonio",
     "psr",
     "p_cap_giro",

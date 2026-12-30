@@ -13,6 +13,7 @@ import pytz
 
 import config
 from modules.identidade_fiis import ticker_vigente_fii
+from modules.indicadores_endividamento import divida_liquida_ebit_fundamentus
 from modules.calendario_pregao import eh_dia_pregao, ultimo_pregao_antes, ultimo_pregao_ate
 from modules.resiliencia_planilha import executar_com_retentativa
 from modules.utils import converter_numero, eh_valido
@@ -42,7 +43,8 @@ MAPA_ACOES = {
     "marg_liquida": 10,
     "p_ebit": 11,
     "ev_ebit": 12,
-    "div_liq_patrimonio": 13,
+    "div_liq_ebit": 13,
+    "div_liq_patrimonio": 14,
     "psr": 15,
     "p_cap_giro": 16,
     "p_at_circ_liq": 17,
@@ -195,6 +197,16 @@ def montar_payloads_acoes(linhas, agora_dt=None):
             continue
         payload = _payload_meta(ticker, agora_dt)
         payload.update(_indicadores_da_linha(linha, MAPA_ACOES))
+        # Durante a transição ainda há linhas legadas com N copiando O.
+        # Não grave N se não for verificável pelos múltiplos da MESMA
+        # linha (L/M, ambos Fundamentus). Não reconstrói N ausente.
+        esperado = divida_liquida_ebit_fundamentus(
+            payload.get("p_ebit"), payload.get("ev_ebit"))
+        informado = payload.get("div_liq_ebit")
+        if informado is not None and (
+            esperado is None or abs(informado - esperado) > 1e-6
+        ):
+            payload.pop("div_liq_ebit")
         payloads.append(payload)
     return payloads
 

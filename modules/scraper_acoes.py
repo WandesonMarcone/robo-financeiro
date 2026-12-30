@@ -25,6 +25,7 @@ from modules.relatorio_mercado import (
 )
 from config import MAPA_SETORES_B3
 from modules.resiliencia_planilha import executar_com_retentativa
+from modules.indicadores_endividamento import divida_liquida_ebit_fundamentus
 from pipeline_dados.identidade_visual import raiz_ticker
 from pipeline_dados.taxonomia_catalogo import classificar_textos_b3
 
@@ -442,6 +443,7 @@ def rodar_garimpo_acoes(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, 
             p_ebit = _fund("P/EBIT")
             ev_ebit = _fund("EV/EBIT")
             div_liq_patrimonio = _fund("Dív.Líq/ Patrim.")
+            div_liq_ebit = divida_liquida_ebit_fundamentus(p_ebit, ev_ebit)
             psr = _fund("PSR")
             p_cap_giro = _fund("P/Cap.Giro")
             p_at_circ_liq = _fund("P/Ativ Circ.Liq")
@@ -483,8 +485,11 @@ def rodar_garimpo_acoes(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, 
                 valores["L"] = p_ebit
             if eh_valido(ev_ebit):
                 valores["M"] = ev_ebit
+            # N é dívida líquida/EBIT; O é dívida líquida/patrimônio.
+            # Limpa N sem fonte válida: não carrega a cópia legada de O
+            # nem grava zero sentinela. O preserva o comportamento atual.
+            valores["N"] = div_liq_ebit if div_liq_ebit is not None else ""
             if eh_valido(div_liq_patrimonio):
-                valores["N"] = div_liq_patrimonio
                 valores["O"] = div_liq_patrimonio
             if eh_valido(psr):
                 valores["P"] = psr
