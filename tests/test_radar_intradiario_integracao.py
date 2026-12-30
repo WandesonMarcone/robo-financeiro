@@ -31,6 +31,7 @@ class IntegracaoRadarIntradiarioTests(TestCase):
             fora_janela=False, diagnosticos=[], movimentos=[self.movimento]))
         self.contexto = {
             "status": "ENCONTRADO",
+            "busca_completa": True,
             "documentos": [{
                 "id_origem": "1423398", "tipo": "Fato Relevante",
                 "publicado_em": "2026-12-30T09:40:00-03:00",
@@ -125,12 +126,25 @@ class IntegracaoRadarIntradiarioTests(TestCase):
     def test_sem_documento_e_falha_na_busca_nao_inventam_causa(self):
         self.contexto["status"] = "SEM_DOCUMENTO_CONHECIDO"
         self.contexto["documentos"] = []
-        self.ciclo(True)
+        ok = self.ciclo(True)
+        self.assertEqual(ok["status_documental"], "OK")
         self.assertIn("Sem documento conhecido", self.enviar.call_args.args[0])
         self.buscar.side_effect = TimeoutError("token")
-        self.ciclo(True)
+        parcial = self.ciclo(True)
+        self.assertEqual(parcial["status"], "PARCIAL_DOCUMENTAL")
+        self.assertEqual(parcial["status_documental"], "PARCIAL_DOCUMENTAL")
+        self.assertEqual(parcial["movimentos"][0]["entrega"], "ENVIADO")
         self.assertIn("inconclusiva", self.enviar.call_args.args[0])
         self.assertNotIn("token", self.enviar.call_args.args[0])
+
+    def test_busca_parcial_com_documento_encontrado_e_outbox_antigo(self):
+        self.contexto["busca_completa"] = False
+        self.pendencias.return_value = {"INCERTO": 2, "PENDENTE_ANTERIOR": 1}
+        resumo = self.ciclo(True)
+        self.assertEqual(resumo["status_documental"], "PARCIAL_DOCUMENTAL")
+        self.assertEqual(resumo["status_outbox"], "REQUER_REVISAO")
+        self.assertIn("Pesquisa parcial", self.enviar.call_args.args[0])
+        self.enviar.assert_called_once()
 
     def test_documento_sem_trecho_confirmado_e_links_invalidos(self):
         d = self.contexto["documentos"][0]
@@ -165,6 +179,13 @@ class IntegracaoRadarIntradiarioTests(TestCase):
             self.assertEqual(main(["--live"]), 2)
             f.assert_not_called()
 
+    def test_cli_parcial_documental_sinaliza_falha_sem_retentar(self):
+        with patch.dict("os.environ", {}, clear=True), patch("scripts.radar_intradiario._session_factory"), patch(
+                "scripts.radar_intradiario.executar_ciclo",
+                return_value={"status": "PARCIAL_DOCUMENTAL", "movimentos": [{"entrega": "ENVIADO"}]}) as ciclo:
+            self.assertEqual(main([]), 1)
+            ciclo.assert_called_once()
+
     def test_telegram_uma_tentativa_sem_parse_mode_e_sem_redirecionamento(self):
         post = Mock(return_value=SimpleNamespace(
             status_code=200, json=lambda: {"ok": True, "result": {"message_id": 1}}))
@@ -181,3 +202,82 @@ class IntegracaoRadarIntradiarioTests(TestCase):
         post.side_effect = TimeoutError()
         self.assertEqual(enviar_telegram_privado("token-fixture", "123", "texto", post=post), "INCERTO")
         post.assert_called_once()
+
+
+class ReplayCompostoRealTest(TestCase):
+    def test_replay_sombra_e_outbox_com_modulos_reais(self):
+        from pathlib import Path
+        from sqlalchemy import create_engine, text
+        from sqlalchemy.orm import sessionmaker
+        from services.radar_intradiario import (
+            CotacaoIntradiaria, FechamentoAnterior, executar_radar_intradiario,
+        )
+        from services.contexto_movimento import ConsultaOficial, buscar_contexto_movimento
+        engine = create_engine("sqlite:///:memory:")
+        self.addCleanup(engine.dispose)
+        factory = sessionmaker(bind=engine)
+        with engine.begin() as conn:
+            conn.execute(text("""CREATE TABLE ativos (
+                id INTEGER PRIMARY KEY, ticker TEXT, tipo TEXT, cnpj TEXT)"""))
+            conn.execute(text("""CREATE TABLE documentos_qualitativos (
+                id INTEGER PRIMARY KEY, ativo_id INTEGER, id_b3 TEXT,
+                tipo_documento TEXT, data_entrega DATE, entregue_em TEXT,
+                data_referencia DATE, url_pdf TEXT, url_origem TEXT,
+                texto_extraido TEXT, resumo_ia TEXT, descoberto_em TEXT)"""))
+            conn.execute(text("INSERT INTO ativos VALUES (1,'TRXF11','FII','28548288000152')"))
+            conn.execute(text("""INSERT INTO documentos_qualitativos VALUES
+                (8394,1,'1423398','Fato Relevante','2026-12-30','2026-12-30T12:40:00Z',
+                 '2026-12-30','https://drive.google.com/file/d/fixtureTRXF123/view',
+                 NULL,'O rendimento referente ao mês será de R$ 0,60 por cota.',
+                 NULL,'2026-12-30T18:46:50Z')"""))
+            migration = Path(__file__).resolve().parents[1] / "migrations/versions/0044_radar_intradiario_movimentos.sql"
+            for statement in migration.read_text(encoding="utf-8").split(";"):
+                if statement.strip():
+                    conn.execute(text(statement))
+
+        tz = ZoneInfo("America/Sao_Paulo")
+        agora = datetime(2026, 12, 30, 12, 25, tzinfo=tz)
+        cotado = agora.replace(hour=12, minute=8, second=15)
+        quote = CotacaoIntradiaria("TRXF11", Decimal("43.81"), cotado,
+                                  Decimal("47.18"), "BRL", "YAHOO_FINANCE_ATRASO_POSSIVEL",
+                                  Decimal("-7.14"))
+        fechamento = FechamentoAnterior(date(2026, 12, 29), Decimal("47.18"), "BRAPI_LIST")
+        drive = Mock()
+        drive.arquivo_existe.return_value = True
+        drive.service.files.return_value.get.return_value.execute.return_value = {
+            "size": "100", "mimeType": "application/pdf"}
+        drive.baixar_arquivo.return_value = b"%PDF-fake"
+        fonte = Mock(return_value=ConsultaOficial([{
+            "id_b3": "1423398", "tipo_documento": "Fato Relevante",
+            "entregue_em": "30/12/2026 09:40"}]))
+        def detectar(**kwargs):
+            return executar_radar_intradiario(obter_cotacao=lambda _: quote, **kwargs)
+        def buscar(*args, **kwargs):
+            return buscar_contexto_movimento(*args, **kwargs, consulta_oficial=fonte,
+                drive_manager=drive, extrair_pdf=lambda _: "O rendimento do Fundo referente ao mês de dezembro será de R$ 0,60 por cota.")
+        enviar = Mock(return_value="ENVIADO")
+        with patch("services.radar_intradiario.carregar_referencia_e_evento",
+                   return_value=(fechamento, "SEM_EVENTO_REGISTRADO_NAO_GARANTE_AUSENCIA")):
+            params = dict(agora=agora, watchlist=("FII:TRXF11",), limite=Decimal("7"),
+                          session_factory=factory, detectar=detectar, buscar=buscar, enviar=enviar)
+            sombra = executar_ciclo(**params)
+            self.assertEqual(sombra["movimentos"][0]["contexto"], "ENCONTRADO")
+            self.assertEqual(sombra["movimentos"][0]["documentos_drive_verificados"], 1)
+            self.assertEqual(sombra["movimentos"][0]["entrega"], "SIMULADA")
+            with engine.connect() as c:
+                self.assertEqual(c.execute(text("SELECT COUNT(*) FROM radar_intradiario_movimentos")).scalar(), 0)
+            enviar.assert_not_called()
+            live = executar_ciclo(**params, live=True)
+            self.assertEqual(live["movimentos"][0]["entrega"], "ENVIADO")
+            self.assertIn("1423398", enviar.call_args.args[0])
+            self.assertIn("0,60", enviar.call_args.args[0])
+            self.assertIn("-7,14%", enviar.call_args.args[0])
+            self.assertIn("fixtureTRXF123", enviar.call_args.args[0])
+            repetir = executar_ciclo(**params, live=True)
+            self.assertEqual(repetir["movimentos"][0]["entrega"], "JA_REGISTRADO")
+            enviar.assert_called_once()
+            with engine.connect() as c:
+                estado = c.execute(text("SELECT status_entrega,tentativas,contexto_json FROM radar_intradiario_movimentos")).one()
+                self.assertEqual((estado[0], estado[1]), ("ENVIADO", 1))
+                self.assertIn("1423398", estado[2])
+                self.assertEqual(c.execute(text("SELECT COUNT(*) FROM documentos_qualitativos")).scalar(), 1)
