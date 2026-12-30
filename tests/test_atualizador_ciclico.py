@@ -309,6 +309,8 @@ class TrocaTickerFiiTests(unittest.TestCase):
             patch("modules.scraper_fiis.get_request_with_retry", side_effect=TimeoutError()),
             patch("modules.scraper_fiis.obter_carteira_popular", return_value=[]),
             patch("modules.scraper_fiis.rotulo_ticker", side_effect=lambda t, _tipo: t),
+            patch("services.reconciliacao_planilha.buscar_orfaos",
+                  return_value={"orfaos": [], "sem_cotacao": [], "erro": None}),
             patch("modules.scraper_fiis.yf.Ticker") as yf,
             patch("services.taxonomia_fiis_automatica._tickers_manualmente_bloqueados",
                   return_value=set()),
@@ -332,6 +334,12 @@ class TrocaTickerFiiTests(unittest.TestCase):
         self.assertNotIn("A3", updates)
         self.assertNotIn("R2", updates)
         self.assertNotIn("R3", updates)
+        self.assertEqual(digest["falhas"], [])
+
+    def test_sem_lote_inclui_sucessor_pendente(self):
+        updates, digest, chamados = self._rodar({"currentPrice": 85.0}, None)
+        self.assertEqual(chamados, ["PCIP11.SA"])
+        self.assertEqual(updates["A6"], "PCIP11")
         self.assertEqual(digest["falhas"], [])
 
     def test_sem_preco_nao_cria_linha_falsa(self):
