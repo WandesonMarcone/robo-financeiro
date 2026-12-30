@@ -251,13 +251,14 @@ def _buscar_indices_b3_ohlc():
 def referencia_importar(hoje, data_explicita=None, buscar_indices=None, agora=None):
     """Data de referência do importar.
 
-    ``--data`` explícito sempre prevalece. Sem ele, tenta primeiro a rota
-    por dados: o último pregão confirmado por IFIX e Ibovespa no Yahoo
-    (mesma regra de scripts/persistir_fechamento_eod.py), que cobre
-    feriados. Se o Yahoo não responder ou não trouxer registros, cai para
-    o último dia útil. Se trouxer registros mas nenhum pregão válido nos
-    últimos 7 dias, retorna None: o feed está desatualizado e o importar
-    deve falhar antes de reservar a tentativa da Brapi, sem adivinhar.
+    ``--data`` explícito sempre prevalece. Sem ele, a rodada automática
+    se refere ao último pregão ANTERIOR ao dia civil em São Paulo (a mesma
+    janela do ranking diário). O GitHub pode atrasar o cron das 02h até
+    depois da abertura; velas de hoje do Yahoo não provam fechamento.
+    Entre as velas anteriores, usa o último pregão confirmado por IFIX
+    e Ibovespa. Sem velas anteriores, recua pelo calendário e a sentinela
+    da Brapi ainda valida a data; velas anteriores com mais de 7 dias
+    indicam feed desatualizado e não autorizam importação.
     """
     if data_explicita is not None:
         return data_explicita
@@ -270,16 +271,22 @@ def referencia_importar(hoje, data_explicita=None, buscar_indices=None, agora=No
     if not registros:
         return _ultimo_dia_util(hoje)
     brutos = _dias_completos(registros, so_pregao=False)
-    if not brutos:
+    anteriores = [dia for dia in brutos if dia < hoje]
+    if not anteriores:
+        # Uma vela intradiária de hoje não é evidência de fechamento.
+        # Sem histórico no Yahoo, o calendário fornece a referência;
+        # buscar_lote ainda exige a data exata na sentinela PETR4.
+        if brutos and hoje not in brutos:
+            return None  # somente datas futuras: feed incoerente
         return _ultimo_dia_util(hoje)
-    if (agora.date() - max(brutos)).days > PRAZO_MAXIMO_VELA_DIAS:
+    if (agora.date() - max(anteriores)).days > PRAZO_MAXIMO_VELA_DIAS:
         return None
-    completos = _dias_completos(registros)
+    completos = [dia for dia in _dias_completos(registros) if dia < hoje]
     if completos:
         return max(completos)
     # Só vela completa recente em feriado/fim de semana: o último
     # pregão real é o anterior a ela.
-    return ultimo_pregao_antes(max(brutos) + timedelta(days=1))
+    return ultimo_pregao_antes(max(anteriores) + timedelta(days=1))
 
 
 def carregar_cotacoes(sessao, referencia):
