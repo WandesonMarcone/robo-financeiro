@@ -241,7 +241,7 @@ class CarimboColetaAcoesTests(unittest.TestCase):
     coleta de mercado* (preço válido de qualquer fonte), como a coluna
     R dos FIIs — e ausência de preço nunca carimba."""
 
-    def _rodar_lote(self, ticker, html, info_yahoo):
+    def _rodar_lote(self, ticker, html, info_yahoo, referencia=None):
         planilha = _Planilha([ticker], [])
         resposta = type("Resposta", (), {"text": html})()
         with (
@@ -256,6 +256,8 @@ class CarimboColetaAcoesTests(unittest.TestCase):
             patch("services.oportunidades_auditaveis."
                   "registrar_acoes_dataframe"),
             patch("services.capital_yahoo.observar", return_value=None),
+            patch("modules.scraper_acoes.buscar_referencia_unitaria",
+                  return_value=referencia),
         ):
             ticker_yf.return_value.info = info_yahoo
             atualizacoes, digest, _aba = rodar_garimpo_acoes(
@@ -267,14 +269,18 @@ class CarimboColetaAcoesTests(unittest.TestCase):
         return celulas
 
     def test_preco_yahoo_sem_fundamentus_carimba_ag(self):
-        # Fundamentus responde, mas RAIZ55 não está na tabela dele;
-        # o preço vem do Yahoo e a coleta é sucesso: AG carimbado.
+        # Fundamentus responde, mas RAIZ55 não está na tabela dele.
+        # O preço pelo lote do Yahoo tem unidade confirmada pela
+        # referência canônica simulada; só assim AG é carimbado.
+        from services.unidade_cotacao import ReferenciaUnitaria
+
         celulas = self._rodar_lote(
             "RAIZ55",
             _html_fundamentus_acoes([("PETR4", "38,50")]),
-            {"currentPrice": 3.21},
+            {"currentPrice": 13.90},
+            ReferenciaUnitaria(0.139, AGORA.date(), "COTAHIST"),
         )
-        self.assertEqual(celulas["C2"], 3.21)
+        self.assertAlmostEqual(celulas["C2"], 0.139)
         self.assertEqual(celulas["AG2"], "OK 08/12 19:15")
 
     def test_sem_preco_nao_carimba_mesmo_com_fundamentus_ok(self):
