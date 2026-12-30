@@ -18,6 +18,8 @@ class IdentidadeFiiTests(unittest.TestCase):
         self.assertEqual(ticker_vigente_fii("CVBI11", date(2025, 9, 24)), "PCIP11")
         self.assertEqual(ticker_vigente_fii("HSRE11", date(2026, 7, 26)), "HSRE11")
         self.assertEqual(ticker_vigente_fii("HSRE11", date(2026, 7, 27)), "BTRU11")
+        self.assertEqual(ticker_vigente_fii("BTRU11", date(2026, 7, 26)), "HSRE11")
+        self.assertEqual(ticker_vigente_fii("PCIP11", date(2025, 9, 23)), "CVBI11")
         self.assertEqual(identidade_fii_verificada("PCIP11")[2], "28729197000113")
         self.assertEqual(identidade_fii_verificada("BTRU11")[2], "08098114000128")
         self.assertIsNone(identidade_fii_verificada("MXRF11"))
@@ -44,6 +46,14 @@ class IdentidadeFiiTests(unittest.TestCase):
                                    atraso_maximo_dias=1, fiis=True)
         self.assertEqual(resultado["atualizados"], 3)
         self.assertEqual(resultado["aliases_historicos"], ["CVBI11", "HSRE11"])
+
+    def test_auditoria_historica_exige_so_codigo_negociado_na_data(self):
+        linhas = [["Ticker"], ["CVBI11", "OK 23/09 00:10"],
+                  ["PCIP11", "OK 24/09 00:10"]]
+        resultado = avaliar_linhas(linhas, coluna_carimbo=1, referencia=date(2025, 9, 23),
+                                   atraso_maximo_dias=1, fiis=True)
+        self.assertEqual(resultado["total"], 1)
+        self.assertEqual(resultado["atualizados"], 1)
 
     def test_documentos_associam_codigo_negociado_sem_ambiguidade(self):
         antigo = SimpleNamespace(ticker="HSRE11")
