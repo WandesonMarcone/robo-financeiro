@@ -165,7 +165,9 @@ class FluxoTest(unittest.TestCase):
                               "('TRXF11','FII','2026-12-30',10,'BRAPI_LIST'),"
                               "('TRXF11','ACAO','2026-12-29',1,'BRAPI_LIST')"))
             conn.execute(text("INSERT INTO mercado_cargas_eod VALUES ('2026-12-29','BRAPI_LIST',2)"))
-            for comando in MIGRATION.read_text(encoding="utf-8").split(";"):
+            sql = "\n".join(linha for linha in MIGRATION.read_text(encoding="utf-8").splitlines()
+                            if not linha.strip().startswith("--"))
+            for comando in sql.split(";"):
                 if comando.strip():
                     conn.exec_driver_sql(comando)
 
