@@ -199,9 +199,9 @@ def montar_payloads_acoes(linhas, agora_dt=None):
     return payloads
 
 
-def montar_payloads_fiis(linhas, agora_dt=None):
+def montar_payloads_fiis(linhas, agora_dt=None, referencia=None):
     payloads = []
-    referencia = _agora_sp(agora_dt).date()
+    referencia = referencia or data_referencia_eod(agora_dt)
     vistos = set()
     for linha in linhas[1:]:
         ticker = _ticker_da_linha(linha)
@@ -370,7 +370,7 @@ def persistir_catalogo_sheets(planilha, agora_dt=None, session_factory=None):
         linhas_fiis = _ler_aba(planilha, ABA_FIIS)
         data_ref = data_referencia_eod(agora_dt)
         payloads_acoes = montar_payloads_acoes(linhas_acoes, agora_dt)
-        payloads_fiis = montar_payloads_fiis(linhas_fiis, agora_dt)
+        payloads_fiis = montar_payloads_fiis(linhas_fiis, agora_dt, data_ref)
         # Noturna cobre o sistema inteiro: completa os tickers de
         # `ativos` que não estão na planilha com o fechamento do dia
         # (best-effort; sem ele, segue só com a planilha).
