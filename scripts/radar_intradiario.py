@@ -109,7 +109,7 @@ def montar_alerta(movimento, contexto):
     for doc in docs[:3]:
         linhas.append(f"• {_limpar(doc.get('tipo'), 65)} • {_limpar(doc.get('publicado_em'), 35)}")
         if doc.get("status_evidencia") == "TRECHO_MATERIAL" and doc.get("trecho"):
-            linhas.append(f"Trecho do documento: “{_limpar(doc['trecho'], 420)}”")
+            linhas.append(f"Trecho do documento ({_limpar(doc.get('origem_trecho'), 40) or 'fonte indexada'}): “{_limpar(doc['trecho'], 420)}”")
         else:
             linhas.append("Documento localizado; não há trecho material verificado.")
         publico = _url_segura(doc.get("url_publica"))
