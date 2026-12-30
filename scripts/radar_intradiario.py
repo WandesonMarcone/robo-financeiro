@@ -63,7 +63,7 @@ def _hora(dt):
 
 
 def _contexto_inconclusivo():
-    return {"status": "INCONCLUSIVO", "documentos": [],
+    return {"status": "INCONCLUSIVO", "busca_completa": False, "documentos": [],
             "avisos": ["Pesquisa documental indisponível; não é prova de ausência de fatos."]}
 
 
@@ -106,6 +106,8 @@ def montar_alerta(movimento, contexto):
         linhas.append("Pesquisa documental inconclusiva. Causa não identificada.")
     else:
         linhas.append("Documentos relacionados (contexto, não prova de causalidade):")
+    if contexto.get("busca_completa") is False and estado == "ENCONTRADO":
+        linhas.append("Pesquisa parcial: alguma fonte não pôde ser verificada.")
     for doc in docs[:3]:
         linhas.append(f"• {_limpar(doc.get('tipo'), 65)} • {_limpar(doc.get('publicado_em'), 35)}")
         if doc.get("status_evidencia") == "TRECHO_MATERIAL" and doc.get("trecho"):
@@ -198,7 +200,8 @@ def executar_ciclo(*, agora, watchlist, limite, session_factory, live=False,
     else:
         estado_base = "OK"
     resumo = {"modo": "live" if live else "sombra", "status": estado_base,
-              "fora_janela": resultado.fora_janela,
+              "status_mercado": estado_base, "status_documental": "NAO_APLICAVEL",
+              "status_outbox": "NAO_APLICAVEL", "fora_janela": resultado.fora_janela,
               "diagnosticos": diagnosticos, "movimentos": []}
     entradas = {}
 
@@ -241,6 +244,16 @@ def executar_ciclo(*, agora, watchlist, limite, session_factory, live=False,
             entrada["documentos"] = len(documentos)
             entrada["documentos_materiais"] = sum(d.get("status_evidencia") == "TRECHO_MATERIAL" for d in documentos)
             entrada["documentos_drive_verificados"] = sum(d.get("status_drive") in {"EXISTE_LIDO", "EXISTE_SEM_TEXTO", "EXISTE_NAO_LIDO"} for d in documentos)
+            parcial_documental = (
+                contexto["status"] == "INCONCLUSIVO" or contexto.get("busca_completa") is False
+                or any(d.get("status_drive") in {"INCONCLUSIVO", "EXISTE_NAO_LIDO", "EXISTE_SEM_TEXTO"}
+                       or d.get("status_evidencia") in {"DOCUMENTO_SEM_TEXTO", "RESUMO_PREEXISTENTE_NAO_VERIFICADO"}
+                       for d in documentos)
+            )
+            if parcial_documental:
+                resumo["status_documental"] = "PARCIAL_DOCUMENTAL"
+            elif resumo["status_documental"] == "NAO_APLICAVEL":
+                resumo["status_documental"] = "OK"
             # Logs do GitHub podem ser públicos: nunca imprimir mensagem,
             # trecho, URL privada do Drive, credenciais ou destinatário.
             if not live:
@@ -264,9 +277,15 @@ def executar_ciclo(*, agora, watchlist, limite, session_factory, live=False,
             entrada["entrega"] = "ERRO_OPERACIONAL_NAO_RETENTADO"
     if live and not resultado.fora_janela:
         try:
-            resumo["pendencias_outbox"] = pendencias(agora=agora, session_factory=session_factory)
+            contagens = pendencias(agora=agora, session_factory=session_factory)
+            resumo["pendencias_outbox"] = contagens
+            resumo["status_outbox"] = ("REQUER_REVISAO" if any(contagens.get(s, 0) for s in
+                ("PENDENTE", "PENDENTE_ANTERIOR", "EM_ENVIO_ATRASADO", "FALHA", "INCERTO")) else "OK")
         except Exception:
             resumo["status"] = "PARCIAL"
+            resumo["status_outbox"] = "INCONCLUSIVO"
+    if resumo["status_documental"] == "PARCIAL_DOCUMENTAL" and resumo["status"] in {"OK", "COTACAO_NAO_COMPARAVEL"}:
+        resumo["status"] = "PARCIAL_DOCUMENTAL"
     resumo["movimentos"] = list(entradas.values())
     return resumo
 
@@ -311,8 +330,8 @@ def main(argv=None):
         print("Radar intradiário indisponível. Nenhum erro bruto foi publicado.")
         return 1
     print(json.dumps(resumo, ensure_ascii=False, default=str))
-    if resumo["status"] in {"INDISPONIVEL", "PARCIAL"} or any(
-            m["entrega"] in {"FALHA", "INCERTO", "REGISTRO_FINAL_NAO_CONFIRMADO", "ERRO_OPERACIONAL_NAO_RETENTADO"}
+    if resumo["status"] in {"INDISPONIVEL", "PARCIAL", "PARCIAL_DOCUMENTAL"} or any(
+            m["entrega"] in {"FALHA", "INCERTO", "REGISTRO_FINAL_NAO_CONFIRMADO", "ERRO_OPERACIONAL_NAO_RETENTADO", "REGISTRADO_AGUARDANDO"}
             for m in resumo["movimentos"]):
         return 1
     return 0
