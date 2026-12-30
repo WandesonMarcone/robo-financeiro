@@ -6,6 +6,9 @@ O envio é privado e exige ativação explícita, persistência e claim no outbo
 from __future__ import annotations
 
 import argparse
+from contextlib import redirect_stderr, redirect_stdout
+import io
+import logging
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 import json
@@ -65,15 +68,23 @@ def _contexto_inconclusivo():
 
 
 def _buscar_contexto(buscar, movimento, session_factory):
+    # Dependências existentes de Drive/CVM podem emitir diagnósticos próprios.
+    # Este CLI é serial e seus logs podem ser públicos; só devolve resultado
+    # estruturado, sem repassar saídas brutas nem dados privados a stdout.
+    nivel = logging.root.manager.disable
     try:
-        retorno = buscar(movimento.ticker, movimento.classe,
-                        movimento.cotado_em, session_factory=session_factory).para_dict()
+        logging.disable(logging.CRITICAL)
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            retorno = buscar(movimento.ticker, movimento.classe,
+                            movimento.cotado_em, session_factory=session_factory).para_dict()
         if retorno.get("status") not in _STATUSES_CONTEXTO or not isinstance(retorno.get("documentos"), list):
             return _contexto_inconclusivo()
         return retorno
     except Exception:
         # Não expor exceções de banco, credenciais, arquivos ou payloads.
         return _contexto_inconclusivo()
+    finally:
+        logging.disable(nivel)
 
 
 def montar_alerta(movimento, contexto):
