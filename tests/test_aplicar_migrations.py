@@ -338,6 +338,7 @@ class RunnerPostgresTest(unittest.TestCase):
         from sqlalchemy.orm import sessionmaker
         from services.radar_intradiario import (
             MovimentoIntradiario, registrar_movimento, reivindicar_entrega, finalizar_entrega,
+            carregar_pendentes, resumo_pendencias_intradiarias,
         )
         # A migration de produção é independente de tabelas-base. Execute seu
         # próprio SQL numa tabela TEMPORÁRIA (nenhuma linha real é tocada).
@@ -357,6 +358,12 @@ class RunnerPostgresTest(unittest.TestCase):
             factory = sessionmaker(bind=conn)
             self.assertTrue(registrar_movimento(movimento, factory))
             self.assertFalse(registrar_movimento(movimento, factory))
+            pendentes = carregar_pendentes(agora=movimento.observado_em, session_factory=factory)
+            self.assertEqual(len(pendentes), 1)
+            self.assertEqual(pendentes[0].preco, movimento.preco)
+            self.assertEqual(pendentes[0].cotado_em, movimento.cotado_em)
+            self.assertEqual(resumo_pendencias_intradiarias(agora=movimento.observado_em,
+                             session_factory=factory)["PENDENTE"],1)
             self.assertTrue(reivindicar_entrega(movimento.chave, factory, contexto={"doc": "1423398"}))
             self.assertFalse(reivindicar_entrega(movimento.chave, factory))
             self.assertTrue(finalizar_entrega(movimento.chave, "ENVIADO", factory))
@@ -365,6 +372,9 @@ class RunnerPostgresTest(unittest.TestCase):
             self.assertEqual(len(linhas), 1)
             self.assertEqual(tuple(linhas[0][:2]), ("ENVIADO", 1))
             self.assertIsNotNone(linhas[0][2])
+            self.assertEqual(carregar_pendentes(agora=movimento.observado_em, session_factory=factory), [])
+            self.assertEqual(resumo_pendencias_intradiarias(agora=movimento.observado_em,
+                             session_factory=factory)["ENVIADO"],1)
 
     def test_0042_rastreio_real_preserva_datas_desconhecidas(self):
         sql = (RAIZ / "migrations/versions/0042_rastreio_documental.sql").read_text(encoding="utf-8")
