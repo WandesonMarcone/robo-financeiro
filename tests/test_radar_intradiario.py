@@ -13,9 +13,9 @@ from sqlalchemy.orm import sessionmaker
 
 from services.radar_intradiario import (
     CAUTELA_EVENTO, CotacaoIntradiaria, CotacaoInvalida, FechamentoAnterior, FUSO,
-    avaliar_movimento, buscar_cotacao_brapi, buscar_cotacao_yahoo,
+    avaliar_movimento, buscar_cotacao_brapi, buscar_cotacao_yahoo, carregar_pendentes,
     executar_radar_intradiario, finalizar_entrega, registrar_movimento,
-    reivindicar_entrega, validar_watchlist,
+    reivindicar_entrega, resumo_pendencias_intradiarias, validar_watchlist,
 )
 
 DIA = date(2026, 12, 30)
@@ -197,6 +197,36 @@ class FluxoTest(unittest.TestCase):
         self.assertFalse(finalizar_entrega(chave, "ENVIADO", self.factory))
         self.assertEqual(tuple(self._linhas()[0][1:3]), ("INCERTO",1))
         self.assertEqual(json.loads(self._linhas()[0][3]), {"prova":"documento"})
+
+    def test_recupera_pendente_original_sem_repetir_claim_ou_pregao_anterior(self):
+        evento = self.executar(persistir=True).movimentos[0]
+        # Simula queda depois do registro e antes da entrega.
+        self.assertEqual(self.executar(persistir=True).movimentos, [])
+        pendentes = carregar_pendentes(agora=AGORA, session_factory=self.factory)
+        self.assertEqual(len(pendentes), 1)
+        self.assertEqual(pendentes[0].chave, evento.chave)
+        self.assertEqual(pendentes[0].preco, evento.preco)
+        self.assertEqual(pendentes[0].cotado_em, evento.cotado_em)
+        self.assertEqual(carregar_pendentes(agora=AGORA, session_factory=self.factory, limite=8), [])
+        self.assertEqual(carregar_pendentes(agora=AGORA, session_factory=self.factory,
+                         watchlist=["FII:MXRF11"]), [])
+        passado = replace(evento, chave="anterior", data_sessao=ANTERIOR,
+                         data_anterior=ANTERIOR-timedelta(days=1),
+                         observado_em=evento.observado_em-timedelta(days=1),
+                         cotado_em=evento.cotado_em-timedelta(days=1))
+        self.assertTrue(registrar_movimento(passado, self.factory))
+        self.assertEqual(len(carregar_pendentes(agora=AGORA, session_factory=self.factory)), 1)
+        self.assertTrue(reivindicar_entrega(evento.chave, self.factory))
+        self.assertEqual(carregar_pendentes(agora=AGORA, session_factory=self.factory), [])
+        with self.engine.begin() as conn:
+            conn.execute(text("UPDATE radar_intradiario_movimentos SET atualizado_em=:hora WHERE chave=:chave"),
+                         {"hora":(AGORA-timedelta(minutes=11)).isoformat(), "chave":evento.chave})
+        resumo = resumo_pendencias_intradiarias(agora=AGORA, session_factory=self.factory)
+        self.assertEqual(resumo["PENDENTE_ANTERIOR"], 1)
+        self.assertEqual(resumo["EM_ENVIO_ATRASADO"], 1)
+        self.assertTrue(finalizar_entrega(evento.chave,"INCERTO",self.factory))
+        self.assertEqual(carregar_pendentes(agora=AGORA, session_factory=self.factory), [])
+        self.assertEqual(resumo_pendencias_intradiarias(agora=AGORA, session_factory=self.factory)["INCERTO"],1)
 
     def test_data_ex_e_evento_bloqueiam_sem_chamar_provedor(self):
         for tabela, coluna, data, esperado in [
