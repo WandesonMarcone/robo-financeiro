@@ -19,9 +19,10 @@ TROCAS_FII = {
 
 def ticker_vigente_fii(ticker, referencia=None):
     ticker = str(ticker or "").strip().upper()
-    troca = TROCAS_FII.get(ticker)
-    if troca and (referencia or date.today()) >= troca[1]:
-        return troca[0]
+    for antigo, troca in TROCAS_FII.items():
+        novo, inicio = troca[:2]
+        if ticker in (antigo, novo):
+            return novo if (referencia or date.today()) >= inicio else antigo
     return ticker
 
 
