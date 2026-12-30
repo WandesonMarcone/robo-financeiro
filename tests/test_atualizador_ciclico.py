@@ -300,3 +300,42 @@ class CarimboColetaAcoesTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TrocaTickerFiiTests(unittest.TestCase):
+    def _rodar(self, info, tickers):
+        planilha = _Planilha([], ["CVBI11", "HSRE11", "BTRU11", "MXRF11"])
+        with (
+            patch("modules.scraper_fiis.get_request_with_retry", side_effect=TimeoutError()),
+            patch("modules.scraper_fiis.obter_carteira_popular", return_value=[]),
+            patch("modules.scraper_fiis.rotulo_ticker", side_effect=lambda t, _tipo: t),
+            patch("modules.scraper_fiis.yf.Ticker") as yf,
+            patch("services.taxonomia_fiis_automatica._tickers_manualmente_bloqueados",
+                  return_value=set()),
+        ):
+            yf.return_value.info = info
+            updates, digest, _aba = rodar_garimpo_fiis(
+                planilha, AGORA, "08/12 19:15", FUSO,
+                tickers_lote=tickers, sleep=lambda s: None,
+            )
+            chamados = [c.args[0] for c in yf.call_args_list]
+        return {u["range"]: u["values"][0][0] for u in updates}, digest, chamados
+
+    def test_sucessor_novo_so_entra_com_preco_e_nao_reescreve_historico(self):
+        updates, digest, chamados = self._rodar(
+            {"currentPrice": 85.0}, ["CVBI11", "HSRE11", "BTRU11"])
+        self.assertEqual(chamados, ["PCIP11.SA", "BTRU11.SA"])
+        self.assertEqual(updates["A6"], "PCIP11")
+        self.assertEqual(updates["R6"], "OK 08/12 19:15")
+        self.assertEqual(updates["R4"], "OK 08/12 19:15")
+        self.assertNotIn("A2", updates)
+        self.assertNotIn("A3", updates)
+        self.assertNotIn("R2", updates)
+        self.assertNotIn("R3", updates)
+        self.assertEqual(digest["falhas"], [])
+
+    def test_sem_preco_nao_cria_linha_falsa(self):
+        updates, digest, chamados = self._rodar({}, ["CVBI11"])
+        self.assertEqual(chamados, ["PCIP11.SA"])
+        self.assertEqual(updates, {})
+        self.assertEqual(digest["falhas"], ["PCIP11"])
