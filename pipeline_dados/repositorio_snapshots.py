@@ -24,6 +24,7 @@ import logging
 
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
+from modules.identidade_fiis import ticker_vigente_fii
 
 from pipeline_dados.banco_dados import Ativo
 from pipeline_dados.conexao import obter_session_factory
@@ -365,7 +366,10 @@ def auditar_cobertura_snapshots(data_referencia, session_factory=None):
         esperados = {"acoes": set(), "fiis": set()}
         for ticker, tipo in ativos:
             chave = "acoes" if _normalizar_tipo(tipo) == "ACAO" else "fiis"
-            esperados[chave].add(str(ticker).strip().upper())
+            ticker = str(ticker).strip().upper()
+            if chave == "fiis" and ticker_vigente_fii(ticker, data_referencia) != ticker:
+                continue
+            esperados[chave].add(ticker)
 
         # Tickers sem nenhuma cotação no mercado (nunca tiveram linha em
         # `mercado_cotacoes_eod`): códigos extintos/suspensos, sem preço a
