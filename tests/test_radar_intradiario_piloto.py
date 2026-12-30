@@ -34,6 +34,7 @@ class WorkflowSombra20270104(TestCase):
             self.assertIn(f"- cron: '{cron}'", self.normal)
             self.assertIn(f"github.event.schedule == '{cron}'", self.piloto)
         self.assertIn("github.run_attempt == '1'", self.piloto)
+        self.assertIn("'radar-intradiario-piloto-20270104' || 'radar-intradiario'", self.normal)
         self.assertNotIn("workflow_dispatch", self.piloto)
 
     def test_guarda_precede_todos_os_steps_com_checkout_dependencias_e_segredos(self):
