@@ -485,9 +485,9 @@ def finalizar_entrega(chave, status, session_factory=None):
         r = sessao.execute(text("""
             UPDATE radar_intradiario_movimentos SET status_entrega=:status,
                 atualizado_em=CURRENT_TIMESTAMP,
-                entregue_em=CASE WHEN :status='ENVIADO' THEN CURRENT_TIMESTAMP ELSE NULL END
+                entregue_em=CASE WHEN :foi_enviado THEN CURRENT_TIMESTAMP ELSE NULL END
             WHERE chave=:chave AND status_entrega='EM_ENVIO'
-            """), {"status": status, "chave": chave})
+            """), {"status": status, "foi_enviado": status == "ENVIADO", "chave": chave})
         atualizado = r.rowcount == 1
         sessao.commit()
     return atualizado
