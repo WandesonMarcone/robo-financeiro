@@ -67,7 +67,7 @@ def _contexto_inconclusivo():
 def _buscar_contexto(buscar, movimento, session_factory):
     try:
         retorno = buscar(movimento.ticker, movimento.classe,
-                        movimento.observado_em, session_factory=session_factory).para_dict()
+                        movimento.cotado_em, session_factory=session_factory).para_dict()
         if retorno.get("status") not in _STATUSES_CONTEXTO or not isinstance(retorno.get("documentos"), list):
             return _contexto_inconclusivo()
         return retorno
@@ -210,10 +210,6 @@ def executar_ciclo(*, agora, watchlist, limite, session_factory, live=False,
         except Exception:
             resumo["status"] = "PARCIAL"
             candidatos = []
-        try:
-            resumo["pendencias_outbox"] = pendencias(agora=agora, session_factory=session_factory)
-        except Exception:
-            resumo["status"] = "PARCIAL"
     elif live:
         candidatos = []
     for movimento in candidatos:
@@ -247,6 +243,11 @@ def executar_ciclo(*, agora, watchlist, limite, session_factory, live=False,
         except Exception:
             # Pode haver commit/entrega já efetivada; não repetir o envio.
             entrada["entrega"] = "ERRO_OPERACIONAL_NAO_RETENTADO"
+    if live and not resultado.fora_janela:
+        try:
+            resumo["pendencias_outbox"] = pendencias(agora=agora, session_factory=session_factory)
+        except Exception:
+            resumo["status"] = "PARCIAL"
     resumo["movimentos"] = list(entradas.values())
     return resumo
 
