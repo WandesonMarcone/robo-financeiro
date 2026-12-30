@@ -64,7 +64,7 @@ class IntegracaoRadarIntradiarioTests(TestCase):
         self.assertEqual(resumo["movimentos"][0]["documentos"], 1)
         self.assertNotIn("fixture", str(resumo))
         self.assertNotIn("R$ 0,60", str(resumo))
-        self.buscar.assert_called_once_with("TRXF11", "FII", self.agora, session_factory=self.factory)
+        self.buscar.assert_called_once_with("TRXF11", "FII", self.cotacao, session_factory=self.factory)
         self.assertFalse(self.detectar.call_args.kwargs["persistir"])
         for operacao in (self.registrar, self.reivindicar, self.finalizar, self.carregar, self.pendencias, self.enviar):
             operacao.assert_not_called()
@@ -130,6 +130,13 @@ class IntegracaoRadarIntradiarioTests(TestCase):
         self.buscar.assert_not_called()
         self.registrar.assert_not_called()
         self.enviar.assert_not_called()
+
+    def test_indisponibilidade_fica_visivel(self):
+        self.detectar.return_value = SimpleNamespace(
+            fora_janela=False, diagnosticos=[{"ticker": "TRXF11", "classe": "FII", "status": "COTACAO_DESATUALIZADA"}],
+            movimentos=[])
+        self.assertEqual(self.ciclo()["status"], "INDISPONIVEL")
+        self.buscar.assert_not_called()
 
     def test_live_cli_sem_gates_ou_sem_admin_nao_abre_banco(self):
         with patch.dict("os.environ", {}, clear=True), patch("scripts.radar_intradiario._session_factory") as f:
