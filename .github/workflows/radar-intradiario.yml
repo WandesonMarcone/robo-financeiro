@@ -1,0 +1,51 @@
+name: Radar intradiário (piloto isolado)
+
+on:
+  schedule:
+    # UTC, em Brasília 10h15–16h45 de segunda a sexta.
+    # O módulo valida o pregão, a janela local e o horário real da cotação.
+    - cron: '15,45 13-19 * * 1-5'
+  workflow_dispatch: # sempre sombra, nunca envia Telegram.
+
+permissions:
+  contents: read
+
+concurrency:
+  group: radar-intradiario
+  cancel-in-progress: false
+
+jobs:
+  radar:
+    # Não consumir cotas nem acessar segredos até ativação do piloto,
+    # exceto uma execução manual de sombra explicitamente solicitada.
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.RADAR_INTRADIARIO_ENABLED == '1')
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Instalar dependências
+        run: pip install -r requirements.txt
+      - name: Consultar cotação e documentos (sem BRAPI autenticada)
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          CLIENT_ID: ${{ secrets.CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.CLIENT_SECRET }}
+          REFRESH_TOKEN: ${{ secrets.REFRESH_TOKEN }}
+          DRIVE_ROOT_FOLDER_ID: ${{ secrets.DRIVE_ROOT_FOLDER_ID }}
+          RADAR_INTRADIARIO_ENABLED: ${{ vars.RADAR_INTRADIARIO_ENABLED || '0' }}
+          RADAR_INTRADIARIO_LIVE: ${{ github.event_name == 'schedule' && vars.RADAR_INTRADIARIO_LIVE == '1' && '1' || '0' }}
+          RADAR_INTRADIARIO_TICKERS: ${{ vars.RADAR_INTRADIARIO_TICKERS || 'FII:TRXF11' }}
+          RADAR_INTRADIARIO_LIMITE: ${{ vars.RADAR_INTRADIARIO_LIMITE || '7.00' }}
+          TELEGRAM_BOT_TOKEN: ${{ github.event_name == 'schedule' && vars.RADAR_INTRADIARIO_LIVE == '1' && secrets.TELEGRAM_BOT_TOKEN || '' }}
+          TELEGRAM_ADMIN_ID: ${{ github.event_name == 'schedule' && vars.RADAR_INTRADIARIO_LIVE == '1' && secrets.TELEGRAM_ADMIN_ID || '' }}
+        run: |
+          if [ "$RADAR_INTRADIARIO_ENABLED" = "1" ] && [ "$RADAR_INTRADIARIO_LIVE" = "1" ]; then
+            python -m scripts.radar_intradiario --live
+          else
+            python -m scripts.radar_intradiario
+          fi
