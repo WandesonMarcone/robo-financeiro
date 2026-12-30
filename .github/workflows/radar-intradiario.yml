@@ -16,7 +16,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: radar-intradiario
+  # O cron regular (mesmo se o job for recusado) não ocupa/cancela fila do piloto.
+  group: ${{ github.event_name == 'schedule' && github.event.schedule != '15,45 13-19 * * 1-5' && 'radar-intradiario-piloto-20270104' || 'radar-intradiario' }}
   cancel-in-progress: false
 
 jobs:
