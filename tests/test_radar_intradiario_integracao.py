@@ -65,6 +65,8 @@ class IntegracaoRadarIntradiarioTests(TestCase):
         self.assertEqual(resumo["movimentos"][0]["entrega"], "SIMULADA")
         self.assertEqual(resumo["movimentos"][0]["contexto"], "ENCONTRADO")
         self.assertEqual(resumo["movimentos"][0]["documentos"], 1)
+        self.assertEqual(resumo["movimentos"][0]["documentos_materiais"], 1)
+        self.assertEqual(resumo["movimentos"][0]["documentos_drive_verificados"], 1)
         self.assertNotIn("fixture", str(resumo))
         self.assertNotIn("R$ 0,60", str(resumo))
         self.buscar.assert_called_once_with("TRXF11", "FII", self.cotacao, session_factory=self.factory)
