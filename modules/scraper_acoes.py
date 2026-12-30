@@ -27,6 +27,11 @@ from config import MAPA_SETORES_B3
 from modules.resiliencia_planilha import executar_com_retentativa
 from pipeline_dados.identidade_visual import raiz_ticker
 from pipeline_dados.taxonomia_catalogo import classificar_textos_b3
+from services.unidade_cotacao import (
+    buscar_referencia_unitaria,
+    fator_cotacao,
+    validar_unidade,
+)
 
 SETOR_PADRAO = ("Outros", "Não Classificado")
 
@@ -402,17 +407,40 @@ def rodar_garimpo_acoes(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, 
                 return converter_numero(f.get(col)) if fundamentus_ok else float("nan")
 
             preco_yf = converter_numero(yf_info.get("currentPrice"))
-            if not eh_valido(preco_yf):
-                preco_yf = converter_numero(yf_info.get("regularMarketPrice"))
             if not (eh_valido(preco_yf) and preco_yf > 0):
-                preco_yf = None
+                preco_yf = converter_numero(yf_info.get("regularMarketPrice"))
             preco_fundamentus = _fund("Cotação")
-            if not (eh_valido(preco_fundamentus) and preco_fundamentus > 0):
-                preco_fundamentus = None
-            preco = preco_yf if preco_yf is not None else preco_fundamentus
+
+            fator_especial = fator_cotacao(ticker) > 1
+            dia = agora_dt.date()
+            referencia = buscar_referencia_unitaria(ticker, dia) if fator_especial else None
+            cotacao = validar_unidade(ticker, "YAHOO_FINANCE", preco_yf, dia, referencia)
+            if cotacao.preco is None:
+                alternativa = validar_unidade(
+                    ticker, "FUNDAMENTUS", preco_fundamentus, dia, referencia
+                )
+                if alternativa.preco is not None or cotacao.bruto is None:
+                    cotacao = alternativa
+            preco = cotacao.preco
+            if fator_especial:
+                print(
+                    f"unidade_cotacao ticker={ticker} coleta={dia} "
+                    f"fonte={cotacao.fonte} bruto={cotacao.bruto} "
+                    f"divisor={cotacao.divisor} unitario={preco} "
+                    f"ref_data={referencia.data if referencia else None} "
+                    f"ref_fonte={referencia.fonte if referencia else None} "
+                    f"ref_preco={referencia.preco if referencia else None} "
+                    f"status={cotacao.status}"
+                )
 
             lpa_yf = converter_numero(yf_info.get("trailingEps"))
             vpa_yf = converter_numero(yf_info.get("bookValue"))
+            if fator_especial:
+                # O FATCOT prova a unidade da cotação, não a unidade
+                # contábil do LPA/VPA retornado pelo Yahoo. Sem conciliar
+                # os denominadores independentemente não calculamos nem
+                # publicamos razões que podem ficar erradas em 100x.
+                lpa_yf = vpa_yf = float("nan")
             pl = _fund("P/L")
             if not eh_valido(pl):
                 pl = (
@@ -471,6 +499,13 @@ def rodar_garimpo_acoes(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, 
                 valores["F"] = pl
             if eh_valido(pvp):
                 valores["G"] = pvp
+            if fator_especial and eh_valido(preco):
+                # A atualização validada não deixa razões antigas de
+                # unidade incerta aparentarem estar atualizadas.
+                if not eh_valido(pl):
+                    valores["F"] = ""
+                if not eh_valido(pvp):
+                    valores["G"] = ""
             if eh_valido(p_ativo):
                 valores["H"] = p_ativo
             if eh_valido(marg_bruta):
@@ -508,6 +543,9 @@ def rodar_garimpo_acoes(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, 
                 valores["AC"] = vpa_yf
             if eh_valido(lpa_yf):
                 valores["AD"] = lpa_yf
+            if fator_especial and eh_valido(preco):
+                valores["AC"] = ""
+                valores["AD"] = ""
             if eh_valido(peg_ratio):
                 valores["AE"] = peg_ratio
             if eh_valido(valor_mercado):
@@ -533,9 +571,13 @@ def rodar_garimpo_acoes(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, 
                     {"range": f"{coluna}{linha_idx}", "values": [[valor]]}
                 )
 
-            preco_velho = precos_antigos.get(ticker)
+            # A escala da célula histórica não é comprovada. Evita
+            # anunciar queda artificial de 99% na primeira correção.
+            preco_velho = None if fator_especial else precos_antigos.get(ticker)
             preco_exib = preco if eh_valido(preco) else preco_velho
-            p_v = preco_velho if eh_valido(preco_velho) else preco_exib
+            p_v = None if fator_especial else (
+                preco_velho if eh_valido(preco_velho) else preco_exib
+            )
             pl_txt = f"{pl:.1f}" if eh_valido(pl) else "N/D"
             pvp_txt = f"{pvp:.2f}" if eh_valido(pvp) else "N/D"
             roe_txt = formatar_pct(roe)
@@ -576,7 +618,11 @@ def rodar_garimpo_acoes(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, 
             elif ticker in cat_novatas:
                 relatorio_novatas.append(item)
 
-            print(f"   ✅ [OK] {ticker} mapeado e processado.")
+            if fator_especial and not eh_valido(preco):
+                falhas.append(ticker)
+                print(f"   ⚠️ [PARCIAL] {ticker} sem cotação de unidade validada.")
+            else:
+                print(f"   ✅ [OK] {ticker} mapeado e processado.")
         except Exception as e:
             print(f"   ❌ [ERRO] Falha {ticker}: {e}")
             falhas.append(ticker)
