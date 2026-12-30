@@ -32,6 +32,7 @@ from __future__ import annotations
 import logging
 
 from sqlalchemy import text
+from modules.identidade_fiis import ticker_vigente_fii
 
 logger = logging.getLogger(__name__)
 
@@ -77,7 +78,8 @@ def orfaos_da_planilha(sessao, classe, tickers_planilha):
             ).all()
             if linha and str(linha[0] or "").strip()
         ]
-        orfaos_todos = [t for t in tickers if t not in presentes]
+        orfaos_todos = [t for t in tickers if t not in presentes
+                        and (classe != "FII" or ticker_vigente_fii(t) == t)]
         if not orfaos_todos:
             return _resultado_vazio()
         # CNPJ gravado em `ativos`, para o fallback de identidade.

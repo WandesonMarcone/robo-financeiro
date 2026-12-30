@@ -40,7 +40,8 @@ CLASSIFICACOES_FII_VERIFICADAS = {
     "CLIN11": ("Papel", "CRI"),
     "CPSH11": ("Tijolo", "Shoppings"),
     "CPTS11": ("Papel", "CRI"),
-    "CVBI11": ("Papel", "CRI"),
+    "CVBI11": ("Papel", "CRI"),  # histórico
+    "PCIP11": ("Papel", "CRI"),
     "GARE11": ("Tijolo", "Logística"),
     "GGRC11": ("Tijolo", "Logística"),
     "HGBS11": ("Tijolo", "Shoppings"),

@@ -352,6 +352,45 @@ class RunnerPostgresTest(unittest.TestCase):
                 ("2026-11-30", None, None, None), (None,) * 4, (None,) * 4])
             conn.execute(text("SELECT walt_observado_em, alavancagem_observada_em FROM snapshots_fiis"))
 
+    def test_0043_troca_fii_preserva_ids_e_vincula_cnpj(self):
+        sql = (RAIZ / "migrations/versions/0043_identidade_tickers_fiis.sql").read_text(encoding="utf-8")
+        with self.engine.begin() as conn:
+            # Fixtures locais e descartáveis. Nenhuma tabela de produção.
+            for ddl in (
+                "CREATE TEMP TABLE ativos (id SERIAL PRIMARY KEY, ticker text UNIQUE, tipo text, cnpj text, criado_em timestamptz, fonte text) ON COMMIT DROP",
+                "CREATE TEMP TABLE empresas (id SERIAL PRIMARY KEY, cnpj text UNIQUE, nome text, raiz text, fonte text, situacao text, evidencia text, criado_em timestamptz, atualizado_em timestamptz) ON COMMIT DROP",
+                "CREATE TEMP TABLE empresa_ativos (empresa_id int, ativo_id int UNIQUE, fonte text, evidencia text, criado_em timestamptz) ON COMMIT DROP",
+                "CREATE TEMP TABLE documentos_qualitativos (id int, ativo_id int, empresa_id int) ON COMMIT DROP",
+                "CREATE TEMP TABLE cadastro_cnpj_fiis (ticker text PRIMARY KEY, cnpj text, nome_oficial text, fonte text, referencia_fonte text, validado_em timestamptz DEFAULT now()) ON COMMIT DROP",
+                "CREATE TEMP TABLE ativos_catalogo (ticker text UNIQUE, tipo text, cnpj text, nome_emissor text, setor text, fonte text, data_atualizacao timestamptz) ON COMMIT DROP",
+            ):
+                conn.execute(text(ddl))
+            conn.execute(text("INSERT INTO ativos (ticker,tipo,cnpj) VALUES "
+                              "('CVBI11','FII','28729197000113'),"
+                              "('HSRE11','FII',NULL),"
+                              "('BTRU11','FII','08098114000128')"))
+            conn.execute(text("INSERT INTO empresas (cnpj,nome) VALUES "
+                              "('28729197000113','Patria'),(NULL,'HSRE provisória'),"
+                              "('08098114000128','BTG')"))
+            conn.execute(text("INSERT INTO empresa_ativos (empresa_id,ativo_id) VALUES (1,1),(2,2),(3,3)"))
+            conn.execute(text("INSERT INTO cadastro_cnpj_fiis (ticker,cnpj) VALUES ('CVBI11','51802350000102')"))
+            conn.execute(text("INSERT INTO documentos_qualitativos VALUES (10,1,1),(11,2,2),(12,1,NULL)"))
+            conn.exec_driver_sql(sql)
+            conn.exec_driver_sql(sql)  # idempotência com o mesmo driver que o runner
+            ativos = conn.execute(text("SELECT id,ticker,cnpj FROM ativos ORDER BY id")).all()
+            self.assertEqual([tuple(a) for a in ativos[:3]], [
+                (1,"CVBI11","28729197000113"),(2,"HSRE11","08098114000128"),
+                (3,"BTRU11","08098114000128")])
+            self.assertEqual(len(ativos), 4)
+            self.assertEqual(tuple(ativos[3])[1:], ("PCIP11","28729197000113"))
+            links = dict(conn.execute(text("SELECT ativo_id,empresa_id FROM empresa_ativos")).all())
+            self.assertEqual(links, {1:1,2:3,3:3,ativos[3][0]:1})
+            cadastros = dict(conn.execute(text("SELECT ticker,cnpj FROM cadastro_cnpj_fiis")).all())
+            self.assertEqual(cadastros, {a[1]:a[2] for a in ativos})
+            self.assertEqual(conn.execute(text("SELECT count(*) FROM ativos_catalogo")).scalar(), 2)
+            docs = conn.execute(text("SELECT id,ativo_id,empresa_id FROM documentos_qualitativos ORDER BY id")).all()
+            self.assertEqual([tuple(d) for d in docs], [(10,1,1),(11,2,3),(12,1,1)])
+
     def test_aplica_tudo_no_postgres_e_ledger_igual_ao_numero_de_arquivos(self):
         tmp, diretorio = _escrever_diretorio(POSTGRES_FIXTURES)
         try:

@@ -5,6 +5,7 @@ from datetime import datetime
 import time
 import pytz
 import config
+from modules.identidade_fiis import ticker_vigente_fii, tickers_fiis_vigentes, identidade_fii_verificada
 from modules.utils import (
     precisa_atualizar,
     get_request_with_retry,
@@ -136,14 +137,23 @@ def rodar_garimpo_fiis(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, p
         sleep=sleep, prazo_monotonic=prazo_monotonic, clock=clock,
     )
     tickers_planilha = []
+    tickers_cadastrados = []
+    linhas_por_ticker = {}
     mapa_atualizacao = {}
     precos_antigos = {}
     indicadores_antigos = {}
     classificacao_atual = {}
 
-    for row in dados_planilha[1:]: 
+    for numero_linha, row in enumerate(dados_planilha[1:], start=2):
         if row and row[0].strip():
             t = row[0].strip().upper()
+            tickers_cadastrados.append(t)
+            if ticker_vigente_fii(t, agora_dt.date()) != t:
+                # A linha antiga permanece intacta como histórico.
+                continue
+            if t in linhas_por_ticker:
+                continue
+            linhas_por_ticker[t] = numero_linha
             tickers_planilha.append(t)
             try:
                 if len(row) > 3 and str(row[3]).strip():
@@ -162,6 +172,9 @@ def rodar_garimpo_fiis(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, p
                 "vacancia": converter_numero(row[7] if len(row) > 7 else None),
                 "liquidez": converter_numero(row[12] if len(row) > 12 else None),
             } 
+
+    tickers_vigentes = tickers_fiis_vigentes(tickers_cadastrados, agora_dt.date())
+    sucessores_pendentes = set(tickers_vigentes) - set(tickers_planilha)
 
     carteira_popular = obter_carteira_popular("fii")
     cat_populares = [
@@ -187,7 +200,8 @@ def rodar_garimpo_fiis(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, p
         reconciliacao["orfaos"] = consulta.get("orfaos") or []
         reconciliacao["sem_cotacao"] = consulta.get("sem_cotacao") or []
         reconciliacao["erro"] = consulta.get("erro")
-        cat_reconciliados = reconciliacao["orfaos"][:max(0, limite_novatos)]
+        cat_reconciliados = [t for t in reconciliacao["orfaos"]
+                              if t not in sucessores_pendentes][:max(0, limite_novatos)]
         reconciliacao["selecionadas"] = list(cat_reconciliados)
         print(f"reconciliacao_fiis=selecionadas:{cat_reconciliados} "
               f"orfaos:{len(reconciliacao['orfaos'])} "
@@ -197,7 +211,8 @@ def rodar_garimpo_fiis(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, p
     if not df.empty:
         oportunidades_gerais = [
             papel for papel, linha in df.iterrows()
-            if eh_oportunidade_fii(
+            if ticker_vigente_fii(papel, agora_dt.date()) == papel
+            and eh_oportunidade_fii(
                 linha.get("P/VP"),
                 linha.get("Dividend Yield"),
                 linha.get("Liquidez"),
@@ -220,7 +235,7 @@ def rodar_garimpo_fiis(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, p
         novatos_garimpados = (
             _selecionar_novos_fiis(
                 oportunidades_gerais,
-                tickers_planilha + cat_reconciliados,
+                tickers_vigentes + cat_reconciliados,
                 limite=vagas_descoberta,
                 agora_dt=agora_dt,
             )
@@ -235,14 +250,18 @@ def rodar_garimpo_fiis(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, p
         # Só a DESCOBERTA passa por aqui: reconciliado já está em
         # `ativos`, não conta no teto diário nem redispara informes.
         _registrar_novatos_fiis_no_universo(novatos_garimpados, agora_dt)
-        fila_total = (
+        # O sucessor é um fundo já acompanhado; incluir também nas
+        # rodadas sem lote explícito, independentemente das oportunidades.
+        candidatos = sorted(sucessores_pendentes) + (
             list(cat_reconciliados) if somente_reconciliacao
-            else cat_populares + cat_opps + cat_reconciliados
-            + novatos_garimpados
+            else cat_populares + cat_opps + cat_reconciliados + novatos_garimpados
         )
+        fila_total = list(dict.fromkeys(candidatos))
     else:
-        solicitados = [str(t or "").strip().upper() for t in tickers_lote]
-        fila_total = list(dict.fromkeys(t for t in solicitados if t in tickers_planilha))
+        solicitados = tickers_fiis_vigentes(tickers_lote, agora_dt.date())
+        # Um sucessor comprovado é o mesmo fundo já acompanhado; não depende
+        # de passar pelo filtro de oportunidade nem consome vaga de novato.
+        fila_total = [t for t in solicitados if t in tickers_vigentes]
     print(f"DEBUG: Tamanho da fila para varredura: {len(fila_total)}")
     
     if not fila_total:
@@ -338,6 +357,11 @@ def rodar_garimpo_fiis(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, p
                 setor = None
 
             ticker_novo = ticker not in tickers_planilha
+            if ticker in sucessores_pendentes and not eh_valido(preco):
+                # Não criar a linha atual nem reaproveitar cotação do código antigo.
+                falhas.append(ticker)
+                print(f"⚠️ Sucessor {ticker} ainda sem cotação válida.")
+                continue
             # Tipo/Segmento são descritivos (write-once): o segmento do
             # Fundamentus NÃO reescreve B/C de quem já está classificado —
             # era isso que revertia correção manual e marcava papel como
@@ -383,7 +407,7 @@ def rodar_garimpo_fiis(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, p
             lucro_12m = valor_mercado * dy if (eh_valido(valor_mercado) and eh_valido(dy)) else float('nan')
 
             if ticker in tickers_planilha:
-                linha_idx = tickers_planilha.index(ticker) + 2
+                linha_idx = linhas_por_ticker[ticker]
             else:
                 linha_idx = proxima_linha_vazia
 
@@ -425,6 +449,18 @@ def rodar_garimpo_fiis(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, p
                 batch_updates.append({'range': f'{coluna}{linha_idx}', 'values': [[valor]]})
 
             if ticker_novo:
+                # Se a planilha tem coluna de CNPJ, a identidade vem do fato
+                # relevante, nunca da similaridade do nome do fundo.
+                identidade = identidade_fii_verificada(ticker)
+                if identidade:
+                    coluna_cnpj = next((i for i, c in enumerate(dados_planilha[0], start=1)
+                                       if str(c).strip().upper() == "CNPJ"), None)
+                    if coluna_cnpj:
+                        from gspread.utils import rowcol_to_a1
+                        batch_updates.append({
+                            'range': rowcol_to_a1(linha_idx, coluna_cnpj),
+                            'values': [[identidade[2]]],
+                        })
                 proxima_linha_vazia += 1
 
             preco_velho = precos_antigos.get(ticker, 0.0)

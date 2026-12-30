@@ -310,6 +310,19 @@ class TestCarryforwardFii(unittest.TestCase):
 
 
 class TestPayloadFiiTipo(unittest.TestCase):
+    def test_troca_codigo_fii_respeita_pregao_em_vez_do_dia_civil(self):
+        from modules.eod_snapshots import montar_payloads_fiis
+        linhas = [["Ticker", "Tipo", "", "Preco"],
+                  ["HSRE11", "Híbrido", "", "10,50"],
+                  ["BTRU11", "Tijolo", "", "11,50"]]
+        agora = datetime(2026, 7, 27, 8, 0)
+        historico = montar_payloads_fiis(linhas, agora, date(2026, 7, 24))
+        vigente = montar_payloads_fiis(linhas, agora, date(2026, 7, 27))
+        self.assertEqual([p["ticker"] for p in historico], ["HSRE11"])
+        self.assertEqual([p["ticker"] for p in vigente], ["BTRU11"])
+        self.assertEqual(historico[0]["preco"], 10.50)
+        self.assertEqual(vigente[0]["preco"], 11.50)
+
     def test_montar_payloads_fiis_inclui_tipo(self):
         from modules.eod_snapshots import montar_payloads_fiis
 

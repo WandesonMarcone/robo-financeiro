@@ -12,6 +12,7 @@ import zipfile
 from datetime import datetime
 
 import requests
+from modules.identidade_fiis import ativo_fii_por_cnpj
 
 from pipeline_dados.banco_dados import Ativo, DadosFinanceirosFiis, TipoAtivo
 
@@ -198,8 +199,7 @@ def _mapa_fiis_por_cnpj(session):
         chave = _cnpj_cadastro_fii(ativo, session)
         if chave is None:
             continue
-        if chave not in mapa:
-            mapa[chave] = ativo
+        mapa.setdefault(chave, []).append(ativo)
     return mapa
 
 
@@ -389,8 +389,10 @@ def processar_informes_fiis_cvm(ano=None, session=None, http_get=None):
                 continue
 
             informes_com_metrica += 1
-            ativo = mapa_cnpj.get(cnpj_limpo)
-            if ativo is None:
+            candidatos_cnpj = mapa_cnpj.get(cnpj_limpo, [])
+            ativo = ativo_fii_por_cnpj(candidatos_cnpj, cnpj_limpo, data_referencia)
+            if ativo is None and not candidatos_cnpj:
+                # CNPJ conhecido, mas ambíguo, não autoriza associação por nome.
                 nome_fundo = _normalizar_nome_fii(metricas.get("nome_fundo"))
                 candidatos = []
                 for alias, ativos in mapa_nome.items():

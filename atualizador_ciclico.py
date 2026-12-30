@@ -12,6 +12,7 @@ import time
 import pytz
 
 import config
+from modules.identidade_fiis import ticker_vigente_fii, tickers_fiis_vigentes
 from modules.lotes_atualizacao import (
     atualizar_pendentes,
     distribuir_limite,
@@ -158,6 +159,7 @@ def executar(limite_total=30, orcamento_segundos=540, pausa_segundos=2.0, planil
         aba_fiis.get_all_values, "Leitura da aba BD_FIIs",
         sleep=sleep, prazo_monotonic=prazo, clock=clock,
     ))
+    fiis = tickers_fiis_vigentes(fiis)
     controle, linha_estado, estado = _controle(
         planilha, sleep=sleep, prazo_monotonic=prazo, clock=clock,
     )
@@ -165,8 +167,10 @@ def executar(limite_total=30, orcamento_segundos=540, pausa_segundos=2.0, planil
     cursor_acoes = _inteiro(estado[1])
     cursor_fiis = _inteiro(estado[2])
     pendentes_acoes = _lista(estado[3])
-    pendentes_fiis = _lista(estado[4])
+    pendentes_fiis = tickers_fiis_vigentes(_lista(estado[4]))
     ticker_isolado = str(ticker or "").strip().upper()
+    if ticker_isolado not in acoes:
+        ticker_isolado = ticker_vigente_fii(ticker_isolado)
     if ticker_isolado:
         if ticker_isolado in acoes:
             lote_acoes, lote_fiis = [ticker_isolado], []

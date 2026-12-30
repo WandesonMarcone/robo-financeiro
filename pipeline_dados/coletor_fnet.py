@@ -10,6 +10,7 @@ import re
 from datetime import datetime, timedelta
 
 from config import MAPA_ISCAS_MASTER
+from modules.identidade_fiis import ativo_fii_por_cnpj
 from pipeline_dados.banco_dados import Ativo, DocumentosQualitativos, TipoAtivo
 from pipeline_dados.tipos_documento import normalizar_tipo_documento
 
@@ -190,14 +191,12 @@ def _cnpj(valor):
     return digitos if len(digitos) == 14 and len(set(digitos)) > 1 else None
 
 
-def _encontrar_ativo(nome_fundo, pares, cnpj_fundo=None):
+def _encontrar_ativo(nome_fundo, pares, cnpj_fundo=None, referencia=None):
     chave = _cnpj(cnpj_fundo)
     if chave:
         correspondentes = [a for a, _ in pares if _cnpj(a.cnpj) == chave]
-        if len(correspondentes) == 1:
-            return correspondentes[0]
         if correspondentes:
-            return None
+            return ativo_fii_por_cnpj(correspondentes, chave, referencia)
         # Nunca usar o nome para substituir um CNPJ divergente.
         pares = [(a, nomes) for a, nomes in pares if not _cnpj(a.cnpj)]
 
@@ -308,7 +307,8 @@ class ColetorFnet:
                     continue
                 vistos.add(id_doc)
 
-                ativo = _encontrar_ativo(nome_fundo, pares, doc.get("cnpj_fundo"))
+                ativo = _encontrar_ativo(
+                    nome_fundo, pares, doc.get("cnpj_fundo"), data_janela)
                 if ativo is None:
                     if not ticker_filtro:
                         resultado.sem_ativo += 1
