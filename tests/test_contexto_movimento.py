@@ -22,10 +22,6 @@ FATO = ("APEX GROUP DTVM e TRX GESTORA comunicam aos cotistas "
         "sustentável, compatível com a geração de resultados do fundo.")
 
 
-def _nao_consulta(*args):
-    raise AssertionError("Nao deve consultar a fonte oficial com fato do dia indexado")
-
-
 def _vazio(*args):
     return ConsultaOficial()
 
@@ -100,7 +96,12 @@ class ContextoMovimentoTeste(unittest.TestCase):
         # a descoberta/competencia ou a hora atual de execucao.
         self._doc()
         drive = _google_drive()
-        consulta = Mock(side_effect=_nao_consulta)
+        consulta = Mock(return_value=ConsultaOficial([
+            {"id_b3": "1423398", "tipo_documento": "Fato Relevante",
+             "entregue_em": "30/12/2026 09:40"},
+            {"id_b3": "1424124", "tipo_documento": "Rendimentos e Amortizações",
+             "entregue_em": "30/12/2026 15:46"},
+        ]))
         r = self._buscar(consulta=consulta, drive=drive,
                          extrair=lambda bytes_: FATO if bytes_ else "")
         d = r.para_dict()["documentos"][0]
@@ -115,7 +116,8 @@ class ContextoMovimentoTeste(unittest.TestCase):
         self.assertNotIn("0,93", d["trecho"])  # fonte atual nao diz isso
         self.assertNotIn("35,5", d["trecho"])
         self.assertTrue(any("causalidade" in a for a in r.avisos))
-        consulta.assert_not_called()
+        consulta.assert_called_once()
+        self.assertEqual(len(r.documentos), 1)  # aviso das 15h46 e futuro no replay
         drive.baixar_arquivo.assert_called_once_with("arquivoTRXF123", max_bytes=MAX_PDF)
         json.dumps(r.para_dict(), ensure_ascii=False)
 
@@ -136,6 +138,15 @@ class ContextoMovimentoTeste(unittest.TestCase):
         self.assertIsNone(d.url_drive)
         self.assertEqual(d.status_drive, "NAO_LOCALIZADO_NA_BUSCA")
         consulta.assert_called_once()
+
+    def test_fonte_oficial_com_hora_enriquece_link_indexado_do_mesmo_protocolo(self):
+        self._doc(instante=None)
+        oficial = ConsultaOficial([{"id_b3": "1423398", "tipo_documento": "Fato Relevante",
+                                    "entregue_em": "30/12/2026 09:40"}])
+        r = self._buscar(consulta=lambda *a: oficial, drive=_google_drive(),
+                         extrair=lambda b: FATO if b else "")
+        self.assertEqual(r.documentos[0].url_drive, DRIVE)
+        self.assertEqual(r.documentos[0].status_drive, "EXISTE_LIDO")
 
     def test_sem_drive_preserva_texto_indexado_e_nao_afirma_ausencia(self):
         self._doc(texto=FATO)
@@ -239,11 +250,30 @@ class FonteOficialTeste(unittest.TestCase):
                  dict(base, id=8888, descricaoFundo="OUTR11", cnpjFundo=None)]
         http = self._http(itens, 3)
         r = _consulta_fnet(http, "TRXF11", CNPJ, OBSERVADO)
-        self.assertTrue(r.completa)
+        self.assertFalse(r.completa)  # filtro devolveu outro CNPJ, sinal de parcial
         self.assertEqual([d["id_b3"] for d in r.documentos], ["1423398"])
         http.get.assert_called_once()
         self.assertEqual(http.get.call_args.kwargs["params"]["dataInicial"], "30/12/2026")
+        self.assertEqual(http.get.call_args.kwargs["params"]["cnpjFundo"], CNPJ)
         self.assertFalse(http.get.call_args.kwargs["allow_redirects"])
+
+    def test_fnet_cnpj_filtro_e_nome_oficial_corrobora_campo_ausente(self):
+        # Shape verificado publicamente: cnpjFundo/idFundo nulos na
+        # resposta filtrada do dia de TRXF11, nome legal presente.
+        itens = [{"id": 1423398, "descricaoFundo": "TRX REAL ESTATE FUNDO DE INVESTIMENTO IMOBILIÁRIO RESPONSABILIDADE LIMITADA",
+                  "cnpjFundo": None, "categoriaDocumento": "Fato Relevante",
+                  "situacaoDocumento": "A", "dataEntrega": "30/12/2026 09:40"}]
+        http = self._http(itens, 1)
+        r = _consulta_fnet(http, "TRXF11", CNPJ, OBSERVADO, ("TRX REAL ESTATE",))
+        self.assertTrue(r.completa)
+        self.assertEqual(r.documentos[0]["id_b3"], "1423398")
+        sem_nome = _consulta_fnet(http, "TRXF11", CNPJ, OBSERVADO)
+        self.assertFalse(sem_nome.completa)
+        self.assertEqual(sem_nome.documentos, [])
+        sem_cnpj = Mock()
+        r = _consulta_fnet(sem_cnpj, "TRXF11", None, OBSERVADO)
+        self.assertFalse(r.completa)
+        sem_cnpj.get.assert_not_called()
 
     def test_fnet_truncamento_explicito(self):
         itens = [{"id": i, "descricaoFundo": "OUTR11",
