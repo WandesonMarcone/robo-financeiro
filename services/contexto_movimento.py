@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 import re
+import unicodedata
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
@@ -231,17 +232,32 @@ def _resposta_limitada(resposta, limite):
     return bytes(partes)
 
 
-def _consulta_fnet(http, ticker, cnpj, observado):
-    # Busca oficial do dia, em lotes pequenos: o endpoint existente lista
-    # FIIs, nao oferece filtro por CNPJ verificado. Filtramos localmente e
-    # declaramos truncamento/identidade inconclusiva, nunca "sem noticias".
+def _normalizar_nome(valor):
+    return " ".join("".join(
+        char for char in unicodedata.normalize("NFD", str(valor or ""))
+        if unicodedata.category(char) != "Mn").upper().split())
+
+
+def _nome_cadastrado_bate(nome, nomes):
+    chave = _normalizar_nome(nome)
+    return any(chave == n or chave.startswith(n + " ") for n in nomes if len(n) >= 8)
+
+
+def _consulta_fnet(http, ticker, cnpj, observado, nomes=()):
+    # Filtro CNPJ do endpoint publico validado em 30/12/2026:
+    # 216 linhas gerais, 2 para 28548288000152 (TRXF11), documentos
+    # 1423398/1424124. A resposta pode omitir o campo CNPJ; corroborar
+    # identidade pelo ticker exato ou nome cadastrado, nunca so confiar
+    # no filtro. Se o filtro for ignorado/falhar, consulta inconclusiva.
+    if not cnpj:
+        return ConsultaOficial(completa=False, avisos=["FNET: CNPJ do ativo nao confirmado; consulta nao realizada."])
     hoje = observado.astimezone(BRT).date()
     resultado = ConsultaOficial()
     identidade_inconclusiva = False
     for pagina in range(MAX_PAGINAS_FNET):
         inicio = pagina * 50
         params = {"d": "1", "s": str(inicio), "l": "50", "tipoFundo": "1",
-                  "dataInicial": hoje.strftime("%d/%m/%Y")}
+                  "dataInicial": hoje.strftime("%d/%m/%Y"), "cnpjFundo": cnpj}
         with http.get(FNET_LISTA, params=params, timeout=(4, 10), stream=True,
                       allow_redirects=False,
                       headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"}) as res:
@@ -256,12 +272,18 @@ def _consulta_fnet(http, ticker, cnpj, observado):
             cnpj_fonte = _cnpj(item.get("cnpjFundo"))
             ticker_nome = set(re.findall(r"(?<![A-Z0-9])[A-Z]{4,6}11(?![A-Z0-9])",
                                          str(item.get("descricaoFundo") or "").upper()))
-            if cnpj_fonte and cnpj:
+            if cnpj_fonte:
                 if cnpj_fonte != cnpj:
-                    continue
-            elif ticker_nome != {ticker}:
-                if not ticker_nome:
                     identidade_inconclusiva = True
+                    continue
+            elif ticker_nome != {ticker} and not _nome_cadastrado_bate(item.get("descricaoFundo"), nomes):
+                identidade_inconclusiva = True
+                continue
+            if ticker_nome and ticker_nome != {ticker}:
+                identidade_inconclusiva = True
+                continue
+            situacao = str(item.get("situacaoDocumento") or "").upper().strip()
+            if situacao and situacao not in ("A", "ATIVO", "ATIVA"):
                 continue
             categoria = str(item.get("categoriaDocumento") or "")
             tipo = categoria if categoria.casefold() in ("fato relevante", "comunicado ao mercado") else (
@@ -271,7 +293,7 @@ def _consulta_fnet(http, ticker, cnpj, observado):
                 "tipo_documento": tipo,
                 "entregue_em": item.get("dataEntrega"),
                 "data_referencia": item.get("dataReferencia"),
-                "assunto": item.get("assunto"),
+                "assunto": item.get("assunto") or item.get("assuntos"),
             })
         total = corpo.get("recordsFiltered")
         try:
@@ -302,12 +324,36 @@ def _consulta_fnet(http, ticker, cnpj, observado):
     return resultado
 
 
+def _nomes_confirmados(ativo, session_factory):
+    # Nome oficial do catalogo vinculado ao mesmo CNPJ; a isca manual
+    # deve ser unica no mapa do robo (nunca usar nome solto da web).
+    from sqlalchemy import text
+    nomes = set()
+    try:
+        with _sf(session_factory)() as sessao:
+            linhas = sessao.execute(text("""
+                SELECT e.nome, e.nome_comercial, e.razao_social, e.cnpj
+                  FROM empresas e JOIN empresa_ativos ea ON ea.empresa_id=e.id
+                 WHERE ea.ativo_id=:id
+            """), {"id": ativo["id"]}).all()
+            for nome, comercial, razao, cnpj in linhas:
+                if _cnpj(cnpj) == ativo.get("cnpj"):
+                    nomes.update(_normalizar_nome(n) for n in (nome, comercial, razao) if n)
+    except Exception:
+        pass
+    from config import MAPA_ISCAS_MASTER
+    isca = _normalizar_nome(MAPA_ISCAS_MASTER.get(ativo["ticker"]))
+    if isca and sum(_normalizar_nome(nome) == isca for nome in MAPA_ISCAS_MASTER.values()) == 1:
+        nomes.add(isca)
+    return tuple(n for n in nomes if len(n) >= 8)
+
+
 def _consulta_oficial(ativo, classe, observado, inicio, session_factory):
     import requests
     ticker, cnpj = ativo["ticker"], ativo.get("cnpj")
     with requests.Session() as http:
         if classe == "FII":
-            return _consulta_fnet(http, ticker, cnpj, observado)
+            return _consulta_fnet(http, ticker, cnpj, observado, _nomes_confirmados(ativo, session_factory))
         from services.cadastro_cnpj_oficial import ler_cadastro
         from services.rad_cvm import consultar
         from pipeline_dados.coletor_docs_acoes import TIPOS_DESEJADOS
@@ -515,19 +561,33 @@ def buscar_contexto_movimento(ticker, classe, observado_em, *, session_factory=N
     if not completa:
         resultado.avisos.append("Indice documental limitado; busca nao exaustiva.")
 
+    resultado.avisos.append(
+        f"Escopo: indice local desde {inicio.isoformat()}; "
+        + ("FNET oficial filtrado pelo CNPJ apenas no dia da cotacao." if classe == "FII"
+           else "RAD/CVM oficial na mesma janela."))
     docs = _candidatos(linhas, classe, observado, inicio)
-    # Se nenhum fato/comunicado do proprio dia chegou ao indice, tente
-    # fonte oficial fresca sem aguardar a descoberta documental agendada.
-    if not any(x[0] <= 1 and x[1] == -hoje.toordinal() for x in docs):
-        try:
-            consultar = consulta_oficial or _consulta_oficial
-            novos = consultar(ativo, classe, observado, inicio, session_factory)
-            completa = completa and novos.completa
-            resultado.avisos.extend(novos.avisos)
-            docs = _candidatos(linhas + novos.documentos[:MAX_CANDIDATOS], classe, observado, inicio)
-        except Exception:
-            completa = False
-            resultado.avisos.append("Consulta oficial indisponivel; nao se pode excluir documento novo.")
+    # Um fato ja indexado nao exclui comunicado mais novo do mesmo dia.
+    # Consultar a fonte oficial para cada movimento disparado; o radar
+    # controla frequencia/deduplicacao. Nunca usar busca geral sem identidade.
+    try:
+        consultar = consulta_oficial or _consulta_oficial
+        novos = consultar(ativo, classe, observado, inicio, session_factory)
+        completa = completa and novos.completa
+        resultado.avisos.extend(novos.avisos)
+        indexados = {_origem_publica(raw, classe)[0]: raw for raw in linhas}
+        enriquecidos = []
+        for raw in novos.documentos[:MAX_CANDIDATOS]:
+            ident = _origem_publica(raw, classe)[0]
+            anterior = indexados.get(ident) if ident else None
+            # O instante oficial corrige metadado local ausente e conserva
+            # link/texto do Drive do MESMO protocolo, sem misturar emissores.
+            unido = dict(anterior or {})
+            unido.update({k: v for k, v in raw.items() if v is not None})
+            enriquecidos.append(unido)
+        docs = _candidatos(enriquecidos + linhas, classe, observado, inicio)
+    except Exception:
+        completa = False
+        resultado.avisos.append("Consulta oficial indisponivel; nao se pode excluir documento novo.")
     ids_elegiveis = {x[3] for x in docs}
     for raw in linhas:
         ident, _, _ = _origem_publica(raw, classe)
