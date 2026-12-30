@@ -106,6 +106,7 @@ class ContextoMovimentoTeste(unittest.TestCase):
                          extrair=lambda bytes_: FATO if bytes_ else "")
         d = r.para_dict()["documentos"][0]
         self.assertEqual(r.status, "ENCONTRADO")
+        self.assertTrue(r.busca_completa)
         self.assertEqual(d["id_origem"], "1423398")
         self.assertEqual(d["publicado_em"], "2026-12-30T12:40:00+00:00")
         self.assertEqual(d["url_drive"], DRIVE)
@@ -196,6 +197,13 @@ class ContextoMovimentoTeste(unittest.TestCase):
         self.assertEqual(r.status, "INCONCLUSIVO")
         self.assertEqual(r.documentos, [])
         self.assertTrue(any("sem horario" in a for a in r.avisos))
+
+    def test_resultado_parcial_com_documento_indexado_explicito(self):
+        self._doc(texto=FATO)
+        r = self._buscar(consulta=lambda *a: ConsultaOficial(completa=False))
+        self.assertEqual(r.status, "ENCONTRADO")
+        self.assertFalse(r.busca_completa)
+        self.assertFalse(r.para_dict()["busca_completa"])
 
     def test_resultado_parcial_sem_documento_nao_finge_ausencia(self):
         r = self._buscar(consulta=lambda *a: ConsultaOficial(completa=False))
