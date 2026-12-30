@@ -16,6 +16,7 @@ from datetime import date, datetime, timedelta
 import pytz
 
 from modules.resiliencia_planilha import executar_com_retentativa
+from modules.identidade_fiis import ticker_vigente_fii
 
 
 TICKER = re.compile(r"^[A-Z0-9]{4,10}$")
@@ -39,20 +40,38 @@ def ler_carimbo(valor: object, ano: int) -> datetime | None:
 
 
 def avaliar_linhas(linhas: list[list[str]], *, coluna_carimbo: int,
-                   referencia: date, atraso_maximo_dias: int) -> dict:
+                   referencia: date, atraso_maximo_dias: int, fiis: bool = False) -> dict:
     """Devolve cobertura por aba sem tocar em rede; usada também nos testes."""
     limite = referencia - timedelta(days=atraso_maximo_dias)
     validos: list[tuple[str, datetime | None]] = []
+    esperados_fiis = set()
+    aliases_historicos = []
     for linha in linhas[1:]:
         ticker = str(linha[0] if linha else "").strip().upper()
         if not TICKER.fullmatch(ticker):
             continue
+        if fiis:
+            vigente = ticker_vigente_fii(ticker, referencia)
+            esperados_fiis.add(vigente)
+            if vigente != ticker:
+                aliases_historicos.append(ticker)
+                # Um carimbo antigo, mesmo recente, não prova cotação do novo código.
+                continue
         carimbo = linha[coluna_carimbo] if len(linha) > coluna_carimbo else ""
         momento = ler_carimbo(carimbo, referencia.year)
         # Um carimbo de dezembro lido em janeiro pertence ao ano anterior.
         if momento and momento.date() > referencia and referencia.month == 1 and momento.month == 12:
             momento = momento.replace(year=referencia.year - 1)
         validos.append((ticker, momento))
+    if fiis:
+        # Só o código vigente prova atualização. O sucessor sem linha
+        # aparece como ausente; o histórico não vira sucesso falso.
+        por_ticker = {}
+        for ticker, momento in validos:
+            anterior = por_ticker.get(ticker)
+            if ticker not in por_ticker or (momento and (not anterior or momento > anterior)):
+                por_ticker[ticker] = momento
+        validos = [(t, por_ticker.get(t)) for t in sorted(esperados_fiis)]
     ausentes = [ticker for ticker, momento in validos if momento is None]
     atrasados = [ticker for ticker, momento in validos if momento and momento.date() < limite]
     return {
@@ -61,6 +80,7 @@ def avaliar_linhas(linhas: list[list[str]], *, coluna_carimbo: int,
         "ausentes": ausentes,
         "atrasados": atrasados,
         "limite": limite.isoformat(),
+        **({"aliases_historicos": sorted(set(aliases_historicos))} if fiis else {}),
     }
 
 
@@ -96,7 +116,7 @@ def executar(*, atraso_maximo_dias: int = 1, referencia: date | None = None,
             aba_fiis.get_all_values, "Leitura da aba BD_FIIs", sleep=sleep,
         ),
         coluna_carimbo=17,
-        referencia=referencia, atraso_maximo_dias=atraso_maximo_dias)
+        referencia=referencia, atraso_maximo_dias=atraso_maximo_dias, fiis=True)
     pendentes = {
         "acoes": acoes["ausentes"] + acoes["atrasados"],
         "fiis": fiis["ausentes"] + fiis["atrasados"],
