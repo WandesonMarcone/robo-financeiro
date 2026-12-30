@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 import config
 from modules.calendario_pregao import eh_dia_pregao, motivo_sem_pregao
 from modules.eod_snapshots import tentar_persistir_eod
+from modules.identidade_fiis import ticker_vigente_fii
 from modules.resiliencia_planilha import executar_com_retentativa
 from modules.utils import buscar_indices_b3_ohlc, conectar_gspread
 from pipeline_dados.repositorio_indices import persistir_indices_diarios
@@ -49,7 +50,19 @@ def validar_frescor_planilha(planilha, dia, dia_limite=None, sleep=_time.sleep):
         )[1:]
         ativos = [linha for linha in linhas if linha and
                   re.fullmatch(r"[A-Z0-9]{4,10}", str(linha[0]).strip().upper())]
-        if not ativos:
+        esperados = len(ativos)
+        if aba_nome == "BD_FIIs":
+            # A referência é o pregão, não a data civil do workflow. A
+            # linha histórica não duplica o denominador nem prova o sucessor.
+            codigos = {ticker_vigente_fii(linha[0], dia) for linha in ativos}
+            por_codigo = {}
+            for linha in ativos:
+                ticker = str(linha[0]).strip().upper()
+                if ticker_vigente_fii(ticker, dia) == ticker:
+                    por_codigo.setdefault(ticker, linha)
+            ativos = list(por_codigo.values())
+            esperados = len(codigos)
+        if not esperados:
             raise RuntimeError(f"{aba_nome}: sem ativos cadastrados")
         recentes = 0
         for linha in ativos:
@@ -64,9 +77,9 @@ def validar_frescor_planilha(planilha, dia, dia_limite=None, sleep=_time.sleep):
                 data_carimbo = data_carimbo.replace(year=dia.year - 1)
             if data_carimbo and dia <= data_carimbo <= dia_limite:
                 recentes += 1
-        if recentes / len(ativos) < 0.6:
+        if recentes / esperados < 0.6:
             raise RuntimeError(
-                f"{aba_nome}: somente {recentes}/{len(ativos)} ativos "
+                f"{aba_nome}: somente {recentes}/{esperados} ativos "
                 "com atualização intradiária; snapshot omitido"
             )
 
