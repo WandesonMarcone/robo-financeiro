@@ -20,7 +20,7 @@ compra/venda e não afirma uma causa apenas pela coincidência temporal.
   ausência de evento.
 - Para cada movimento identificado procura contexto oficial recente do
   mesmo ativo no índice de documentos do Neon, no Drive sob a raiz
-  autorizada e, quando necessário, nas fontes oficiais FNET/CVM. Retorna
+  autorizada e consulta atual e delimitada nas fontes oficiais FNET/CVM. Retorna
   documentos, links e trechos materiais verificados, sem inferir causa
   exclusiva. A pesquisa é limitada; documento ausente e pesquisa
   inconclusiva são resultados distintos. Não chama um modelo de IA.
@@ -107,6 +107,8 @@ do último pregão, a cotação não será comparável.
 
 - INDISPONIVEL/PARCIAL: uma fonte ou base não permitiu uma comparação.
   Consulte diagnóstico; não force nova consulta em massa.
+- PARCIAL_DOCUMENTAL: uma fonte documental/Drive ou leitura não pôde ser confirmada;
+  status parcial mesmo se a cotação válida tiver sido entregue.
 - SEM_DOCUMENTO_CONHECIDO / INCONCLUSIVO no contexto: não há documento
   confirmado na janela ou alguma fonte não permitiu concluir; jamais
   interpretar como causa conhecida.
