@@ -200,7 +200,8 @@ def rodar_garimpo_fiis(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, p
         reconciliacao["orfaos"] = consulta.get("orfaos") or []
         reconciliacao["sem_cotacao"] = consulta.get("sem_cotacao") or []
         reconciliacao["erro"] = consulta.get("erro")
-        cat_reconciliados = reconciliacao["orfaos"][:max(0, limite_novatos)]
+        cat_reconciliados = [t for t in reconciliacao["orfaos"]
+                              if t not in sucessores_pendentes][:max(0, limite_novatos)]
         reconciliacao["selecionadas"] = list(cat_reconciliados)
         print(f"reconciliacao_fiis=selecionadas:{cat_reconciliados} "
               f"orfaos:{len(reconciliacao['orfaos'])} "
@@ -249,11 +250,13 @@ def rodar_garimpo_fiis(planilha, agora_dt, agora_sp, sp_tz, tickers_lote=None, p
         # Só a DESCOBERTA passa por aqui: reconciliado já está em
         # `ativos`, não conta no teto diário nem redispara informes.
         _registrar_novatos_fiis_no_universo(novatos_garimpados, agora_dt)
-        fila_total = (
+        # O sucessor é um fundo já acompanhado; incluir também nas
+        # rodadas sem lote explícito, independentemente das oportunidades.
+        candidatos = sorted(sucessores_pendentes) + (
             list(cat_reconciliados) if somente_reconciliacao
-            else cat_populares + cat_opps + cat_reconciliados
-            + novatos_garimpados
+            else cat_populares + cat_opps + cat_reconciliados + novatos_garimpados
         )
+        fila_total = list(dict.fromkeys(candidatos))
     else:
         solicitados = tickers_fiis_vigentes(tickers_lote, agora_dt.date())
         # Um sucessor comprovado é o mesmo fundo já acompanhado; não depende
