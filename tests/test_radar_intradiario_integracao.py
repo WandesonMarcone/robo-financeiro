@@ -1,4 +1,7 @@
 from datetime import date, datetime
+from contextlib import redirect_stdout, redirect_stderr
+import io
+import logging
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest import TestCase
@@ -68,6 +71,19 @@ class IntegracaoRadarIntradiarioTests(TestCase):
         self.assertFalse(self.detectar.call_args.kwargs["persistir"])
         for operacao in (self.registrar, self.reivindicar, self.finalizar, self.carregar, self.pendencias, self.enviar):
             operacao.assert_not_called()
+
+    def test_logs_de_dependencias_documentais_sao_suprimidos(self):
+        def busca(*args, **kwargs):
+            print("https://drive.google.com/privado")
+            logging.warning("Trecho privado")
+            return SimpleNamespace(para_dict=lambda: self.contexto)
+        self.buscar.side_effect = busca
+        saida, erros = io.StringIO(), io.StringIO()
+        nivel_anterior = logging.root.manager.disable
+        with redirect_stdout(saida), redirect_stderr(erros):
+            self.ciclo()
+        self.assertNotIn("privado", saida.getvalue() + erros.getvalue())
+        self.assertEqual(logging.root.manager.disable, nivel_anterior)
 
     def test_live_com_claim_privatiza_contexto_e_envia_uma_vez(self):
         self.registrar.side_effect = [True, False]
