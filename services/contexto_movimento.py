@@ -62,6 +62,7 @@ class ContextoMovimento:
     classe: str
     documentos: list[DocumentoContexto] = field(default_factory=list)
     avisos: list[str] = field(default_factory=list)
+    busca_completa: bool = False
 
     def para_dict(self):
         return asdict(self)
@@ -599,6 +600,7 @@ def buscar_contexto_movimento(ticker, classe, observado_em, *, session_factory=N
             completa = False
             resultado.avisos.append("Indice contem documento do dia sem horario oficial; nao associado a esta cotacao.")
             break
+    resultado.busca_completa = completa
     if not docs:
         resultado.status = "SEM_DOCUMENTO_CONHECIDO" if completa else "INCONCLUSIVO"
         resultado.avisos.append("Nenhum documento material elegivel no escopo consultado; motivo nao identificado.")
@@ -610,6 +612,8 @@ def buscar_contexto_movimento(ticker, classe, observado_em, *, session_factory=N
         drive = drive_manager if drive_manager is not None else _drive_padrao()
     except Exception:
         drive = None
+    if len(docs) > limite:
+        resultado.avisos.append("Leitura de conteudo limitada aos documentos mais recentes/materiais.")
     for _, _, publicado, ident, publico, pdf, tipo, raw in docs[:limite]:
         link_drive, status_drive, texto = _ler_drive(raw, ticker, classe, drive, extrair)
         origem = "PDF_DRIVE" if texto else ""
