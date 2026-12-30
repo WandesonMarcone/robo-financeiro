@@ -16,6 +16,7 @@ from modules.identidade_fiis import ticker_vigente_fii
 from modules.calendario_pregao import eh_dia_pregao, ultimo_pregao_antes, ultimo_pregao_ate
 from modules.resiliencia_planilha import executar_com_retentativa
 from modules.utils import converter_numero, eh_valido
+from services.unidade_cotacao import fator_cotacao, FONTES_UNITARIAS
 
 logger = logging.getLogger("robo.eod")
 
@@ -193,6 +194,14 @@ def montar_payloads_acoes(linhas, agora_dt=None):
         ticker = _ticker_da_linha(linha)
         if not ticker:
             continue
+        if fator_cotacao(ticker) > 1:
+            # A planilha pode conservar preço pelo lote e múltiplos
+            # antigos se a coleta especial não conseguiu confirmar a
+            # unidade. AG não é prova dessa unidade. EOD desse papel
+            # vem somente do fechamento canônico exato do pregão,
+            # pela completude abaixo/importação das 02h.
+            logger.info("EOD snapshots: %s somente via fechamento unitario canonico", ticker)
+            continue
         payload = _payload_meta(ticker, agora_dt)
         payload.update(_indicadores_da_linha(linha, MAPA_ACOES))
         payloads.append(payload)
@@ -260,8 +269,8 @@ def _completar_orfaos(sessao, payloads_acoes, payloads_fiis, data_ref,
         if not universo["acoes"] and not universo["fiis"]:
             return 0, 0
         cotacoes = {}
-        for ticker, fechamento in sessao.execute(
-            text("SELECT ticker, fechamento FROM mercado_cotacoes_eod "
+        for ticker, fechamento, classe, fonte in sessao.execute(
+            text("SELECT ticker, fechamento, classe, fonte FROM mercado_cotacoes_eod "
                  "WHERE data_referencia=:dia"),
             {"dia": data_ref},
         ).all():
@@ -269,8 +278,15 @@ def _completar_orfaos(sessao, payloads_acoes, payloads_fiis, data_ref,
                 preco = float(fechamento)
             except (TypeError, ValueError):
                 continue
+            ticker = str(ticker).strip().upper()
+            if fator_cotacao(ticker) > 1 and (
+                classe != "ACAO" or fonte not in FONTES_UNITARIAS or not eh_valido(preco)
+            ):
+                # Só o instrumento especial exige a origem unitária
+                # comprovada: mantém o caminho legado dos demais.
+                continue
             if preco > 0:
-                cotacoes[str(ticker).strip().upper()] = preco
+                cotacoes[ticker] = preco
         adicionados = {"acoes": 0, "fiis": 0}
         for chave, payloads in (("acoes", payloads_acoes),
                                 ("fiis", payloads_fiis)):
