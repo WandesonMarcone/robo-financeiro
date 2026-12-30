@@ -22,7 +22,9 @@ compra/venda e não afirma uma causa apenas pela coincidência temporal.
   mesmo ativo no índice de documentos do Neon, no Drive sob a raiz
   autorizada e consulta atual e delimitada nas fontes oficiais FNET/CVM. Retorna
   documentos, links e trechos materiais verificados, sem inferir causa
-  exclusiva. A pesquisa é limitada; documento ausente e pesquisa
+  exclusiva. Nesta versão a busca oficial documental cobre FII e ação; ETF/BDR
+  podem ter detecção de preço, mas contexto documental não suportado informa
+  INCONCLUSIVO. A pesquisa é limitada; documento ausente e pesquisa
   inconclusiva são resultados distintos. Não chama um modelo de IA.
 - No modo live, persiste a ocorrência em uma tabela intradiária separada
   (outbox) com deduplicação por pregão, ativo/classe, direção e limiar. Só a
