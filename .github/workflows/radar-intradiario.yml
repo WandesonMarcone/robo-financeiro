@@ -5,20 +5,26 @@ on:
     # UTC, em Brasília 10h15–16h45 de segunda a sexta.
     # O módulo valida o pregão, a janela local e o horário real da cotação.
     - cron: '15,45 13-19 * * 1-5'
+    # Exceção temporária: piloto em sombra autorizado somente em 04/01/2027.
+    # O primeiro disparo verifica também o documento histórico; os outros só cotação.
+    - cron: '15 13 4 1 *'
+    - cron: '45 13 4 1 *'
+    - cron: '15,45 14-19 4 1 *'
   workflow_dispatch: # sempre sombra, nunca envia Telegram.
 
 permissions:
   contents: read
 
 concurrency:
-  group: radar-intradiario
+  # O cron regular (mesmo se o job for recusado) não ocupa/cancela fila do piloto.
+  group: ${{ github.event_name == 'schedule' && github.event.schedule != '15,45 13-19 * * 1-5' && 'radar-intradiario-piloto-20270104' || 'radar-intradiario' }}
   cancel-in-progress: false
 
 jobs:
   radar:
     # Não consumir cotas nem acessar segredos até ativação do piloto,
     # exceto uma execução manual de sombra explicitamente solicitada.
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.RADAR_INTRADIARIO_ENABLED == '1')
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && github.event.schedule == '15,45 13-19 * * 1-5' && vars.RADAR_INTRADIARIO_ENABLED == '1'))
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
@@ -49,3 +55,58 @@ jobs:
           else
             python -m scripts.radar_intradiario
           fi
+
+  sombra_20270104:
+    # Somente o cron especial, nunca os gates de live nem dispatch manual.
+    if: github.ref == 'refs/heads/main' && github.event_name == 'schedule' && github.run_attempt == '1' && (github.event.schedule == '15 13 4 1 *' || github.event.schedule == '45 13 4 1 *' || github.event.schedule == '15,45 14-19 4 1 *')
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Autorizar somente o dia e janela do piloto
+        id: janela
+        shell: bash
+        run: |
+          read -r dia hora <<< "$(TZ=America/Sao_Paulo date '+%F %H%M')"
+          if [[ "$dia" == "2027-01-04" && "$hora" =~ ^[0-9]{4}$ ]] && (( 10#$hora >= 1015 && 10#$hora < 1655 )); then
+            echo 'rodar=1' >> "$GITHUB_OUTPUT"
+          else
+            echo 'rodar=0' >> "$GITHUB_OUTPUT"
+            echo 'Piloto expirado ou fora da janela; nenhum acesso a fontes/credenciais.'
+          fi
+      - uses: actions/checkout@v5
+        if: steps.janela.outputs.rodar == '1'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        if: steps.janela.outputs.rodar == '1'
+        with:
+          python-version: '3.12'
+      - name: Instalar dependências do piloto
+        id: deps
+        if: steps.janela.outputs.rodar == '1'
+        run: pip install -r requirements.txt
+      - name: Verificar cotação atual em sombra (TRXF11)
+        if: steps.janela.outputs.rodar == '1'
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          CLIENT_ID: ${{ secrets.CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.CLIENT_SECRET }}
+          REFRESH_TOKEN: ${{ secrets.REFRESH_TOKEN }}
+          DRIVE_ROOT_FOLDER_ID: ${{ secrets.DRIVE_ROOT_FOLDER_ID }}
+          RADAR_INTRADIARIO_ENABLED: '0'
+          RADAR_INTRADIARIO_LIVE: '0'
+          RADAR_INTRADIARIO_TICKERS: 'FII:TRXF11'
+          RADAR_INTRADIARIO_LIMITE: '7.00'
+        run: python -m scripts.radar_intradiario
+      - name: Smoke documental retrospectivo (uma vez, primeiro cron)
+        # Executar mesmo se a cotação atual não estiver disponível ou não cruzar 7%.
+        if: ${{ !cancelled() && steps.janela.outputs.rodar == '1' && steps.deps.outcome == 'success' && github.event.schedule == '15 13 4 1 *' }}
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          CLIENT_ID: ${{ secrets.CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.CLIENT_SECRET }}
+          REFRESH_TOKEN: ${{ secrets.REFRESH_TOKEN }}
+          DRIVE_ROOT_FOLDER_ID: ${{ secrets.DRIVE_ROOT_FOLDER_ID }}
+          RADAR_INTRADIARIO_ENABLED: '0'
+          RADAR_INTRADIARIO_LIVE: '0'
+        run: python -m scripts.radar_intradiario_smoke
