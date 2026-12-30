@@ -11,6 +11,7 @@ import zipfile
 from sqlalchemy import text
 
 from services.empresas import confirmar_empresa_por_cnpj
+from modules.identidade_fiis import identidade_fii_verificada
 
 URL_CADASTRO = "https://dados.cvm.gov.br/dados/FI/CAD/DADOS/registro_fundo_classe.zip"
 
@@ -69,20 +70,27 @@ def sincronizar(session_factory=None, conteudo=None):
         from config import MAPA_ISCAS_MASTER
         gravados, pendentes, ambiguos = [], [], []
         for ticker in tickers:
-            isca = _normalizar(MAPA_ISCAS_MASTER.get(ticker) or ticker)
-            candidatos = [linha for linha in linhas if isca and isca in _normalizar(linha["nome"])]
-            cnpjs = {linha["cnpj"] for linha in candidatos}
-            if len(cnpjs) != 1:
-                (ambiguos if len(cnpjs) > 1 else pendentes).append(ticker)
-                continue
-            linha = next(linha for linha in candidatos if linha["cnpj"] in cnpjs)
+            identidade = identidade_fii_verificada(ticker)
+            if identidade:
+                _novo, _inicio, cnpj, nome, referencia = identidade
+                linha = {"cnpj": cnpj, "nome": nome}
+                fonte = "FNET_B3"
+            else:
+                isca = _normalizar(MAPA_ISCAS_MASTER.get(ticker) or ticker)
+                candidatos = [linha for linha in linhas if isca and isca in _normalizar(linha["nome"])]
+                cnpjs = {linha["cnpj"] for linha in candidatos}
+                if len(cnpjs) != 1:
+                    (ambiguos if len(cnpjs) > 1 else pendentes).append(ticker)
+                    continue
+                linha = next(linha for linha in candidatos if linha["cnpj"] in cnpjs)
+                fonte, referencia = "CVM_FI_CAD", URL_CADASTRO
             sessao.execute(text("""
                 INSERT INTO cadastro_cnpj_fiis(ticker,cnpj,nome_oficial,fonte,referencia_fonte)
-                VALUES (:ticker,:cnpj,:nome,'CVM_FI_CAD',:fonte)
+                VALUES (:ticker,:cnpj,:nome,:fonte,:referencia)
                 ON CONFLICT(ticker) DO UPDATE SET cnpj=EXCLUDED.cnpj,
                   nome_oficial=EXCLUDED.nome_oficial,fonte=EXCLUDED.fonte,
                   referencia_fonte=EXCLUDED.referencia_fonte,validado_em=NOW()
-            """), {"ticker": ticker, "cnpj": linha["cnpj"], "nome": linha["nome"], "fonte": URL_CADASTRO})
+            """), {"ticker": ticker, "cnpj": linha["cnpj"], "nome": linha["nome"], "fonte": fonte, "referencia": referencia})
             # Modelo por empresa (migração 0039): o CNPJ é único por
             # EMPRESA, não por ticker — preenche TODOS os tickers do fundo
             # com o mesmo CNPJ e confirma o vínculo à empresa. A regra
