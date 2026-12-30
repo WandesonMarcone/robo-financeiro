@@ -9,8 +9,17 @@ from services.taxonomia_fiis_automatica import (
 
 
 class TaxonomiaFiisAutomaticaTests(unittest.TestCase):
-    def test_catalogo_cobre_os_35_fiis_do_universo(self):
-        self.assertEqual(35, len(CLASSIFICACOES_FII_VERIFICADAS))
+    def test_catalogo_cobre_identidades_vigentes_e_preserva_aliases(self):
+        from datetime import date
+        from modules.identidade_fiis import tickers_fiis_vigentes
+        atuais = tickers_fiis_vigentes(CLASSIFICACOES_FII_VERIFICADAS, date(2026, 12, 30))
+        self.assertEqual(34, len(atuais))
+        self.assertEqual(CLASSIFICACOES_FII_VERIFICADAS["CVBI11"], ("Papel", "CRI"))
+        self.assertEqual(CLASSIFICACOES_FII_VERIFICADAS["PCIP11"], ("Papel", "CRI"))
+        self.assertEqual(CLASSIFICACOES_FII_VERIFICADAS["HSRE11"], ("Híbrido", "Misto"))
+        self.assertEqual(CLASSIFICACOES_FII_VERIFICADAS["BTRU11"], ("Tijolo", "Renda Urbana"))
+        self.assertNotIn("CVBI11", atuais)
+        self.assertNotIn("HSRE11", atuais)
         self.assertEqual(set(CLASSIFICACOES_FII_VERIFICADAS),
                          set(SEGMENTOS_FII_VERIFICADOS))
         for ticker, (tipo, segmento) in CLASSIFICACOES_FII_VERIFICADAS.items():
