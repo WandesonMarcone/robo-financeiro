@@ -12,6 +12,7 @@ from datetime import date, datetime
 import pytz
 
 import config
+from modules.identidade_fiis import ticker_vigente_fii
 from modules.calendario_pregao import eh_dia_pregao, ultimo_pregao_antes, ultimo_pregao_ate
 from modules.resiliencia_planilha import executar_com_retentativa
 from modules.utils import converter_numero, eh_valido
@@ -200,10 +201,13 @@ def montar_payloads_acoes(linhas, agora_dt=None):
 
 def montar_payloads_fiis(linhas, agora_dt=None):
     payloads = []
+    referencia = _agora_sp(agora_dt).date()
+    vistos = set()
     for linha in linhas[1:]:
         ticker = _ticker_da_linha(linha)
-        if not ticker:
+        if not ticker or ticker_vigente_fii(ticker, referencia) != ticker or ticker in vistos:
             continue
+        vistos.add(ticker)
         payload = _payload_meta(ticker, agora_dt)
         payload.update(_indicadores_da_linha(linha, MAPA_FIIS))
         # Coluna B (indice 1) = Tipo do FII. Vai junto para a trava de
@@ -273,6 +277,8 @@ def _completar_orfaos(sessao, payloads_acoes, payloads_fiis, data_ref,
             presentes = {str(p.get("ticker") or "").strip().upper()
                          for p in payloads}
             for ticker in universo[chave]:
+                if chave == "fiis" and ticker_vigente_fii(ticker, data_ref) != ticker:
+                    continue
                 if ticker in presentes or ticker not in cotacoes:
                     continue
                 payload = _payload_meta(ticker, agora_dt)
