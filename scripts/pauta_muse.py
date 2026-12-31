@@ -23,7 +23,16 @@ def candidato(ticker, doc):
             "status": "CONFERIR_DIVULGACAO_E_RETIFICACOES_NO_RI"}
 
 
+# Pausa reversível apenas na exportação editorial. A coleta segue independente.
+EXPORTACAO_EDITORIAL_PAUSADA = True
+
+
 def main():
+    if EXPORTACAO_EDITORIAL_PAUSADA:
+        print(json.dumps({"data_consulta": hoje().isoformat(), "pautas": [],
+                          "status": "PAUSADO_PARA_VALIDACAO_EDITORIAL"}, ensure_ascii=False))
+        return
+
     from pipeline_dados.banco_dados import Ativo, DocumentosQualitativos as Doc
     from pipeline_dados.conexao import obter_session_factory
     dia = hoje()
