@@ -8,7 +8,8 @@ mantendo o mesmo contrato.
 from __future__ import annotations
 
 from base64 import b64encode
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 from hashlib import sha256
 import json
 import math
@@ -17,6 +18,8 @@ import time
 
 import requests
 from sqlalchemy import text
+
+from modules.identidade_fiis import identidade_fii_verificada, tickers_fiis_vigentes
 
 
 ABAS_UNIVERSO = {
@@ -32,7 +35,7 @@ def _id(*partes) -> str:
     return sha256(bruto.encode("utf-8")).hexdigest()
 
 
-def listar_universo_planilha(planilha=None):
+def listar_universo_planilha(planilha=None, referencia=None):
     if planilha is None:
         import config
         from modules.utils import conectar_gspread
@@ -46,25 +49,44 @@ def listar_universo_planilha(planilha=None):
             for linha in linhas[1:]
             if linha and str(linha[0]).strip()
         })
+    universo['FII'] = sorted(tickers_fiis_vigentes(universo['FII'], referencia))
     return universo
 
 
 def selecionar_lote(tickers, limite, hoje=None, prioritarios=None):
     """Gira a base diariamente para cobrir todos sem uma carga maciça.
 
-    Tickers prioritários (sem nenhum provento registrado) entram primeiro,
-    em ordem alfabética; a rotação completa o resto do lote sem duplicar.
-    Sem prioritários, o comportamento é a rotação pura de sempre.
+    Reserva pelo menos metade do lote à rotação geral, mesmo quando
+    muitos tickers nunca pagaram proventos. A prioridade também gira.
+    Com capacidade unitária, alterna entre prioridade e base geral.
     """
     tickers = list(tickers or [])
     if not tickers:
         return []
     limite = max(1, min(int(limite), len(tickers)))
-    hoje = hoje or date.today()
-    inicio = ((hoje.toordinal() - 1) * limite) % len(tickers)
-    rotacao = [tickers[(inicio + indice) % len(tickers)] for indice in range(len(tickers))]
+    hoje = hoje or datetime.now(ZoneInfo('America/Sao_Paulo')).date()
+    dia = hoje.toordinal() - 1
     prioritarios = sorted({str(t).strip().upper() for t in (prioritarios or [])} & set(tickers))
-    lote = prioritarios[:limite]
+    if not prioritarios:
+        geral = limite
+        inicio = (dia * geral) % len(tickers)
+    elif limite == 1:
+        if dia % 2 == 1:
+            return [prioritarios[(dia // 2) % len(prioritarios)]]
+        geral = 1
+        inicio = (dia // 2) % len(tickers)
+    else:
+        geral = (limite + 1) // 2
+        inicio = (dia * geral) % len(tickers)
+    rotacao = [tickers[(inicio + indice) % len(tickers)] for indice in range(len(tickers))]
+    garantidos = rotacao[:geral]
+    lote = []
+    vagas = limite - geral
+    if prioritarios and vagas:
+        inicio_prioridade = (dia * vagas) % len(prioritarios)
+        candidatos = prioritarios[inicio_prioridade:] + prioritarios[:inicio_prioridade]
+        lote = [t for t in candidatos if t not in garantidos][:vagas]
+    lote.extend(garantidos)
     for ticker in rotacao:
         if len(lote) >= limite:
             break
@@ -99,6 +121,10 @@ def _tickers_com_proventos(session_factory):
 _B3_PROXY = "https://sistemaswebb3-listados.b3.com.br/listedCompaniesProxy/CompanyCall"
 
 
+class IdentidadeB3NaoResolvida(RuntimeError):
+    """O catálogo não comprovou uma identidade para o código informado."""
+
+
 def _data_oficial(valor):
     """Converte somente datas explícitas devolvidas pela fonte oficial."""
     if isinstance(valor, date):
@@ -106,7 +132,6 @@ def _data_oficial(valor):
     texto = str(valor or "").strip()
     for formato in ("%d/%m/%Y", "%Y-%m-%d", "%d-%m-%Y"):
         try:
-            from datetime import datetime
             return datetime.strptime(texto[:10], formato).date()
         except ValueError:
             continue
@@ -133,10 +158,16 @@ def _b3_json(metodo, parametros, http_get=requests.get):
             if tentativa:
                 raise
         time.sleep(2)
-    if hasattr(resposta, "raise_for_status"):
-        resposta.raise_for_status()
-    elif int(getattr(resposta, "status_code", 200)) >= 400:
-        raise RuntimeError(f"B3_HTTP_{resposta.status_code}")
+    try:
+        if hasattr(resposta, "raise_for_status"):
+            resposta.raise_for_status()
+        elif int(getattr(resposta, "status_code", 200)) >= 400:
+            raise RuntimeError(f"B3_HTTP_{resposta.status_code}")
+    except (requests.RequestException, RuntimeError) as exc:
+        # Preserve apenas metadados de diagnóstico, sem corpo/URL da resposta.
+        exc.b3_metodo = metodo
+        exc.b3_status_http = getattr(resposta, "status_code", None)
+        raise
     dados = resposta.json()
     if isinstance(dados, str):
         try:
@@ -160,7 +191,7 @@ def extrair_proventos_oficiais_b3(ticker, http_get=requests.get, classe="ACAO"):
     empresa = next((item for item in catalogo.get("results", [])
                     if str(item.get("issuingCompany") or "").upper() == emissor), None)
     if not empresa or not empresa.get("codeCVM"):
-        return []
+        raise IdentidadeB3NaoResolvida("B3_EMISSOR_NAO_ENCONTRADO")
 
     detalhe = _b3_json("GetDetail", {
         "codeCVM": str(empresa["codeCVM"]), "language": "pt-br",
@@ -173,7 +204,7 @@ def extrair_proventos_oficiais_b3(ticker, http_get=requests.get, classe="ACAO"):
         if str(item.get("code") or "").strip().upper() == ticker and item.get("isin")
     }
     if len(isins) != 1:
-        return []
+        raise IdentidadeB3NaoResolvida("B3_ISIN_NAO_RESOLVIDO")
 
     metodo = "GetListedSupplementCompany"
     parametros = {"issuingCompany": emissor, "language": "pt-br"}
@@ -277,13 +308,13 @@ def extrair_eventos_yahoo(ticker, classe, papel, desde, ate, tentativas=2, esper
                 start=desde.isoformat(), end=(ate + timedelta(days=1)).isoformat(),
                 interval="1d", auto_adjust=False, actions=True,
             )
+            if historico is None or historico.empty:
+                raise RuntimeError("YAHOO_HISTORICO_VAZIO")
             break
         except Exception:
             if tentativa + 1 >= max(1, int(tentativas)):
                 raise
             time.sleep(float(espera_retentativa) * (tentativa + 1))
-    if historico is None or historico.empty:
-        return [], []
     proventos, eventos = [], []
     for indice, linha in historico.iterrows():
         referencia = indice.date() if hasattr(indice, "date") else date.fromisoformat(str(indice)[:10])
@@ -342,10 +373,10 @@ def coletar_proventos_eventos(limite_por_classe=20, janela_dias=75, pausa_segund
                               planilha=None, session_factory=None, ticker_factory=None,
                               hoje=None, b3_fetcher=extrair_proventos_oficiais_b3):
     """Coleta e confirma Neon; depois espelha o lote no Sheets."""
-    hoje = hoje or date.today()
+    hoje = hoje or datetime.now(ZoneInfo('America/Sao_Paulo')).date()
     janela_dias = max(30, min(int(janela_dias), 120))
     desde = hoje - timedelta(days=janela_dias)
-    universo = listar_universo_planilha(planilha=planilha)
+    universo = listar_universo_planilha(planilha=planilha, referencia=hoje)
     if ticker_factory is None:
         import yfinance as yf
         ticker_factory = yf.Ticker
@@ -355,7 +386,8 @@ def coletar_proventos_eventos(limite_por_classe=20, janela_dias=75, pausa_segund
     from services.planilha_eventos_mercado import gravar_eventos_planilha
 
     resultado = {"processados": 0, "proventos": 0, "eventos": 0, "sem_eventos": 0,
-                 "prioritarios_no_lote": 0,
+                 "prioritarios_no_lote": 0, "sem_eventos_inconclusivos": 0,
+                 "consultas_yahoo_ok": 0, "consultas_b3_ok": 0,
                  "falhas": [], "janela_dias": janela_dias,
                  "ordem_persistencia": "NEON_ANTES_PLANILHA",
                  "pagamentos_oficiais": {"confirmados": 0, "pendentes": 0, "pendentes_fora_janela": 0, "conflitos": 0},
@@ -374,9 +406,25 @@ def coletar_proventos_eventos(limite_por_classe=20, janela_dias=75, pausa_segund
             resultado["prioritarios_no_lote"] += len(set(lote) & set(prioritarios))
         for ticker in lote:
             try:
-                proventos, eventos = extrair_eventos_yahoo(
-                    ticker, classe, ticker_factory(f"{ticker}.SA"), desde, hoje
-                )
+                desde_ticker = desde
+                if classe == "FII":
+                    identidade = identidade_fii_verificada(ticker)
+                    if identidade and ticker == identidade[0]:
+                        desde_ticker = max(desde, identidade[1])
+                yahoo_ok = False
+                b3_ok = classe not in {"ACAO", "BDR"}
+                proventos, eventos = [], []
+                try:
+                    proventos, eventos = extrair_eventos_yahoo(
+                        ticker, classe, ticker_factory(f"{ticker}.SA"), desde_ticker, hoje
+                    )
+                    yahoo_ok = True
+                    resultado["consultas_yahoo_ok"] += 1
+                except Exception as exc:
+                    resultado["falhas"].append({
+                        "ticker": ticker, "classe": classe, "erro": "CONSULTA_YAHOO_PENDENTE",
+                        "causa": "HISTORICO_VAZIO" if str(exc) == "YAHOO_HISTORICO_VAZIO" else type(exc).__name__,
+                    })
                 pagamentos_b3 = []
                 # B3 listedCompanies nao cobre fundos: FII nunca concilia
                 # (0 em producao) e so gastava chamada. ETF tambem fora.
@@ -389,9 +437,18 @@ def coletar_proventos_eventos(limite_por_classe=20, janela_dias=75, pausa_segund
                         else:
                             pagamentos_b3 = b3_fetcher(ticker)
                         falhas_b3_seguidas = 0
+                        b3_ok = True
+                        resultado["consultas_b3_ok"] += 1
                     except (requests.RequestException, RuntimeError) as exc:
-                        falhas_b3_seguidas += 1
-                        if falhas_b3_seguidas >= 3:
+                        status_http = getattr(exc, "b3_status_http", None)
+                        if status_http is None:
+                            status_http = getattr(getattr(exc, "response", None), "status_code", None)
+                        # 404/400/422 isolados não demonstram indisponibilidade da B3 inteira.
+                        if isinstance(exc, IdentidadeB3NaoResolvida) or status_http in (400, 404, 422):
+                            falhas_b3_seguidas = 0
+                        else:
+                            falhas_b3_seguidas += 1
+                        if status_http in (401, 403, 429) or falhas_b3_seguidas >= 3:
                             # Fonte fora do ar: nao repetir timeout de 20s em
                             # cada ticker do lote (14/12: 23 timeouts, rodada
                             # de 10 min). Yahoo ja foi coletado; a data de
@@ -399,11 +456,19 @@ def coletar_proventos_eventos(limite_por_classe=20, janela_dias=75, pausa_segund
                             b3_indisponivel = True
                         resultado["falhas"].append({
                             "ticker": ticker, "classe": classe,
-                            "erro": "CONSULTA_B3_PENDENTE", "causa": type(exc).__name__,
+                            "erro": "IDENTIDADE_B3_NAO_RESOLVIDA" if isinstance(exc, IdentidadeB3NaoResolvida) else "CONSULTA_B3_PENDENTE",
+                            "causa": type(exc).__name__,
+                            "http_status": status_http, "etapa": getattr(exc, "b3_metodo", None),
                         })
                 if not proventos and not eventos and not pagamentos_b3:
-                    resultado["sem_eventos"] += 1
-                    resultado["processados"] += 1
+                    if yahoo_ok and b3_ok:
+                        resultado["sem_eventos"] += 1
+                    else:
+                        resultado["sem_eventos_inconclusivos"] += 1
+                    if yahoo_ok or (classe in {"ACAO", "BDR"} and b3_ok):
+                        resultado["processados"] += 1
+                    if pausa_segundos:
+                        time.sleep(float(pausa_segundos))
                     continue
                 sessao = session_factory()
                 try:
