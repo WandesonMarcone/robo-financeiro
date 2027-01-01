@@ -1,6 +1,6 @@
 import json
 import unittest
-from datetime import date
+from datetime import date, timedelta
 from unittest.mock import Mock, patch
 
 import pandas as pd
@@ -9,7 +9,7 @@ import requests
 from services.proventos_eventos import (
     coletar_proventos_eventos, conciliar_pagamentos_b3, extrair_eventos_yahoo,
     extrair_proventos_oficiais_b3,
-    selecionar_lote,
+    selecionar_lote, listar_universo_planilha, IdentidadeB3NaoResolvida,
 )
 
 
@@ -179,14 +179,15 @@ class ProventosEventosTests(unittest.TestCase):
         fora = next(t for t in tickers if t not in rotacao)
         lote = selecionar_lote(tickers, 2, hoje=date(2026, 11, 24),
                                prioritarios=[fora])
-        self.assertEqual(fora, lote[0])
+        self.assertIn(fora, lote)
         self.assertEqual(2, len(lote))
 
     def test_prioritario_nao_duplica_e_respeita_limite(self):
         tickers = ["A", "B", "C", "D", "E"]
         lote = selecionar_lote(tickers, 3, hoje=date(2026, 11, 24),
                                prioritarios=["E", "E", "D", "C", "B"])
-        self.assertEqual(["B", "C", "D"], lote)
+        self.assertEqual(3, len(lote))
+        self.assertGreaterEqual(len(set(lote) & {"B", "C", "D", "E"}), 2)
         self.assertEqual(len(lote), len(set(lote)))
 
     def test_sem_prioritarios_mantem_rotacao_atual(self):
@@ -326,6 +327,82 @@ class ProventosEventosTests(unittest.TestCase):
         }], desde=date(2026, 10, 1))
         self.assertEqual(0, resultado["pendentes"])
         self.assertEqual(1, resultado["pendentes_fora_janela"])
+
+
+    def test_prioridades_nao_impedem_cobertura_da_base(self):
+        tickers = [f"T{i:02}" for i in range(37)]
+        prioridade = tickers[:25]
+        inicial = date(2026, 11, 24)
+        for limite in (1, 5, 20):
+            cobertos = set()
+            for dia in range(2 * len(tickers)):
+                lote = selecionar_lote(tickers, limite, hoje=inicial + timedelta(days=dia),
+                                       prioritarios=prioridade)
+                self.assertEqual(limite, len(set(lote)))
+                cobertos.update(lote)
+            self.assertEqual(set(tickers), cobertos)
+
+    def test_universo_fii_usa_sucessores_sem_duplicar(self):
+        planilha = Planilha([])
+        planilha.abas["BD_FIIs"] = Aba([["TICKER"], ["CVBI11"], ["PCIP11"],
+                                      ["HSRE11"], ["BTRU11"]], [])
+        universo = listar_universo_planilha(planilha, referencia=date(2026, 12, 31))
+        self.assertEqual(["BTRU11", "PCIP11"], universo["FII"])
+        self.assertEqual(["CVBI11", "HSRE11"], listar_universo_planilha(
+            planilha, referencia=date(2025, 7, 1))["FII"])
+
+    def test_yahoo_vazio_nao_confirma_ausencia_e_b3_continua(self):
+        class PapelVazio:
+            def history(self, **kwargs):
+                return pd.DataFrame()
+        b3 = Mock(return_value=[])
+        with patch("services.proventos_eventos.time.sleep"):
+            resultado = coletar_proventos_eventos(
+                limite_por_classe=1, pausa_segundos=0,
+                planilha=Planilha([]), session_factory=lambda: Sessao([]),
+                ticker_factory=lambda _: PapelVazio(), hoje=date(2026, 12, 31),
+                b3_fetcher=b3)
+        b3.assert_called_once_with("BBAS3")
+        self.assertEqual(0, resultado["sem_eventos"])
+        self.assertEqual(1, resultado["sem_eventos_inconclusivos"])
+        self.assertEqual("HISTORICO_VAZIO", resultado["falhas"][0]["causa"])
+
+    def test_erros_b3_por_identidade_e_404_nao_abrem_circuito(self):
+        planilha = Planilha([])
+        planilha.abas["BD_Acoes"] = Aba([["TICKER"]] + [[f"AAA{i}3"] for i in range(6)], [])
+        chamadas = []
+        def fetcher(ticker):
+            chamadas.append(ticker)
+            if len(chamadas) <= 3:
+                resposta = requests.Response()
+                resposta.status_code = 404
+                raise requests.HTTPError(response=resposta)
+            if len(chamadas) <= 5:
+                raise IdentidadeB3NaoResolvida("B3_ISIN_NAO_RESOLVIDO")
+            return []
+        resultado = coletar_proventos_eventos(
+            limite_por_classe=6, pausa_segundos=0, planilha=planilha,
+            session_factory=lambda: Sessao([]), ticker_factory=lambda _: Papel(),
+            hoje=date(2026, 12, 31), b3_fetcher=fetcher)
+        self.assertEqual(6, len(chamadas))
+        self.assertEqual(0, resultado["b3_pulada_apos_falhas"])
+        self.assertEqual(404, resultado["falhas"][0]["http_status"])
+        self.assertEqual("IDENTIDADE_B3_NAO_RESOLVIDA", resultado["falhas"][3]["erro"])
+
+    def test_b3_429_interrompe_chamadas_mas_preserva_yahoo(self):
+        planilha = Planilha([])
+        planilha.abas["BD_Acoes"] = Aba([["TICKER"], ["AAA3"], ["BBB3"]], [])
+        resposta = requests.Response()
+        resposta.status_code = 429
+        b3 = Mock(side_effect=requests.HTTPError(response=resposta))
+        resultado = coletar_proventos_eventos(
+            limite_por_classe=2, pausa_segundos=0, planilha=planilha,
+            session_factory=lambda: Sessao([]), ticker_factory=lambda _: Papel(),
+            hoje=date(2026, 12, 31), b3_fetcher=b3)
+        self.assertEqual(1, b3.call_count)
+        self.assertEqual(1, resultado["b3_pulada_apos_falhas"])
+        self.assertEqual(2, resultado["proventos"])
+        self.assertEqual(429, resultado["falhas"][0]["http_status"])
 
 
 if __name__ == "__main__":
