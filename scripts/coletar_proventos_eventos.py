@@ -25,7 +25,9 @@ if __name__ == "__main__":
         )
         pendentes = 1 if (resultado.get("espelho_planilha") or {}).get("estado") == "PENDENTE" else 0
         oficiais = resultado.get("pagamentos_oficiais") or {}
-        pendentes += oficiais.get("pendentes", 0) + oficiais.get("conflitos", 0)
+        pendentes += (oficiais.get("pendentes", 0) + oficiais.get("conflitos", 0)
+                      + resultado.get("b3_pulada_apos_falhas", 0)
+                      + resultado.get("sem_eventos_inconclusivos", 0))
         estado = classificar_resultado(processados=resultado.get("processados"),
                                        falhas=len(resultado.get("falhas") or []), pendentes=pendentes)
         resultado["status"] = estado
@@ -34,6 +36,10 @@ if __name__ == "__main__":
                     f"processados={resultado['processados']}, proventos={resultado['proventos']}, "
                     f"eventos={resultado['eventos']}, pagamentos B3 confirmados={oficiais.get('confirmados', 0)}, "
                     f"pendentes={oficiais.get('pendentes', 0)}, conflitos={oficiais.get('conflitos', 0)}, "
+                    f"consultas Yahoo válidas={resultado.get('consultas_yahoo_ok', 0)}, "
+                    f"consultas B3 válidas={resultado.get('consultas_b3_ok', 0)}, "
+                    f"B3 puladas={resultado.get('b3_pulada_apos_falhas', 0)}, "
+                    f"sem eventos inconclusivos={resultado.get('sem_eventos_inconclusivos', 0)}, "
                     f"falhas={len(resultado['falhas'])}.")
         concluir_evento(evento, sucesso=estado != FALHOU, mensagem=mensagem,
                         erro="COLETA_SEM_SUCESSO" if estado == FALHOU else None, status=estado)
