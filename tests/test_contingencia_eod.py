@@ -3,7 +3,9 @@ import unittest
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
-from scripts.persistir_fechamento_eod import executar, validar_frescor_planilha
+from scripts.persistir_fechamento_eod import (
+    codigo_saida, executar, validar_frescor_planilha,
+)
 
 
 AGORA = datetime(2026, 11, 16, 20, 0, tzinfo=ZoneInfo("America/Sao_Paulo"))
@@ -193,7 +195,14 @@ class TesteFechamentoContingencia(unittest.TestCase):
             salvar_indices=lambda registros, data: datas_indices.append(
                 (registros[0]["indice"], data)
             ),
-            auditar_cobertura=lambda data: auditorias.append(data) or {"completa": True},
+            # Cobertura incompleta na checagem inicial (EOD de sexta
+            # ainda não persistido) e completa depois de gravar.
+            auditar_cobertura=lambda data: auditorias.append(data) or (
+                {"completa": False,
+                 "faltantes": {"acoes": ["PETR4"], "fiis": []},
+                 "faltantes_sem_cotacao_na_data": {"acoes": [], "fiis": []}}
+                if len(auditorias) == 1 else {"completa": True}
+            ),
         )
         self.assertEqual(resultado["status"], "gravado")
         self.assertEqual(resultado["data_referencia"], "2026-12-04")
@@ -205,7 +214,7 @@ class TesteFechamentoContingencia(unittest.TestCase):
         self.assertEqual(snapshots[0].date(), sexta)
         self.assertEqual(snapshots[0].hour, 20)
         self.assertEqual(datas_indices, [("IFIX", sexta), ("Ibovespa", sexta)])
-        self.assertEqual(auditorias, [sexta])
+        self.assertEqual(auditorias, [sexta, sexta])
 
     def test_vela_antiga_demais_nao_grava(self):
         velha = date(2026, 11, 6)  # 10 dias antes de AGORA (16/11)
@@ -216,6 +225,56 @@ class TesteFechamentoContingencia(unittest.TestCase):
             salvar_snapshots=lambda *_: self.fail("Não deve persistir"),
         )
         self.assertEqual(resultado["status"], "sem_pregao_confirmado")
+
+    def test_feriado_com_eod_ja_persistido_sai_limpo_sem_aviso(self):
+        # Regressão 01/01/2027 00:54 e 19:29: feriado, referência no
+        # pregão de 30/12 já persistido, mas a validação de frescor da
+        # planilha falhava e disparava "EOD não persistido" no Telegram.
+        feriado = datetime(2027, 1, 1, 19, 29,
+                           tzinfo=ZoneInfo("America/Sao_Paulo"))
+        ultimo_pregao = date(2026, 12, 30)
+        resultado = executar(
+            feriado,
+            buscar_indices=lambda: [vela("Ibovespa", ultimo_pregao),
+                                    vela("IFIX", ultimo_pregao)],
+            abrir_planilha=lambda: self.fail("Não deve abrir Sheets"),
+            salvar_snapshots=lambda *_: self.fail("Não deve persistir"),
+            salvar_indices=lambda *_: self.fail("Não deve persistir"),
+            auditar_cobertura=lambda *_: {"completa": True},
+        )
+        self.assertEqual(resultado["status"], "sem_pregao_novo")
+        self.assertEqual(resultado["data_referencia"], "2026-12-30")
+        self.assertEqual(codigo_saida(resultado, feriado), 0)
+
+    def test_feriado_com_faltante_real_nao_e_mascarado(self):
+        # Sem pregão hoje, mas snapshot do último pregão faltando de
+        # verdade: o caminho normal roda e a falha continua visível.
+        feriado = datetime(2027, 1, 1, 19, 29,
+                           tzinfo=ZoneInfo("America/Sao_Paulo"))
+        ultimo_pregao = date(2026, 12, 30)
+
+        def validar_falha(*_):
+            raise RuntimeError("BD_Acoes: somente 0/118 ativos com "
+                               "atualização intradiária; snapshot omitido")
+
+        with self.assertRaisesRegex(RuntimeError, "atualização intradiária"):
+            executar(
+                feriado,
+                buscar_indices=lambda: [vela("Ibovespa", ultimo_pregao),
+                                        vela("IFIX", ultimo_pregao)],
+                abrir_planilha=lambda: "planilha",
+                validar_planilha=validar_falha,
+                auditar_cobertura=lambda *_: {
+                    "completa": False,
+                    "faltantes": {"acoes": ["PETR4"], "fiis": []},
+                    "faltantes_sem_cotacao_na_data": {
+                        "acoes": [], "fiis": []},
+                },
+            )
+
+    def test_dia_de_pregao_sem_fechamento_continua_falha(self):
+        resultado = {"status": "sem_pregao_confirmado"}
+        self.assertEqual(codigo_saida(resultado, AGORA), 1)
 
     def test_indice_ausente_interrompe_sem_snapshot(self):
         with self.assertRaisesRegex(RuntimeError, "incompleto"):
