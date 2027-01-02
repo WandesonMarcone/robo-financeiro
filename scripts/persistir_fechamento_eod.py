@@ -145,6 +145,27 @@ def executar(agora=None, buscar_indices=None, abrir_planilha=None,
                   if item.get("data_pregao") == referencia
                   and item.get("fechamento") is not None}
 
+    if not eh_dia_pregao(agora.date()) and referencia < agora.date():
+        # Feriado/fim de semana com a referência no último pregão: se o
+        # fechamento dele já está persistido, não há nada a gravar — e
+        # validar o frescor da planilha aqui só gera o aviso falso
+        # "EOD não persistido" (01/01/2027 00:54 e 19:29: carimbos já
+        # eram do feriado/ano novo, snapshot corretamente omitido).
+        # Se ainda falta snapshot de verdade (rodada atrasada de
+        # sábado), segue o caminho normal e persiste o pregão.
+        cobertura = auditar_cobertura(referencia)
+        faltantes = cobertura.get("faltantes", {})
+        aguardando = cobertura.get("faltantes_sem_cotacao_na_data", {})
+        reais = [t for classe in ("acoes", "fiis")
+                 for t in faltantes.get(classe, [])
+                 if t not in aguardando.get(classe, [])]
+        if cobertura.get("completa") or not reais:
+            print(f"Sem pregão novo ({motivo_sem_pregao(agora.date())}); "
+                  f"EOD de {referencia} já persistido, nada a gravar.")
+            return {"status": "sem_pregao_novo",
+                    "data_referencia": referencia.isoformat(),
+                    "cobertura": cobertura}
+
     if abrir_planilha is None:
         abrir_planilha = lambda: conectar_gspread().open_by_url(config.SPREADSHEET_URL)
     planilha = abrir_planilha()
