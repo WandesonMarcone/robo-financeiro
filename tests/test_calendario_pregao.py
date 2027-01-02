@@ -60,11 +60,15 @@ class CalendarioTest(unittest.TestCase):
                          date(2026, 12, 23))
 
     def test_cobertura_ano_corrente_e_seguinte(self):
-        # Trava da atualização anual: ao virar o ano sem o ofício novo
-        # na lista, este teste falha antes de o sistema errar feriado.
-        ano = datetime.now(SP).year
-        self.assertIn(ano, ANOS_COBERTOS)
-        self.assertIn(ano + 1, ANOS_COBERTOS)
+        # Trava da atualização anual: o ano corrente sempre precisa
+        # estar na lista. O ano seguinte só é exigido a partir de
+        # novembro, quando a B3 publica o ofício novo — exigir em
+        # janeiro (01/01/2027 pediu 2028) avermelha o CI o ano todo
+        # por um calendário que ainda não existe.
+        agora = datetime.now(SP)
+        self.assertIn(agora.year, ANOS_COBERTOS)
+        if agora.month >= 11:
+            self.assertIn(agora.year + 1, ANOS_COBERTOS)
 
 
 class EodSnapshotsTest(unittest.TestCase):
